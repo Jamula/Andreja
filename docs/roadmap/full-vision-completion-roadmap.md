@@ -60,7 +60,7 @@ The fastest responsible approach is to run **all authorized, independent synthet
 
 | Area | Observed baseline | Meaning for this roadmap |
 |---|---|---|
-| Application | .NET 10 modular application, Blazor UI through a typed API, local/passkey identity, PostgreSQL adapters, task/proposal flow, OpenTelemetry controls, deterministic provider, and OpenAI-compatible BYOK transport exist. | Build on the working slice; do not describe the entire product as a skeleton or as complete. See `src\Andreja.AppHost\Program.cs`, `src\Andreja.AppHost\Components\Pages\Home.razor`, and `src\Modules\Andreja.Modules\OpenLoops`. |
+| Application | .NET 11 modular application, Blazor UI through a typed API, local/passkey identity, PostgreSQL adapters, task/proposal flow, OpenTelemetry controls, deterministic provider, and OpenAI-compatible BYOK transport exist. | Build on the working slice; do not describe the entire product as a skeleton or as complete. See `src\Andreja.AppHost\Program.cs`, `src\Andreja.AppHost\Components\Pages\Home.razor`, and `src\Modules\Andreja.Modules\OpenLoops`. |
 | Task behavior | The current UI prepares a single task proposal, shows the canonical before/after, confirms, lists, completes, exports, and deletes tasks. Task/proposal idempotency and authorization have tests. | The full task product, email automation, adaptive control plane, and group travel are not demonstrated by this slice. |
 | Privacy | Task title/details are server-side strings; the assistant may send submitted content to a configured provider; current portability can process plaintext server-side. | Existing encryption-at-rest and server-side behavior do **not** prove the human's owner-only requirement. Do not enter real personal data under an unproven boundary. |
 | Skills, channels, semantic profile, federation | Skill/channel authorization hosts and semantic/grant/consent/peer-envelope conformance fixtures exist. Some evidence is explicitly in-memory and contract-only. | A manifest, mock transport, or signed-envelope test is not a live channel, durable semantic graph, peer network, or marketplace. |
@@ -562,7 +562,7 @@ For each claim record: requirement ID; exact commit/tree; immutable artifact dig
 
 ### Existing command entry points
 
-The exact command set is chosen for the changed surface and available infrastructure. On this repository's pinned .NET 10/Microsoft Testing Platform setup use `dotnet test --solution`, `--project`, or `--test-modules`; VSTest `--logger` is not the MTP TRX mechanism.
+The exact command set is chosen for the changed surface and available infrastructure. On this repository's pinned .NET 11/Microsoft Testing Platform setup use `dotnet test --solution`, `--project`, or `--test-modules`; VSTest `--logger` is not the MTP TRX mechanism.
 
 ```powershell
 dotnet test --solution Andreja.slnx --configuration Debug

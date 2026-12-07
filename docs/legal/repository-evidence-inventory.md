@@ -211,7 +211,7 @@ or downloaded component or establish downstream notice obligations.
 | [`actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333`](https://github.com/actions/download-artifact/blob/9000827ccba6bdab643e8b6fd33ac0654aef8333/LICENSE) | MIT |
 | [`actions/github-script@3a2844b7e9c422d3c10d287c895573f7108da1b3`](https://github.com/actions/github-script/blob/3a2844b7e9c422d3c10d287c895573f7108da1b3/LICENSE.md) | MIT |
 | [`actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73`](https://github.com/actions/setup-dotnet/blob/0f4a354dd5547a28c70b7853dbd95d5b67886e73/LICENSE) | MIT |
-| [`actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1`](https://github.com/actions/setup-node/blob/949feb2413d6458794dcd2491c4babbbce0c15c1/LICENSE) | MIT |
+| [`actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce`](https://github.com/actions/setup-node/blob/8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce/LICENSE) | MIT |
 | [`actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0`](https://github.com/actions/setup-python/blob/6d4fd22b20465ccc0f7354476588e8df7c9ca0e0/LICENSE) | MIT |
 | [`actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9`](https://github.com/actions/upload-artifact/blob/cf430e030ddbb5b0abf93d22962f4752f3646cd9/LICENSE) | MIT |
 | [`docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069`](https://github.com/docker/setup-buildx-action/blob/f87e5991a6d7451dcb8d9637bfbc97413f497069/LICENSE) | Apache-2.0 |

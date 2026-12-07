@@ -3,9 +3,9 @@
 This matrix records the local evidence expected for shipped Phase 1A behavior.
 Never report unavailable live dependencies as passed.
 
-The .NET suite uses `MSTest.Sdk` `4.5.1` and
-`Microsoft.Testing.Extensions.TrxReport` `2.5.2` on Microsoft Testing Platform
-(MTP) through the .NET 10 runner setting in `global.json`. Use
+The .NET suite uses `MSTest.Sdk` `4.5.3` and
+`Microsoft.Testing.Extensions.TrxReport` `2.5.3` on Microsoft Testing Platform
+(MTP) through the .NET 11 runner setting in `global.json`. Use
 `dotnet test --solution` or `dotnet test --project` for local aggregate runs;
 hosted CI executes the already-built assemblies with
 `dotnet test --test-modules` to avoid repeating MSBuild evaluation. VSTest-only
@@ -20,7 +20,7 @@ referenced MTP TRX report extension (`--report-trx`).
 | Local sign-in smoke | Anonymous UI redirects to passkey sign-in with local-only ReturnUrl; explicit Debug+Development cookie sign-in reaches UI/API; Production and Release cannot map the Development helper; API challenge is JSON 401/403 without redirects | `dotnet test --solution Andreja.slnx --no-build`; Release build; follow-redirect live smoke | UI, security headers, unsafe ReturnUrl and production graph automated; real authenticator evidence remains blocked |
 | Development origin | Committed HTTPS launch profile and `PublicOrigin` both use `https://localhost:5001`; documented command names the profile and development certificate | `dotnet test --solution Andreja.slnx --no-build` | Automated |
 | Same-host TLS proxy | Real Kestrel plain-HTTP tests prove exact trusted proxy restoration of HTTPS/host/client IP, untrusted spoof rejection, wrong host/origin/port rejection, one-hop chain handling, independent recovery buckets, and global abuse cap | `dotnet test --solution Andreja.slnx --no-build` | Automated without trusting any network range |
-| Passkey user handle | A generated ES256 assertion exercises the .NET 10 `PasskeyHandler` with the reserved bootstrap Identity ID; exact `userHandle` resolves and a different handle fails. Actual bootstrap/sign-out/discoverable-sign-in endpoints preserve the ID, while tampered, expired, replayed, ID-mismatched, and challenge-mismatched protected tickets fail before persistence | `dotnet test --solution Andreja.slnx --no-build` | Automated; real browser ceremony remains separately blocked |
+| Passkey user handle | A generated ES256 assertion exercises the .NET 11 `PasskeyHandler` with the reserved bootstrap Identity ID; exact `userHandle` resolves and a different handle fails. Actual bootstrap/sign-out/discoverable-sign-in endpoints preserve the ID, while tampered, expired, replayed, ID-mismatched, and challenge-mismatched protected tickets fail before persistence | `dotnet test --solution Andreja.slnx --no-build` | Automated; real browser ceremony remains separately blocked |
 | Account mutation protection | Production-DI WAF uses the emitted `X-CSRF-TOKEN` for accepted bootstrap/sign-in/recovery/register/revoke posts and rejects missing/wrong tokens; passkey management rejects missing, expired, tampered, wrong-user/audience/stamp recent-auth markers and consumes a valid marker | `dotnet test --solution Andreja.slnx --no-build` | Automated |
 | Enhanced account navigation | Static contract proves idempotent delegated submit/click/change handlers plus documented `Blazor.addEventListener("enhancedload", ...)` registration with delayed-start retry and duplicate-subscription guard; server navigation traverses login/bootstrap/recovery/login with enhanced-navigation requests | `dotnet test --solution Andreja.slnx --no-build` | Automated static/server contract; real browser DOM evidence remains blocked |
 | Account discoverability and accessibility | Authenticated shell links to account/security; passkey page exposes production sign-out; anonymous pages omit account navigation; dynamic revoke labels include visible credential names | `dotnet test --solution Andreja.slnx --no-build` | Automated markup/source contract; real assistive-browser evidence remains blocked |
