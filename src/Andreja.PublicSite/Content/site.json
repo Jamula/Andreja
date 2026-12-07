@@ -1,13 +1,13 @@
 {
-  "version": "local-v1",
+  "version": "local-v2",
   "locale": "en",
   "pages": [
     {
       "slug": "index",
       "title": "Vision and boundaries",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/plan.md", "docs/public-website/claims-inventory.md"],
       "claims": [],
       "sections": [
@@ -26,14 +26,14 @@
           ]
         }
       ],
-      "related": ["availability", "getting-started", "assistants", "status"]
+      "related": ["availability", "getting-started", "assistants", "feedback", "accessibility", "status"]
     },
     {
       "slug": "availability",
       "title": "Self-host or managed?",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/plan.md", "docs/operations/self-hosting.md"],
       "claims": [],
       "sections": [
@@ -58,8 +58,8 @@
       "slug": "getting-started",
       "title": "Start a local evaluation",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/operations/self-hosting.md", "docs/help/local-identity.md", "docs/help/open-loops.md"],
       "claims": [],
       "sections": [
@@ -84,8 +84,8 @@
       "slug": "identity",
       "title": "Passkeys and recovery",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/help/local-identity.md", "src/Andreja.AppHost/Components/Pages/Login.razor", "docs/operations/identity-recovery.md"],
       "claims": [],
       "sections": [
@@ -110,8 +110,8 @@
       "slug": "data",
       "title": "Backup, export and deletion",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/help/open-loops.md", "docs/help/local-identity.md", "docs/operations/self-hosting.md"],
       "claims": [],
       "sections": [
@@ -136,8 +136,8 @@
       "slug": "assistants",
       "title": "Assistants, skills and consent",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/help/open-loops.md", "src/Andreja.AppHost/Components/Pages/Home.razor"],
       "claims": [],
       "sections": [
@@ -162,8 +162,8 @@
       "slug": "connectors-sharing",
       "title": "Connectors and sharing limits",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/plan.md", "docs/help/open-loops.md"],
       "claims": [],
       "sections": [
@@ -182,14 +182,14 @@
           ]
         }
       ],
-      "related": ["assistants", "developer-local-v1", "security-privacy"]
+      "related": ["assistants", "developer-local-v2", "security-privacy"]
     },
     {
       "slug": "troubleshooting",
       "title": "Troubleshoot without oversharing",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/help/open-loops.md", "docs/help/local-identity.md"],
       "claims": [],
       "sections": [
@@ -215,9 +215,9 @@
       "slug": "security-privacy",
       "title": "Security and privacy boundaries",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
-      "evidence": ["docs/privacy.md", "docs/threat-model.md", "docs/public-website/claims-inventory.md"],
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
+      "evidence": ["docs/privacy.md", "docs/threat-model.md", "docs/public-website/privacy-review.md", "docs/public-website/claims-inventory.md"],
       "claims": [],
       "sections": [
         {
@@ -231,47 +231,106 @@
           "heading": "Reporting remains gated",
           "paragraphs": [
             "Do not put vulnerabilities, suspected personal-data incidents, credentials or private task content in a public issue. No private intake endpoint or monitored security contact is activated by this artifact. Use only a private route separately verified by your operator.",
-            "security.txt is intentionally absent: no contact or domain is invented, and no RFC 9116 compliance is claimed. A verified monitored contact, expiry, incident handoff and publication approval must precede adding that file.",
+            "The artifact includes a clearly marked unpublished .well-known/security.txt review fixture that points only to the repository's existing private advisory route. It does not represent an approved monitored site contact, production domain or RFC 9116 publication declaration. A separately verified contact, expiry, incident handoff and publication decision remain required.",
             "The repository threat model and privacy baseline are evidence references, not certification. Manual screen-reader and WCAG 2.2 AA review are still unverified; automated checks cannot establish conformance."
           ]
         }
       ],
-      "related": ["status", "troubleshooting"]
+      "related": ["feedback", "accessibility", "status", "troubleshooting"]
+    },
+    {
+      "slug": "feedback",
+      "title": "Feedback and private reporting — unavailable",
+      "owner": "Guinan / Support lead",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
+      "evidence": ["docs/help/feedback.md", "docs/frameworks/feedback-readiness.md", "docs/frameworks/feedback-evidence-authorization-template.md", "docs/frameworks/feedback-readiness-checklist.md"],
+      "claims": [],
+      "sections": [
+        {
+          "heading": "No active collection or support promise",
+          "paragraphs": [
+            "This private guide has no feedback form, email, tenant-less intake, status endpoint, managed signup or support-time promise. Reading or searching it does not create a report. The exact-revision readiness packet and blank Evidence Authorization are preparation records, not permission to stage or launch a service.",
+            "A future route must be separately authorized, synthetic-only for evidence, capacity-reviewed, accessible and tenant-less at its public boundary. Real data, public indexing, a generally reachable launch endpoint, external email and spend remain denied."
+          ]
+        },
+        {
+          "heading": "Do not put private material in a public issue",
+          "paragraphs": [
+            "Do not submit credentials, recovery or tracking secrets, contacts, tenant names, task or connector content, prompts, raw logs, diagnostics, precise locations, family, health or financial context to a public issue. Use a minimal synthetic symptom, affected version/surface and expected-versus-actual behavior for contribution-safe documentation feedback only.",
+            "A vulnerability or suspected personal-data incident requires the repository's separately verified private advisory route. If that route is unavailable or conflicted, stop rather than publishing an incident, investigation or affected person's data."
+          ]
+        },
+        {
+          "heading": "Tracking, consent and rights remain gated",
+          "paragraphs": [
+            "A future feedback receipt must keep the display reference separate from its secret and provide no existence disclosure before proof. Status, verify, reopen, rights, recovery and an appeal must work without repository access; diagnostic and optional publication consent must be granular, previewed and independently withdrawable.",
+            "All 14 scenarios, all 11 runbooks, capacity/help/metrics evidence, teardown and exact reviewer verdicts are NOT RUN. Cyrus must separately authorize bounded synthetic evidence first and later record proceed, extend-learning, de-scope or stop. Neither this guide nor the checklist supplies either decision."
+          ]
+        }
+      ],
+      "related": ["status", "security-privacy", "accessibility"]
+    },
+    {
+      "slug": "accessibility",
+      "title": "Accessibility evidence and limits",
+      "owner": "Jadzia Dax / Quality lead",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
+      "evidence": ["docs/public-website/accessibility-evidence.md", "docs/testing-matrix.md", "scripts/public-website/validate-local-site.mjs"],
+      "claims": [],
+      "sections": [
+        {
+          "heading": "Automated checks are partial evidence",
+          "paragraphs": [
+            "The local validator exercises all chapters at 320, 768 and 1280 CSS pixels, checks overflow, one main heading, labelled landmarks, language, named controls, skip-link focus, keyboard search and result activation, Escape recovery, live status, no-result behavior and a no-JavaScript fallback.",
+            "It also checks strict same-origin behavior, no app route, remote request, cookie or browser persistence, and the noindex/CSP headers. These checks cover basic WCAG 2.2 AA risks; they do not establish conformance and cannot replace assistive-technology review."
+          ]
+        },
+        {
+          "heading": "Manual review remains a launch blocker",
+          "paragraphs": [
+            "Manual keyboard-only, screen-reader, zoom/reflow, text spacing, contrast, forced-color, error recovery, shared-device and meaningful-link review is NOT RUN. A conformance statement requires the exact artifact digest, reviewers, browser/assistive-technology versions, criterion-level observations, known limitations and revalidation date.",
+            "A blocker must be corrected and retested. Expiry, stale evidence, a missing reviewer or an inaccessible route keeps publication blocked. The artifact's generator, content, assets, routes and headers must be versioned together."
+          ]
+        }
+      ],
+      "related": ["feedback", "security-privacy", "release-notes"]
     },
     {
       "slug": "release-notes",
       "title": "Release notes and known issues",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-08",
-      "expires": "2026-12-08",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/help/local-identity.md", "docs/help/open-loops.md", "docs/public-website/README.md"],
       "claims": [],
       "sections": [
         {
-          "heading": "local-v1 — 2026-10-15 — unpublished guide",
+          "heading": "local-v2 — 2026-12-06 — unpublished guide",
           "paragraphs": [
-            "This is a documentation artifact version, not an Andreja product release or support window. It introduces independently generated local chapters, owned expiry metadata, browser-only search, a strict local configuration and a hash manifest. No product migration is performed by building the guide.",
-            "Identity help now distinguishes landed local passkey implementation from unverified runtime readiness. Open Loops help distinguishes definite pre-submit dismissal from an ambiguous confirmation response; the same retained proposal can be retried with its existing idempotency key."
+            "This is a documentation artifact version, not an Andreja product release or support window. It independently generates versioned help, browser-only search, strict noindex security controls, a private security.txt fixture, an ordered publication gate, an SPDX 2.3 dependency inventory and unsigned in-toto provenance. No product migration is performed by building the guide.",
+            "New feedback and accessibility chapters state unavailable routes, NOT RUN manual evidence and the separate synthetic Evidence Authorization/final-decision boundaries without creating intake, deployment, support or launch authority."
           ]
         },
         {
           "heading": "Known limitations",
           "paragraphs": [
             "Public launch, hosting, a monitored security contact, managed availability, legal/brand clearance, support capacity and approved public claims remain gated under issue #93 and the associated decision issues. ADR 0008 accepts only the product-data-free static artifact boundary; it selects no production generator or provider.",
-            "English-only local content; no localization or screen-reader conformance claim. No real-time outage feed, supported-product version selector, remote search, feedback submission or published security.txt. Local automated browser checks cover representative viewports, not all devices or assistive technologies.",
+            "English-only local content; no localization or screen-reader conformance claim. No real-time outage feed, supported-product version selector, remote search or feedback submission exists. The generated security.txt, SBOM and provenance are unsigned private-review records, not a production support, dependency certification or signed release attestation.",
             "Rollback for this guide means retaining and verifying a previous complete artifact in a different private output directory. Never overwrite files in place or promote this local artifact to a public host."
           ]
         }
       ],
-      "related": ["status", "developer-local-v1", "security-privacy"]
+      "related": ["status", "feedback", "accessibility", "developer-local-v2", "security-privacy"]
     },
     {
       "slug": "status",
       "title": "Status and support routes",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
-      "evidence": ["docs/public-website/README.md", "docs/help/open-loops.md"],
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
+      "evidence": ["docs/public-website/README.md", "docs/help/open-loops.md", "docs/help/feedback.md"],
       "claims": [],
       "sections": [
         {
@@ -289,21 +348,21 @@
           ]
         }
       ],
-      "related": ["troubleshooting", "security-privacy", "release-notes"]
+      "related": ["troubleshooting", "feedback", "accessibility", "security-privacy", "release-notes"]
     },
     {
-      "slug": "developer-local-v1",
-      "title": "Developer guide · local-v1",
+      "slug": "developer-local-v2",
+      "title": "Developer guide · local-v2",
       "owner": "Jadzia Dax",
-      "reviewed": "2026-11-14",
-      "expires": "2026-12-14",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06",
       "evidence": ["docs/plan.md", "docs/adr/0008-public-website-artifact-boundary.md", "docs/help/open-loops.md"],
       "claims": [],
       "sections": [
         {
           "heading": "Version scope and extension boundaries",
           "paragraphs": [
-            "local-v1 versions this English guide and its generated search index. It is not an API compatibility promise or a released SDK. Use contracts and tests at the exact repository checkout when evaluating assistant tools, skill manifests or federation profiles.",
+            "local-v2 versions this English guide, its generated search index, publication gate, dependency inventory and unsigned provenance record. It is not an API compatibility promise or a released SDK. Use contracts and tests at the exact repository checkout when evaluating assistant tools, skill manifests or federation profiles.",
             "The walking-skeleton tool is open-loops.propose-task; it proposes rather than writes. Do not add ambient database, secret-store or service-provider access to a skill. Server execution authorization, purpose/capability checks and confirmation policy remain authoritative.",
             "Federation and connector development require versioned schemas, conformance fixtures, permission-negative tests and recipient/data-flow review before activation. A roadmap contract does not imply that peer discovery or cross-instance transfer is enabled."
           ]

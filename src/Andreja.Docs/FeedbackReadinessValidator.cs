@@ -10,6 +10,8 @@ public static partial class FeedbackReadinessValidator
     public const string RunbooksPath = "docs/runbooks/feedback-operations.md";
     public const string HelpPath = "docs/help/feedback.md";
     public const string FrameworkPath = "docs/frameworks/feedback-support.md";
+    public const string AuthorizationTemplatePath = "docs/frameworks/feedback-evidence-authorization-template.md";
+    public const string ChecklistPath = "docs/frameworks/feedback-readiness-checklist.md";
 
     private static readonly string[] DocumentPaths =
     [
@@ -17,6 +19,8 @@ public static partial class FeedbackReadinessValidator
         ScenariosPath,
         RunbooksPath,
         HelpPath,
+        AuthorizationTemplatePath,
+        ChecklistPath,
     ];
 
     private static readonly string[] RequiredScenarioFields =
@@ -57,6 +61,26 @@ public static partial class FeedbackReadinessValidator
         "operational/accessibility review: NOT RUN",
         "Silence is never verification.",
         "non-user subjects",
+    ];
+
+    private static readonly string[] RequiredAuthorizationSafetyPhrases =
+    [
+        "MISSING. NO EXERCISE IS AUTHORIZED.",
+        "exactly one: APPROVE / AMEND / REJECT",
+        "no later than 14 days after issuance",
+        "NEW explicit authorization",
+        "real user, tenant, contact, support, security",
+        "proceed / extend-learning / de-scope / stop",
+        "S01-S14",
+        "R01-R11",
+    ];
+
+    private static readonly string[] RequiredChecklistSafetyPhrases =
+    [
+        "NOT RUN; NO EVIDENCE AUTHORIZATION; NO LAUNCH APPROVAL",
+        "BLOCKED or FAILED, never passed",
+        "Cyrus final decision",
+        "NOT RECORDED",
     ];
 
     public static IReadOnlyList<string> RequiredDocumentPaths => DocumentPaths;
@@ -190,6 +214,28 @@ public static partial class FeedbackReadinessValidator
         foreach (var phrase in RequiredHelpSafetyPhrases.Where(phrase => !helpText.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
         {
             errors.Add($"{HelpPath}: missing safety statement {phrase}");
+        }
+
+        var authorizationText = RepositoryPaths.NormalizeLf(documents[AuthorizationTemplatePath]);
+        foreach (var phrase in RequiredAuthorizationSafetyPhrases.Where(
+                     phrase => !authorizationText.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+        {
+            errors.Add($"{AuthorizationTemplatePath}: missing safety statement {phrase}");
+        }
+
+        var checklistText = RepositoryPaths.NormalizeLf(documents[ChecklistPath]);
+        foreach (var phrase in RequiredChecklistSafetyPhrases.Where(
+                     phrase => !checklistText.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+        {
+            errors.Add($"{ChecklistPath}: missing safety statement {phrase}");
+        }
+
+        var acceptanceRows = ReadinessAcceptanceRowRegex().Matches(checklistText)
+            .Select(match => int.Parse(match.Groups[1].Value, CultureInfo.InvariantCulture))
+            .ToArray();
+        if (!acceptanceRows.SequenceEqual(Enumerable.Range(1, 12)))
+        {
+            errors.Add("readiness checklist must contain acceptance areas 01-12 in order");
         }
 
         if (!RepositoryPaths.TryResolveRealPath(repositoryRoot, out var resolvedRoot, linkTargetResolver: linkTargetResolver))
@@ -334,6 +380,9 @@ public static partial class FeedbackReadinessValidator
 
     [GeneratedRegex(@"(?m)^\| R\d{2} [^\n]+\| REQUIRED / NOT RUN \|$", RegexOptions.CultureInvariant)]
     private static partial Regex RequiredNotRunRowRegex();
+
+    [GeneratedRegex(@"(?m)^\| (\d{2}) \|", RegexOptions.CultureInvariant)]
+    private static partial Regex ReadinessAcceptanceRowRegex();
 
     [GeneratedRegex(@"\[[^\]]+\]\(([^)]+)\)", RegexOptions.CultureInvariant)]
     private static partial Regex MarkdownLinkRegex();

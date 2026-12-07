@@ -15,6 +15,11 @@ public sealed record SitePage(
     string[] Evidence, string[] Claims, SiteSection[] Sections, string[] Related);
 public sealed record SiteSection(string Heading, string[] Paragraphs);
 public sealed record SearchEntry(string Url, string Title, string Text);
+public sealed record PublicationGate(
+    string Version, string Disposition, PublicationGateItem[] Gates);
+public sealed record PublicationGateItem(
+    string Id, string Owner, string Status, string Authority, string[] Evidence,
+    string CorrectionPath, DateOnly Reviewed, DateOnly Expires);
 public sealed record SiteManifest(
     string Format, string Version, string Locale, string Mode, string BaseUrl, DateOnly AsOf,
     string Generator, string Dependencies, string SecurityTxt,
@@ -47,6 +52,20 @@ public static partial class SiteArtifact
             ["X-Robots-Tag"] = "noindex, nofollow, noarchive",
         };
 
+    private static readonly string[] RequiredPublicationGates =
+    [
+        "name-domain-trademark",
+        "charter-public-wording",
+        "legal-privacy-security",
+        "budget-hosting",
+        "claims-evidence",
+        "accessibility",
+        "help-support-capacity",
+        "release-provenance",
+        "rollback-withdrawal",
+        "feedback-readiness",
+    ];
+
     public static void Build(string source, string configFile, string output, string repository, DateOnly asOf)
     {
         ArgumentNullException.ThrowIfNull(source);
@@ -55,6 +74,9 @@ public static partial class SiteArtifact
         var contentPath = Path.Join(source, "site.json");
         var content = Read<SiteContent>(contentPath);
         ValidateContent(content, repository, asOf);
+        var publicationGatePath = Path.Join(source, "publication-gate.json");
+        var publicationGate = Read<PublicationGate>(publicationGatePath);
+        ValidatePublicationGate(publicationGate, repository, asOf);
         if (Directory.Exists(output) && Directory.EnumerateFileSystemEntries(output).Any())
         {
             throw new InvalidDataException("Output must be a new or empty dedicated directory; existing files are never deleted.");
@@ -63,6 +85,7 @@ public static partial class SiteArtifact
         var inputs = new SortedDictionary<string, string>(StringComparer.Ordinal)
         {
             ["content/site.json"] = Hash(File.ReadAllBytes(contentPath)),
+            ["content/publication-gate.json"] = Hash(File.ReadAllBytes(publicationGatePath)),
             ["config"] = Hash(File.ReadAllBytes(configFile)),
         };
         var files = new SortedDictionary<string, byte[]>(StringComparer.Ordinal);
@@ -92,6 +115,8 @@ public static partial class SiteArtifact
         files["robots.txt"] = Utf8("User-agent: *\nDisallow: /\n");
         files["headers.json"] = Utf8(JsonSerializer.Serialize(SecurityHeaders, JsonOptions) + "\n");
         files["site-metadata.json"] = Utf8(JsonSerializer.Serialize(content, JsonOptions) + "\n");
+        files["publication-gate.json"] = Utf8(JsonSerializer.Serialize(publicationGate, JsonOptions) + "\n");
+        files["sbom.spdx.json"] = RenderSpdxSbom(content, asOf);
         files[".well-known/security.txt"] = RenderSecurityTxt(content);
         files["UNPUBLISHED.txt"] = Utf8("Local review only. Do not publish or bind beyond loopback. No launch approval is represented.\nThe security.txt file is a private review fixture for the repository's existing private advisory route, not an approved monitored site contact or RFC 9116 production declaration.\n");
 
@@ -106,6 +131,8 @@ public static partial class SiteArtifact
             inputs[name] = Hash(File.ReadAllBytes(Path.Join(repository, name)));
         }
 
+        files["provenance.intoto.json"] = RenderProvenance(content, config, asOf, inputs,
+            files.ToDictionary(pair => pair.Key, pair => Hash(pair.Value), StringComparer.Ordinal));
         var manifest = new SiteManifest(
             "andreja.local-site.v1", content.Version, content.Locale, config.Mode, config.BaseUrl, asOf,
             "Andreja.PublicSite .NET 10; source hashes in inputs",
@@ -170,13 +197,19 @@ public static partial class SiteArtifact
 
         var content = Read<SiteContent>(Path.Join(output, "site-metadata.json"));
         ValidateContent(content, null, asOf ?? DateOnly.FromDateTime(DateTime.UtcNow));
+        var publicationGate = Read<PublicationGate>(Path.Join(output, "publication-gate.json"));
+        ValidatePublicationGate(publicationGate, null, asOf ?? DateOnly.FromDateTime(DateTime.UtcNow));
         if (manifest.Version != content.Version || manifest.Locale != content.Locale)
         {
             throw new InvalidDataException("manifest version/locale differs from site metadata.");
         }
 
         var expectedFiles = content.Pages.Select(page => $"{page.Slug}.html").Concat(
-            ["site.css", "search.js", "search-index.js", "robots.txt", "headers.json", "site-metadata.json", ".well-known/security.txt", "UNPUBLISHED.txt"])
+            [
+                "site.css", "search.js", "search-index.js", "robots.txt", "headers.json",
+                "site-metadata.json", "publication-gate.json", "sbom.spdx.json",
+                "provenance.intoto.json", ".well-known/security.txt", "UNPUBLISHED.txt",
+            ])
             .Order(StringComparer.Ordinal);
         if (!manifest.Files.Keys.Order(StringComparer.Ordinal).SequenceEqual(expectedFiles, StringComparer.Ordinal))
         {
@@ -192,6 +225,12 @@ public static partial class SiteArtifact
         if (File.ReadAllText(Path.Join(output, ".well-known", "security.txt")) != Encoding.UTF8.GetString(RenderSecurityTxt(content)))
         {
             throw new InvalidDataException("security.txt differs from the private review fixture.");
+        }
+
+        if (!File.ReadAllBytes(Path.Join(output, "sbom.spdx.json")).AsSpan().SequenceEqual(
+                RenderSpdxSbom(content, manifest.AsOf)))
+        {
+            throw new InvalidDataException("SBOM differs from exact site metadata and reviewed framework dependency.");
         }
 
         if (File.ReadAllText(Path.Join(output, "robots.txt")) != "User-agent: *\nDisallow: /\n")
@@ -234,6 +273,26 @@ public static partial class SiteArtifact
         foreach (var asset in new[] { "site.css", "search.js" })
         {
             ValidateAsset(asset, File.ReadAllText(Path.Join(output, asset)));
+        }
+
+        var provenanceFiles = manifest.Files
+            .Where(pair => pair.Key != "provenance.intoto.json")
+            .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
+        var actualProvenance = File.ReadAllBytes(Path.Join(output, "provenance.intoto.json"));
+        var expectedProvenance = RenderProvenance(
+            content,
+            new SiteConfig(manifest.Mode, manifest.BaseUrl, "local-strict-v1"),
+            manifest.AsOf,
+            manifest.Inputs,
+            provenanceFiles);
+        if (!actualProvenance.AsSpan().SequenceEqual(expectedProvenance))
+        {
+            var mismatch = Enumerable.Range(0, Math.Min(actualProvenance.Length, expectedProvenance.Length))
+                .FirstOrDefault(index => actualProvenance[index] != expectedProvenance[index], -1);
+            throw new InvalidDataException(
+                $"Provenance differs from exact local manifest and source material hashes "
+                + $"(actual={Hash(actualProvenance)}, expected={Hash(expectedProvenance)}, "
+                + $"actualLength={actualProvenance.Length}, expectedLength={expectedProvenance.Length}, mismatch={mismatch}).");
         }
     }
 
@@ -284,6 +343,48 @@ public static partial class SiteArtifact
                 if (repository is not null && !File.Exists(ResolveEvidence(repository, evidence)))
                 {
                     throw new InvalidDataException($"Page {page.Slug}: missing evidence {evidence}.");
+                }
+            }
+        }
+    }
+
+    private static void ValidatePublicationGate(
+        PublicationGate publicationGate,
+        string? repository,
+        DateOnly asOf)
+    {
+        if (publicationGate.Version != "local-publication-gate-v1"
+            || publicationGate.Disposition != "BLOCKED"
+            || !publicationGate.Gates.Select(gate => gate.Id).SequenceEqual(RequiredPublicationGates, StringComparer.Ordinal))
+        {
+            throw new InvalidDataException(
+                "publication gate must remain BLOCKED with the complete ordered local review inventory.");
+        }
+
+        foreach (var gate in publicationGate.Gates)
+        {
+            if (string.IsNullOrWhiteSpace(gate.Owner)
+                || gate.Status != "BLOCKED-HUMAN-DECISION"
+                || string.IsNullOrWhiteSpace(gate.Authority)
+                || gate.Evidence.Length == 0
+                || string.IsNullOrWhiteSpace(gate.CorrectionPath)
+                || gate.Reviewed > asOf
+                || gate.Expires <= asOf
+                || gate.Expires <= gate.Reviewed
+                || gate.Expires.DayNumber - gate.Reviewed.DayNumber > 90)
+            {
+                throw new InvalidDataException($"Publication gate {gate.Id}: invalid blocked decision metadata.");
+            }
+
+            if (repository is not null)
+            {
+                foreach (var evidence in gate.Evidence)
+                {
+                    var evidencePath = ResolveEvidence(repository, evidence);
+                    if (!File.Exists(evidencePath))
+                    {
+                        throw new InvalidDataException($"Publication gate {gate.Id}: missing evidence {evidence}.");
+                    }
                 }
             }
         }
@@ -384,13 +485,133 @@ public static partial class SiteArtifact
             + "Preferred-Languages: en\n");
     }
 
+    private static byte[] RenderSpdxSbom(SiteContent content, DateOnly asOf)
+    {
+        var documentNamespace = $"urn:andreja:public-site:{content.Version}:local-unpublished:{asOf:yyyy-MM-dd}";
+        var document = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["SPDXID"] = "SPDXRef-DOCUMENT",
+            ["creationInfo"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["created"] = asOf.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                    .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                ["creators"] = new[] { "Tool: Andreja.PublicSite-local-unpublished" },
+                ["licenseListVersion"] = "3.25",
+            },
+            ["dataLicense"] = "CC0-1.0",
+            ["documentNamespace"] = documentNamespace,
+            ["name"] = $"andreja-public-site-{content.Version}-local-unpublished",
+            ["packages"] = new object?[]
+            {
+                new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["SPDXID"] = "SPDXRef-Andreja-PublicSite",
+                    ["downloadLocation"] = "NOASSERTION",
+                    ["filesAnalyzed"] = false,
+                    ["licenseConcluded"] = "NOASSERTION",
+                    ["licenseDeclared"] = "NOASSERTION",
+                    ["name"] = "Andreja.PublicSite",
+                    ["versionInfo"] = content.Version,
+                },
+                new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["SPDXID"] = "SPDXRef-Microsoft-NETCore-App",
+                    ["downloadLocation"] = "https://dotnet.microsoft.com/",
+                    ["filesAnalyzed"] = false,
+                    ["licenseConcluded"] = "NOASSERTION",
+                    ["licenseDeclared"] = "NOASSERTION",
+                    ["name"] = "Microsoft.NETCore.App",
+                    ["versionInfo"] = "net10.0; repository SDK 10.0.404",
+                },
+            },
+            ["relationships"] = new object?[]
+            {
+                new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["relatedSpdxElement"] = "SPDXRef-Andreja-PublicSite",
+                    ["relationshipType"] = "DESCRIBES",
+                    ["spdxElementId"] = "SPDXRef-DOCUMENT",
+                },
+                new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["relatedSpdxElement"] = "SPDXRef-Microsoft-NETCore-App",
+                    ["relationshipType"] = "DEPENDS_ON",
+                    ["spdxElementId"] = "SPDXRef-Andreja-PublicSite",
+                },
+            },
+            ["spdxVersion"] = "SPDX-2.3",
+        };
+        return Utf8(JsonSerializer.Serialize(document, JsonOptions) + "\n");
+    }
+
+    private static byte[] RenderProvenance(
+        SiteContent content,
+        SiteConfig config,
+        DateOnly asOf,
+        IReadOnlyDictionary<string, string> inputs,
+        IReadOnlyDictionary<string, string> files)
+    {
+        var statement = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+        {
+            ["_type"] = "https://in-toto.io/Statement/v1",
+            ["predicate"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+            {
+                ["authorization"] = "local-unpublished only; no signed release, publication, deployment, or launch authority",
+                ["buildDefinition"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["buildType"] = "https://andreja.invalid/build-types/public-site-local-v1",
+                    ["externalParameters"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                    {
+                        ["baseUrl"] = config.BaseUrl,
+                        ["locale"] = content.Locale,
+                        ["mode"] = config.Mode,
+                        ["version"] = content.Version,
+                    },
+                    ["internalParameters"] = new SortedDictionary<string, object?>(StringComparer.Ordinal),
+                    ["resolvedDependencies"] = inputs.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
+                        new SortedDictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["digest.sha256"] = pair.Value,
+                            ["uri"] = $"file:{pair.Key}",
+                        }).ToArray(),
+                },
+                ["runDetails"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["builder"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["id"] = "urn:andreja:builder:public-site:local-unpublished",
+                        ["version"] = "v1",
+                    },
+                    ["metadata"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["finishedOn"] = asOf.ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc)
+                            .ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture),
+                        ["reproducible"] = "local-source-and-date-bound",
+                        ["signed"] = "false",
+                    },
+                },
+            },
+            ["predicateType"] = "https://slsa.dev/provenance/v1",
+            ["subject"] = files.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
+                new SortedDictionary<string, object?>(StringComparer.Ordinal)
+                {
+                    ["digest"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    {
+                        ["sha256"] = pair.Value,
+                    },
+                    ["name"] = pair.Key,
+                }).ToArray(),
+        };
+        return Utf8(JsonSerializer.Serialize(statement, JsonOptions) + "\n");
+    }
+
     [GeneratedRegex(@"^local-v[1-9][0-9]*$", RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
     [GeneratedRegex(@"^[a-z][a-z0-9-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex SlugPattern();
     [GeneratedRegex(@"^(?:[a-z][a-z0-9.-]*\.(?:html|css|js|json|txt)|\.well-known/security\.txt|UNPUBLISHED\.txt)$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeArtifactName();
-    [GeneratedRegex(@"^(docs|src)/[a-zA-Z0-9_./-]+\.(md|cs|razor)$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:(?:docs|src|scripts)/[a-zA-Z0-9_./-]+\.(?:md|cs|razor|mjs)|SECURITY\.md|supply-chain-policy\.json)$", RegexOptions.CultureInvariant)]
     private static partial Regex EvidencePattern();
     [GeneratedRegex("(?:href|src)=\"([^\"]+)\"", RegexOptions.CultureInvariant)]
     private static partial Regex LocalLink();

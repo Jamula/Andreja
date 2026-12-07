@@ -72,7 +72,7 @@ Five architectural boundaries govern the codebase:
 | [`src/Adapters/Andreja.Adapters`](src/Adapters/Andreja.Adapters) | Outer adapters for PostgreSQL/EF Core, ASP.NET Core Identity (`BootstrapTokenVerifier`, `SensitiveBuffer`), OpenAI-compatible BYOK, and OpenTelemetry. |
 | [`src/Andreja.AppHost`](src/Andreja.AppHost) | Modular monolith composition root, authenticated HTTP API, health probes, and responsive Blazor Open Loops UI. |
 | [`src/Andreja.Portability.Cli`](src/Andreja.Portability.Cli) | Local operator-only CLI for encrypted application export and dry-run/approved import (never exposed as an HTTP endpoint). |
-| [`src/Andreja.PublicSite`](src/Andreja.PublicSite) | Deterministic static field-guide generator and verifier (`local-unpublished` loopback-only mode; public publication remains gated on [issue #93](https://github.com/Jamula/Andreja/issues/93)). |
+| [`src/Andreja.PublicSite`](src/Andreja.PublicSite) | Deterministic product-data-free static field-guide generator with local search, noindex preview, blocked publication gate, security fixture, SPDX SBOM and unsigned provenance (`local-unpublished` loopback-only mode; public publication remains gated on [issue #93](https://github.com/Jamula/Andreja/issues/93)). |
 | [`src/Andreja.Docs`](src/Andreja.Docs) | Deterministic `.NET 10` documentation consistency, feedback-readiness, and architecture-diagram CLI. |
 | [`tests/`](tests) | Five `.NET` `MSTest.Sdk` suites ([`Andreja.UnitTests`](tests/Andreja.UnitTests), [`Andreja.ArchitectureTests`](tests/Andreja.ArchitectureTests), [`Andreja.PublicSiteTests`](tests/Andreja.PublicSiteTests), and [`Andreja.DocsTests`](tests/Andreja.DocsTests) in [`Andreja.slnx`](Andreja.slnx), plus separately compiled [`Andreja.PostgreSqlIntegrationTests`](tests/Andreja.PostgreSqlIntegrationTests)). |
 | [`deploy/`](deploy), [`scripts/`](scripts) | Digest-pinned Compose overrides, OpenTelemetry collector config, backup-gated migration scripts, OCI supply-chain verification, local public-site preview, and browser/offline evidence scripts. |
@@ -162,6 +162,10 @@ dotnet format tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegra
 dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj -- check-consistency
 dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj -- check-feedback-readiness
 dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj -- architecture-diagram --check
+dotnet run --project src\Andreja.PublicSite --configuration Release -- build src\Andreja.PublicSite\Content src\Andreja.PublicSite\Content\local.config.json artifacts\public-site
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- verify artifacts\public-site
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- check-publication-gate artifacts\public-site
+node --test scripts\public-website\local-preview.test.mjs
 pwsh -NoProfile -File .github\scripts\invoke-nuget-vulnerability-scan.ps1
 pwsh -NoProfile -File scripts\operations\validate-contract.ps1
 pwsh -NoProfile -File scripts\supply-chain\Test-SupplyChainPolicy.ps1

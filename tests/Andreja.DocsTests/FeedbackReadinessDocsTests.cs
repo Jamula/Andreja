@@ -79,6 +79,38 @@ public sealed class FeedbackReadinessDocsTests
     }
 
     [TestMethod]
+    public void MissingEvidenceAuthorizationBoundaryIsRejected()
+    {
+        var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.AuthorizationTemplatePath] = ReplaceFirst(
+            docs[FeedbackReadinessValidator.AuthorizationTemplatePath],
+            "MISSING. NO EXERCISE IS AUTHORIZED.",
+            "APPROVED. EXERCISE IS AUTHORIZED.");
+
+        var errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            $"{FeedbackReadinessValidator.AuthorizationTemplatePath}: missing safety statement MISSING. NO EXERCISE IS AUTHORIZED.");
+    }
+
+    [TestMethod]
+    public void MissingReadinessAreaIsRejected()
+    {
+        var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.ChecklistPath],
+            @"(?m)^\| 04 \|.*\n",
+            string.Empty);
+
+        var errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            "readiness checklist must contain acceptance areas 01-12 in order");
+    }
+
+    [TestMethod]
     public void BrokenLocalLinkIsRejected()
     {
         var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
@@ -327,6 +359,8 @@ public sealed class FeedbackReadinessDocsTests
             FeedbackReadinessValidator.RunbooksPath,
             FeedbackReadinessValidator.HelpPath,
             FeedbackReadinessValidator.FrameworkPath,
+            FeedbackReadinessValidator.AuthorizationTemplatePath,
+            FeedbackReadinessValidator.ChecklistPath,
             "docs/frameworks/feedback-security-abuse-incident-routing.md",
             "docs/frameworks/feedback-security-156-decision-supplement.md",
             "docs/legal/feedback-privacy-retention-dsr.md",

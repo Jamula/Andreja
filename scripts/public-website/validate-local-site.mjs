@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { readFile, rm, mkdir } from "node:fs/promises";
 import path from "node:path";
 import { startLocalSite } from "./local-preview.mjs";
@@ -7,10 +7,10 @@ import { startLocalSite } from "./local-preview.mjs";
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const directory = process.argv[2] ?? path.join("artifacts", "public-site");
 const profile = path.resolve("artifacts", `site-browser-${process.pid}`);
-const previewUrl = "http://127.0.0.1:4173";
 const pageSlugs = [
   "index", "availability", "getting-started", "identity", "data", "assistants",
-  "connectors-sharing", "troubleshooting", "security-privacy", "release-notes", "status", "developer-local-v1"
+  "connectors-sharing", "troubleshooting", "security-privacy", "feedback", "accessibility",
+  "release-notes", "status", "developer-local-v2"
 ];
 let browser;
 let socket;
@@ -18,13 +18,18 @@ let server;
 try {
   const site = await startLocalSite(directory);
   server = site.server;
-  assert.equal(site.baseUrl, previewUrl, "Update the browser validator URL with the local preview config");
+  const reviewedOrigin = new URL(site.baseUrl);
+  assert.equal(reviewedOrigin.protocol, "http:");
+  assert.equal(reviewedOrigin.hostname, "127.0.0.1");
+  const previewUrl = reviewedOrigin.origin;
   const response = await fetch(previewUrl);
   assert.equal(response.status, 200, "loopback preview must be responsive");
   assert.match(response.headers.get("content-security-policy"), /connect-src 'none'/);
   assert.equal(response.headers.get("x-robots-tag"), "noindex, nofollow, noarchive");
   assert.equal((await fetch(`${previewUrl}/Account/Login`)).status, 404);
-  assert.equal((await fetch(`${previewUrl}/.well-known/security.txt`)).status, 404);
+  const securityTxt = await fetch(`${previewUrl}/.well-known/security.txt`);
+  assert.equal(securityTxt.status, 200);
+  assert.match(await securityTxt.text(), /UNPUBLISHED LOCAL REVIEW FIXTURE/);
   assert.equal((await fetch(previewUrl, { method: "POST" })).status, 403);
   await mkdir(profile, { recursive: true });
   const edgePath = process.env.EDGE_PATH
@@ -148,16 +153,43 @@ try {
   await send("Page.navigate", { url: `${previewUrl}/identity.html` });
   await sleep(500);
   assert.match(await (await fetch(`${previewUrl}/identity.html`)).text(), /<noscript>Search needs JavaScript/);
+  socket.send(JSON.stringify({ id: ++next, method: "Browser.close" }));
+  await new Promise(resolve => {
+    if (browser.exitCode !== null) {
+      resolve();
+      return;
+    }
+
+    browser.once("exit", resolve);
+    setTimeout(resolve, 5000).unref();
+  });
   console.log(`PASS: ${metadata.pages.length} pages at 320/768/1280px; keyboard skip/search/result activation/Escape; live/no-result states; CSP headers; no app routes, remote requests, cookies or persistence. Manual screen-reader/WCAG conformance unverified.`);
 } finally {
   socket?.close();
-  if (browser && browser.exitCode === null) {
-    browser.kill();
-    await new Promise(resolve => {
-      browser.once("exit", resolve);
-      setTimeout(resolve, 3000).unref();
-    });
+  if (browser) {
+    if (process.platform === "win32") {
+      spawnSync("powershell.exe", [
+        "-NoProfile", "-NonInteractive", "-Command",
+        `$profilePath = '${profile.replaceAll("'", "''")}'; ` +
+        `$ids = @(Get-CimInstance Win32_Process | ` +
+        `Where-Object { $_.Name -eq 'msedge.exe' -and $_.CommandLine -like \"*$profilePath*\" } | ` +
+        `Select-Object -ExpandProperty ProcessId); ` +
+        `$ids | Sort-Object -Descending | ` +
+        `ForEach-Object { Stop-Process -Id $_ -Force -ErrorAction SilentlyContinue }`,
+      ], { windowsHide: true });
+    } else if (browser.exitCode === null) {
+      browser.kill();
+    }
+    if (browser.exitCode === null) {
+      await new Promise(resolve => {
+        browser.once("exit", resolve);
+        setTimeout(resolve, 3000).unref();
+      });
+    }
   }
-  if (server) await new Promise(resolve => server.close(resolve));
-  await rm(profile, { recursive: true, force: true, maxRetries: 10, retryDelay: 300 });
+  if (server) {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+  await rm(profile, { recursive: true, force: true, maxRetries: 30, retryDelay: 300 });
 }

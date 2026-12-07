@@ -34,6 +34,11 @@ limitations, not private repository links or speculative delivery dates.
 This version has no released feedback implementation or runtime workaround to
 announce. A page being readable does not establish service availability.
 
+The [readiness execution checklist](../frameworks/feedback-readiness-checklist.md)
+and [Evidence Authorization template](../frameworks/feedback-evidence-authorization-template.md)
+are preparation records only. Neither activates a route, authorizes staging,
+permits contact or collection, or replaces Cyrus's separate final decision.
+
 ## Choose the right kind of feedback
 
 When separately activated and evidenced:

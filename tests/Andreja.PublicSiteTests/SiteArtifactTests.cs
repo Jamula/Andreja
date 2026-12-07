@@ -7,7 +7,7 @@ namespace Andreja.PublicSiteTests;
 [TestClass]
 public sealed class SiteArtifactTests
 {
-    private static readonly DateOnly ReviewDate = new(2026, 11, 14);
+    private static readonly DateOnly ReviewDate = new(2026, 12, 6);
     private string root = "";
     private string scratch = "";
     private string source = "";
@@ -37,8 +37,16 @@ public sealed class SiteArtifactTests
         {
             foreach (var page in json["pages"]!.AsArray())
             {
-                page!["reviewed"] = "2026-11-14";
-                page["expires"] = "2026-12-14";
+                page!["reviewed"] = "2026-12-06";
+                page["expires"] = "2027-03-06";
+            }
+        });
+        MutateGate(json =>
+        {
+            foreach (var gate in json["gates"]!.AsArray())
+            {
+                gate!["reviewed"] = "2026-12-06";
+                gate["expires"] = "2027-03-06";
             }
         });
     }
@@ -52,20 +60,21 @@ public sealed class SiteArtifactTests
         Build();
         var second = Path.Join(scratch, "second");
         SiteArtifact.Build(source, config, second, root, ReviewDate);
-        foreach (var file in Directory.GetFiles(output))
+        foreach (var file in Directory.GetFiles(output, "*", SearchOption.AllDirectories))
         {
-            CollectionAssert.AreEqual(File.ReadAllBytes(file), File.ReadAllBytes(Path.Join(second, Path.GetFileName(file))), file);
+            var relative = Path.GetRelativePath(output, file);
+            CollectionAssert.AreEqual(File.ReadAllBytes(file), File.ReadAllBytes(Path.Join(second, relative)), relative);
         }
 
         var html = File.ReadAllText(Path.Join(output, "identity.html"));
         StringAssert.Contains(html, "Sign in with a passkey");
-        StringAssert.Contains(html, "local-v1");
-        StringAssert.Contains(html, "Revalidate before: 2026-12-14");
+        StringAssert.Contains(html, "local-v2");
+        StringAssert.Contains(html, "Revalidate before: 2027-03-06");
         StringAssert.Contains(html, "aria-live=\"polite\"");
         StringAssert.Contains(html, "noindex, nofollow, noarchive");
         var search = File.ReadAllText(Path.Join(output, "search-index.js"));
         StringAssert.Contains(search, "recovery");
-        StringAssert.Contains(search, "developer-local-v1.html");
+        StringAssert.Contains(search, "developer-local-v2.html");
         var securityTxt = File.ReadAllText(Path.Join(output, ".well-known", "security.txt"));
         StringAssert.Contains(securityTxt, "UNPUBLISHED LOCAL REVIEW FIXTURE");
         StringAssert.Contains(securityTxt, "https://github.com/Jamula/Andreja/security/advisories/new");
@@ -74,6 +83,11 @@ public sealed class SiteArtifactTests
         StringAssert.Contains(headers, "connect-src");
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Join(output, "manifest.json")))!;
         Assert.AreEqual("local-private-review-v1", manifest["securityTxt"]!.GetValue<string>());
+        StringAssert.Contains(File.ReadAllText(Path.Join(output, "sbom.spdx.json")), "\"spdxVersion\": \"SPDX-2.3\"");
+        StringAssert.Contains(File.ReadAllText(Path.Join(output, "provenance.intoto.json")), "\"signed\": \"false\"");
+        var publicationGate = JsonNode.Parse(File.ReadAllText(Path.Join(output, "publication-gate.json")))!;
+        Assert.AreEqual("BLOCKED", publicationGate["disposition"]!.GetValue<string>());
+        Assert.HasCount(10, publicationGate["gates"]!.AsArray());
         Assert.IsNotNull(manifest["inputs"]!["docs/help/local-identity.md"]);
         Assert.IsNotNull(manifest["inputs"]!["src/Andreja.PublicSite/SiteArtifact.cs"]);
         SiteArtifact.Verify(output, ReviewDate);
@@ -103,9 +117,9 @@ public sealed class SiteArtifactTests
 
     [TestMethod]
     [DataRow("owner", "")]
-    [DataRow("expires", "2026-11-14")]
+    [DataRow("expires", "2026-12-06")]
     [DataRow("expires", "2027-10-15")]
-    [DataRow("reviewed", "2026-11-15")]
+    [DataRow("reviewed", "2026-12-07")]
     [DataRow("slug", "../Account/Login")]
     public void RejectsInvalidActualPageMetadata(string field, string value)
     {
@@ -145,6 +159,16 @@ public sealed class SiteArtifactTests
     }
 
     [TestMethod]
+    public void RejectsPublicationGateThatClaimsApprovalOrLosesRequiredEvidence()
+    {
+        MutateGate(json => json["gates"]![0]!["status"] = "APPROVED");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(Build).Message, "Publication gate");
+        MutateGate(json => json["gates"]![0]!["status"] = "BLOCKED-HUMAN-DECISION");
+        MutateGate(json => json["gates"]![0]!["evidence"]!.AsArray().Clear());
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(Build).Message, "invalid blocked decision metadata");
+    }
+
+    [TestMethod]
     [DataRow("fetch('https://example.org')")]
     [DataRow("localStorage.setItem('query', 'text')")]
     [DataRow("document.cookie = 'test'")]
@@ -177,7 +201,7 @@ public sealed class SiteArtifactTests
         File.WriteAllText(Path.Join(output, "account.html"), "unexpected");
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "inventory");
         File.Delete(Path.Join(output, "account.html"));
-        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, new DateOnly(2026, 12, 14))).Message, "expired");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, new DateOnly(2027, 3, 6))).Message, "expired");
 
         var indexPath = Path.Join(output, "search-index.js");
         File.WriteAllText(indexPath, "window.siteIndex = [];\n");
@@ -202,9 +226,34 @@ public sealed class SiteArtifactTests
         Build();
         var manifestPath = Path.Join(output, "manifest.json");
         var manifest = JsonNode.Parse(File.ReadAllText(manifestPath))!;
-        manifest["version"] = "local-v2";
+        manifest["version"] = "local-v3";
         File.WriteAllText(manifestPath, manifest.ToJsonString());
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "version/locale");
+    }
+
+    [TestMethod]
+    public void RejectsRehashedPublicationSbomAndProvenanceMutations()
+    {
+        Build();
+        var gatePath = Path.Join(output, "publication-gate.json");
+        File.WriteAllText(gatePath, File.ReadAllText(gatePath).Replace(
+            "BLOCKED-HUMAN-DECISION", "APPROVED-HUMAN-DECISION", StringComparison.Ordinal));
+        Rehash("publication-gate.json");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "Publication gate");
+
+        Directory.Delete(output, true);
+        Build();
+        var sbomPath = Path.Join(output, "sbom.spdx.json");
+        File.AppendAllText(sbomPath, "\n");
+        Rehash("sbom.spdx.json");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "SBOM");
+
+        Directory.Delete(output, true);
+        Build();
+        var provenancePath = Path.Join(output, "provenance.intoto.json");
+        File.AppendAllText(provenancePath, "\n");
+        Rehash("provenance.intoto.json");
+        StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "Provenance");
     }
 
     [TestMethod]
@@ -251,6 +300,14 @@ public sealed class SiteArtifactTests
     private void MutateContent(Action<JsonNode> mutation)
     {
         var path = Path.Join(source, "site.json");
+        var json = JsonNode.Parse(File.ReadAllText(path))!;
+        mutation(json);
+        File.WriteAllText(path, json.ToJsonString());
+    }
+
+    private void MutateGate(Action<JsonNode> mutation)
+    {
+        var path = Path.Join(source, "publication-gate.json");
         var json = JsonNode.Parse(File.ReadAllText(path))!;
         mutation(json);
         File.WriteAllText(path, json.ToJsonString());

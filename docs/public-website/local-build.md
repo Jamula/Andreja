@@ -16,6 +16,7 @@ From the repository root with the pinned .NET 10 SDK:
 dotnet build src\Andreja.PublicSite\Andreja.PublicSite.csproj --configuration Release
 dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- build src\Andreja.PublicSite\Content src\Andreja.PublicSite\Content\local.config.json artifacts\public-site
 dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- verify artifacts\public-site
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- check-publication-gate artifacts\public-site
 node scripts\public-website\local-preview.mjs artifacts\public-site
 ```
 
@@ -85,9 +86,18 @@ Each page needs:
 - unique safe slug, title and named owner;
 - `local-v<number>` doc version and `en` locale at site level;
 - last-reviewed and expiry dates (future expiry, at most 90 days from review);
-- resolvable repository evidence under `docs` or `src`;
+- resolvable repository evidence under `docs`, `src` or `scripts`, plus the
+  explicitly allowlisted root policy files;
 - related chapter slugs that exist in the same version;
 - **empty** `claims`: this implementation cannot approve public claims.
+
+`publication-gate.json` must contain the complete ordered inventory for
+name/domain/trademark, charter/public wording, legal/privacy/security,
+budget/hosting, claims, accessibility, support capacity, release/provenance,
+rollback and feedback readiness. Every row retains an accountable owner,
+authority, evidence, correction path, review date and expiry. Every status is
+required to remain `BLOCKED-HUMAN-DECISION` and the overall disposition is
+`BLOCKED`; no source or configuration value can grant publication.
 
 The whole site is visibly local planning/repository guidance, not a public claim
 source. The existing [claims inventory](claims-inventory.md) remains controlling
@@ -102,22 +112,27 @@ and fragment targets. Asset checks reject common network, persistence,
 dynamic-code and raw-HTML insertion APIs; these checks are guardrails, not a
 complete JavaScript sandbox or substitute for source review.
 
-`manifest.json` records SHA-256 hashes for content, configuration, evidence,
-generator source, SDK/build inputs and output files. It declares the framework
-dependency and absence of extra package/project dependencies. This is a minimal
-dependency inventory and reproducibility record, **not** a signed attestation,
-full distribution SBOM, release certification or tamper-proof trust root. A
-trusted reviewer must retain the manifest/hash externally to detect coordinated
+`manifest.json` records SHA-256 hashes for content, configuration, publication
+gate, evidence, generator source, SDK/build inputs and output files. The artifact
+also contains `sbom.spdx.json`, the exact framework-only SPDX 2.3 dependency
+inventory, and `provenance.intoto.json`, unsigned local in-toto provenance bound
+to source material and artifact subjects. Both are regenerated and semantically
+verified. They are **not** a full installed-distribution SBOM, signed
+attestation, release certification or tamper-proof trust root. A trusted
+reviewer must retain the exact manifest/hash externally to detect coordinated
 replacement. The manifest does not hash itself. Build output contains no
 absolute workstation paths, build timestamps beyond the requested date, task
 records or copied repository documents.
 
 ## Security contact, support and deferred gates
 
-No `/.well-known/security.txt` is emitted. There is no approved monitored
-contact/domain to populate a valid file, and no RFC 9116 compliance is claimed.
-`UNPUBLISHED.txt` and the security chapter record this disabled state rather than
-inventing contact details or a response promise.
+The artifact emits a clearly marked `/.well-known/security.txt` private review
+fixture using the repository's existing GitHub Security Advisory route. It is
+not an approved monitored site contact, production canonical URL or RFC 9116
+publication declaration. The file, security chapter and `UNPUBLISHED.txt` block
+interpretation as a production security-response promise. A future host must
+separately approve contact, canonical domain, expiry, incident handoff and
+publication.
 
 Existing decision coverage was checked across open **and closed** issues:
 
@@ -144,6 +159,9 @@ record the relevant decisions and exact-version evidence.
 ```powershell
 dotnet build tests\Andreja.PublicSiteTests\Andreja.PublicSiteTests.csproj --configuration Release
 dotnet test --project tests\Andreja.PublicSiteTests\Andreja.PublicSiteTests.csproj --configuration Release --no-build
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- build src\Andreja.PublicSite\Content src\Andreja.PublicSite\Content\local.config.json artifacts\public-site
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- verify artifacts\public-site
+dotnet run --project src\Andreja.PublicSite --configuration Release --no-build -- check-publication-gate artifacts\public-site
 dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj -- check-consistency
 node --test scripts\public-website\local-preview.test.mjs
 node scripts\public-website\validate-local-site.mjs artifacts\public-site
@@ -156,7 +174,8 @@ synthetic dates in its copied content; current source freshness is checked by
 building and verifying the actual artifact. Tests cover reproducibility,
 content/search/version/link/header/inventory integrity, staleness, unsafe config,
 public modes, source evidence, encoding, boundary violations and rehashed
-artifact mutations. The browser validator uses the existing local Edge/CDP
+artifact, publication-gate, security, SBOM and provenance mutations. The
+browser validator uses the existing local Edge/CDP
 approach with no npm packages: all chapters at 320/768/1280 px, keyboard skip,
 search input, result navigation/Enter, Escape, live/no-result states, empty
 cookies/storage, no cross-origin requests, and actual HTTP headers. It cleans
@@ -169,7 +188,8 @@ verification still rejects an expired artifact even with an injected request clo
 Raw HTTP requests cover malformed targets and server
 liveness, wrong Host, POST, traversal/unlisted paths, hash mismatch, missing
 files, expiry at the earliest page date, a non-directory artifact root and an
-unexpected directory-read error.
+unexpected directory-read error. The exact unpublished `/.well-known/security.txt`
+path is served with the same strict headers; other unlisted nested paths fail.
 The latter checks an empty 500 response and the exact safe diagnostic. Expiry
 tests inject a clock and verify serving stops at the earliest page expiry boundary.
 Run the adapter and browser validators sequentially: both use the reviewed port.

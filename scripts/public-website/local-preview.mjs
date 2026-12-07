@@ -18,6 +18,9 @@ export async function startLocalSite(directory, now = () => new Date()) {
   if (!/^\d{4}-\d{2}-\d{2}$/.test(earliestExpiry ?? "")) {
     throw new Error("Verified artifact has no valid page expiry.");
   }
+  if (now().toISOString().slice(0, 10) >= earliestExpiry) {
+    throw new Error(`Artifact verification failed: local artifact expired at ${earliestExpiry}.`);
+  }
   const base = new URL(manifest.baseUrl);
   const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
     ".js": "text/javascript; charset=utf-8", ".json": "application/json", ".txt": "text/plain; charset=utf-8" };
@@ -41,7 +44,8 @@ export async function startLocalSite(directory, now = () => new Date()) {
       return;
     }
     const name = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!Object.hasOwn(manifest.files, name) || name.includes("/") || name.includes("\\")) {
+    const allowedNested = name === ".well-known/security.txt";
+    if (!Object.hasOwn(manifest.files, name) || name.includes("\\") || (name.includes("/") && !allowedNested)) {
       response.writeHead(404).end();
       return;
     }
