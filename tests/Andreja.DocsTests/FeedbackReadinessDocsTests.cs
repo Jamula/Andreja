@@ -122,8 +122,8 @@ public sealed class FeedbackReadinessDocsTests
         docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
         docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
             docs[FeedbackReadinessValidator.ChecklistPath],
-            @"(?m)^(\| 04 \| [^|\n]+ \| [^|\n]+ \| )NOT RUN;[^\n|]+(\|$)",
-            "$1PASSED $2");
+            @"(?m)^(\| 04 \| [^|\n]+ \| [^|\n]+ \| )NOT RUN;(\s*reviewers: UNSET)( \|$)",
+            "$1PASSED;$2$3");
         errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
         CollectionAssert.Contains(
             errors.ToArray(),

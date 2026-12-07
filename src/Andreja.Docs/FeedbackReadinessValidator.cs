@@ -391,13 +391,17 @@ public static partial class FeedbackReadinessValidator
         return errors;
     }
 
-    private static bool HasDefaultNotRunStatus(string value) =>
-        value.Contains("UNSET", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("MISSING", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("NOT RUN", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("NOT RECORDED", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("BLOCKED", StringComparison.OrdinalIgnoreCase)
-        || value.Contains("FAILED", StringComparison.OrdinalIgnoreCase);
+    private static bool HasDefaultNotRunStatus(string value)
+    {
+        var separator = value.IndexOf(';');
+        var primaryStatus = (separator < 0 ? value : value[..separator]).Trim();
+        return primaryStatus.Equals("UNSET", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("MISSING", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("NOT RUN", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("NOT RECORDED", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("BLOCKED", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("FAILED", StringComparison.OrdinalIgnoreCase);
+    }
 
     public static int RunCheck(string repositoryRoot, TextWriter output)
     {
