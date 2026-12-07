@@ -110,7 +110,12 @@ pwsh -NoProfile -File scripts\operations\validate-contract.ps1
 pwsh -NoProfile -File scripts\supply-chain\Test-SupplyChainPolicy.ps1
 pwsh -NoProfile -File scripts\supply-chain\Invoke-NegativeTests.ps1
 bash -n scripts/operations/*.sh
+node .github\scripts\squad-readiness.js
+node --test .github\scripts\squad-readiness.test.js
 ```
+
+The [Squad readiness runbook](operations/squad-readiness.md) documents the
+functional roster, read-only heartbeat, and fresh-checkout fallback boundary.
 
 PowerShell parser/PSScriptAnalyzer validation includes the explicit
 `scripts\operations\migrate-database.ps1` wrapper. Normal web startup is

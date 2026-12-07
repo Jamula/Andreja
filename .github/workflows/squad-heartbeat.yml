@@ -1,0 +1,39 @@
+name: Squad Heartbeat
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.squad/team.md'
+      - '.github/scripts/squad-readiness.js'
+      - '.github/scripts/squad-readiness.test.js'
+      - '.github/workflows/squad-heartbeat.yml'
+      - 'docs/operations/squad-readiness.md'
+  pull_request:
+    paths:
+      - '.squad/team.md'
+      - '.github/scripts/squad-readiness.js'
+      - '.github/scripts/squad-readiness.test.js'
+      - '.github/workflows/squad-heartbeat.yml'
+      - 'docs/operations/squad-readiness.md'
+  schedule:
+    - cron: '15 6 * * 1'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  readiness:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Validate Squad triage readiness
+        run: node .github/scripts/squad-readiness.js
+
+      - name: Test Squad heartbeat readiness
+        run: node --test .github/scripts/squad-readiness.test.js
