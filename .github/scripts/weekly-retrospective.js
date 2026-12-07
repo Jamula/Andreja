@@ -265,6 +265,11 @@ function pendingIssueBody(cycle) {
     '- [ ] Review merged and closed-unmerged pull requests for the cycle.',
     '- [ ] Search all open and closed issues before creating action issues.',
     '',
+    '## Completion instructions',
+    'Before closing this issue, replace pending fields with RFC 3339 UTC values,',
+    'set the status to complete, and ensure every concrete action references a',
+    'GitHub issue labeled `retro-action` or a duplicate already owning that work.',
+    '',
     '## Blockers',
     `- ${NO_BLOCKERS}`,
     '',
@@ -274,9 +279,6 @@ function pendingIssueBody(cycle) {
     '## Action issues',
     `- ${NO_ACTIONS}`,
     '',
-    'Before closing this issue, replace pending fields with RFC 3339 UTC values,',
-    'set the status to complete, and ensure every concrete action references a',
-    'GitHub issue labeled `retro-action` or a duplicate already owning that work.',
   ].join('\n');
 }
 

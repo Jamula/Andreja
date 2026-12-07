@@ -200,3 +200,29 @@ test('cycle creation is idempotent and never invents a second record', () => {
     issueNumbers: [702, 703],
   });
 });
+
+test('a generated cycle issue validates after the documented completion steps', () => {
+  const plan = ensureCurrentCycle({ now: NOW, issues: [] });
+  const completedBody = plan.body
+    .replace('- Status: pending', '- Status: complete')
+    .replace('- Completed at: ', '- Completed at: 2026-12-06T06:30:00Z')
+    .replace(
+      '- Evidence window: ',
+      '- Evidence window: 2026-11-29T06:30:00Z through 2026-12-06T06:30:00Z'
+    )
+    .replace('- Shipped count: ', '- Shipped count: 8')
+    .replace('- Open count: ', '- Open count: 42');
+  const completed = {
+    number: 704,
+    title: plan.title,
+    state: 'closed',
+    body: completedBody,
+    labels: [{ name: 'feedback' }],
+  };
+
+  assert.deepEqual(validateCompletedIssue(completed, [completed]), {
+    valid: true,
+    completedAt: new Date('2026-12-06T06:30:00Z'),
+    cycle: '2026-W50',
+  });
+});
