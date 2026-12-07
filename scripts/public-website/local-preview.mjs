@@ -14,9 +14,17 @@ export async function startLocalSite(directory, now = () => new Date()) {
   const manifest = JSON.parse(await readFile(path.join(root, "manifest.json"), "utf8"));
   const headers = JSON.parse(await readFile(path.join(root, "headers.json"), "utf8"));
   const metadata = JSON.parse(await readFile(path.join(root, "site-metadata.json"), "utf8"));
-  const earliestExpiry = metadata.pages.map(page => page.expires).sort()[0];
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(earliestExpiry ?? "")) {
-    throw new Error("Verified artifact has no valid page expiry.");
+  const publicationGate = JSON.parse(await readFile(path.join(root, "publication-gate.json"), "utf8"));
+  const reviewExpiries = [
+    ...metadata.pages.map(page => page.expires),
+    ...publicationGate.gates.map(gate => gate.expires),
+  ];
+  if (!reviewExpiries.length || reviewExpiries.some(expiry => !/^\d{4}-\d{2}-\d{2}$/.test(expiry))) {
+    throw new Error("Verified artifact has no complete valid page and publication-gate expiry set.");
+  }
+  const earliestExpiry = reviewExpiries.sort()[0];
+  if (now().toISOString().slice(0, 10) >= earliestExpiry) {
+    throw new Error(`Artifact verification failed: local artifact expired at ${earliestExpiry}.`);
   }
   const base = new URL(manifest.baseUrl);
   const types = { ".html": "text/html; charset=utf-8", ".css": "text/css; charset=utf-8",
@@ -41,7 +49,8 @@ export async function startLocalSite(directory, now = () => new Date()) {
       return;
     }
     const name = pathname === "/" ? "index.html" : pathname.slice(1);
-    if (!Object.hasOwn(manifest.files, name) || name.includes("/") || name.includes("\\")) {
+    const allowedNested = name === ".well-known/security.txt";
+    if (!Object.hasOwn(manifest.files, name) || name.includes("\\") || (name.includes("/") && !allowedNested)) {
       response.writeHead(404).end();
       return;
     }

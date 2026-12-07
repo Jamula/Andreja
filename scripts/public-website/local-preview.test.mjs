@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { cp, mkdir, readFile, rename, rm, writeFile } from "node:fs/promises";
-import { request } from "node:http";
+import { createServer, request } from "node:http";
 import path from "node:path";
 import { test } from "node:test";
 import { startLocalSite } from "./local-preview.mjs";
@@ -28,14 +28,36 @@ test("loopback adapter fails closed and stays responsive after rejected requests
       page.expires = day(30);
     }
     await writeFile(sourcePath, JSON.stringify(fixture));
+    const gatePath = path.join(content, "publication-gate.json");
+    const gateFixture = JSON.parse(await readFile(gatePath, "utf8"));
+    for (const gate of gateFixture.gates) {
+      gate.reviewed = day(-1);
+      gate.expires = day(2);
+    }
+    await writeFile(gatePath, JSON.stringify(gateFixture));
+    const reservation = createServer();
+    await new Promise((resolve, reject) => {
+      reservation.once("error", reject);
+      reservation.listen(0, "127.0.0.1", resolve);
+    });
+    const port = reservation.address().port;
+    await new Promise(resolve => reservation.close(resolve));
+    const configFixture = JSON.parse(await readFile(path.join(content, "local.config.json"), "utf8"));
+    configFixture.baseUrl = `http://127.0.0.1:${port}/`;
+    await writeFile(path.join(content, "local.config.json"), JSON.stringify(configFixture));
     const build = spawnSync("dotnet", [
       "run", "--project", path.join("src", "Andreja.PublicSite"), "--configuration", "Release", "--no-build",
       "--", "build", content, path.join(content, "local.config.json"), root,
     ], { encoding: "utf8", windowsHide: true });
     assert.equal(build.status, 0, `Fixture build failed: ${build.stderr || build.error}`);
     const metadata = JSON.parse(await readFile(path.join(root, "site-metadata.json"), "utf8"));
+    const builtGate = JSON.parse(await readFile(path.join(root, "publication-gate.json"), "utf8"));
     assert.deepEqual(metadata, fixture, "Built metadata must match the synthetic fixture");
-    const earliestExpiry = metadata.pages.map(page => page.expires).sort()[0];
+    assert.deepEqual(builtGate, gateFixture, "Built publication gate must match the synthetic fixture");
+    const earliestPageExpiry = metadata.pages.map(page => page.expires).sort()[0];
+    const earliestGateExpiry = builtGate.gates.map(gate => gate.expires).sort()[0];
+    assert.ok(earliestGateExpiry < earliestPageExpiry, "Fixture must make the publication gate expire first");
+    const earliestExpiry = [earliestPageExpiry, earliestGateExpiry].sort()[0];
     const clock = { value: new Date(`${earliestExpiry}T00:00:00.000Z`) };
     clock.value.setUTCDate(clock.value.getUTCDate() - 1);
     const site = await startLocalSite(root, () => clock.value);
@@ -71,18 +93,7 @@ test("loopback adapter fails closed and stays responsive after rejected requests
     };
 
     await t.test("startup still rejects expired artifacts with an injected request clock", async () => {
-      for (const page of fixture.pages) {
-        page.reviewed = "2000-01-01";
-        page.expires = "2000-01-02";
-      }
-      await writeFile(sourcePath, JSON.stringify(fixture));
-      const staleRoot = path.join(directory, "stale-site");
-      const staleBuild = spawnSync("dotnet", [
-        "run", "--project", path.join("src", "Andreja.PublicSite"), "--configuration", "Release", "--no-build",
-        "--", "build", content, path.join(content, "local.config.json"), staleRoot, "2000-01-01",
-      ], { encoding: "utf8", windowsHide: true });
-      assert.equal(staleBuild.status, 0, `Stale fixture build failed: ${staleBuild.stderr || staleBuild.error}`);
-      await assert.rejects(startLocalSite(staleRoot, () => new Date("2000-01-01T00:00:00Z")),
+      await assert.rejects(startLocalSite(root, () => new Date(`${earliestExpiry}T00:00:00Z`)),
         /Artifact verification failed:.*expired/);
     });
 
@@ -94,6 +105,13 @@ test("loopback adapter fails closed and stays responsive after rejected requests
     await t.test("wrong Host and non-GET requests are denied", async () => {
       await rejected("/", 403, { headers: { Host: "localhost:" + base.port } });
       await rejected("/", 403, { method: "POST" });
+    });
+    await t.test("the exact unpublished security.txt path is served with strict headers", async () => {
+      const response = await get("/.well-known/security.txt");
+      assert.equal(response.status, 200);
+      assert.match(response.bytes.toString(), /UNPUBLISHED LOCAL REVIEW FIXTURE/);
+      assert.equal(response.headers["x-robots-tag"], "noindex, nofollow, noarchive");
+      assert.match(response.headers["content-security-policy"], /connect-src 'none'/);
     });
     await t.test("traversal and unlisted files never expose repository data", async () => {
       for (const target of [

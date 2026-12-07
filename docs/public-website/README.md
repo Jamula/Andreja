@@ -4,7 +4,7 @@
 - **Issue:** [#94](https://github.com/Jamula/Andreja/issues/94)
 - **Phase:** 0 (local and paper research only)
 - **Decision owner:** Cyrus
-- **Last reviewed:** 2026-11-08
+- **Last reviewed:** 2026-12-06
 
 This packet defines an information architecture and recommends a delivery
 boundary for a future Andreja public/help site. It does not authorize a domain,
@@ -21,6 +21,8 @@ sponsorship, or any connection to the authenticated application.
 - [Unpublished local build and authoring guide](local-build.md) — issue #93
   implementation slice; not production-generator selection or publication
   authority
+- [Accessibility evidence and manual-review gate](accessibility-evidence.md)
+- [Product-data/privacy boundary review](privacy-review.md)
 
 ## Recommendation in one sentence
 
@@ -61,11 +63,14 @@ routes, contacts, legal text, and claims are incomplete.
 
 Issue #93 now also supplies an independently buildable local static field guide
 in `src\Andreja.PublicSite`, with isolated artifact tests. Its configuration
-rejects every publication mode. See the [local build guide](local-build.md) for
-the narrower implementation boundary and remaining acceptance gates. ADR 0008
-accepts only the product-data-free static artifact boundary; this local
-implementation does not select a production generator or activate the future
-public site.
+rejects every publication mode and emits an explicitly blocked ordered
+publication gate, strict noindex/security controls, a private `security.txt`
+review fixture, static search, exact source/artifact hashes, an SPDX 2.3
+dependency inventory and unsigned in-toto provenance. See the
+[local build guide](local-build.md) for the narrower implementation boundary
+and remaining acceptance gates. ADR 0008 accepts only the product-data-free
+static artifact boundary; this local implementation does not select a production
+generator or activate the future public site.
 
 Phase 0 review is loopback-only or private and access-controlled. Public Pages,
 public previews, CDN delivery, and DNS publication must be disabled; a future

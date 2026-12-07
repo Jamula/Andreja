@@ -1,0 +1,106 @@
+{
+  "version": "local-publication-gate-v1",
+  "disposition": "BLOCKED",
+  "gates": [
+    {
+      "id": "name-domain-trademark",
+      "owner": "Cyrus Jamula / Legal research lead",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must separately approve the working name, domain, trademark and ownership path.",
+      "evidence": ["docs/public-website/design-hosting-matrix.md", "docs/legal/licensing-decision-packet.md"],
+      "correctionPath": "Keep the artifact local and correct wording to working-name status until the explicit decision is recorded; then rebuild and re-review.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "charter-public-wording",
+      "owner": "Cyrus Jamula / Web and User Experience lead",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must ratify public wording and charter commitments through the governing records.",
+      "evidence": ["docs/charter.md", "docs/adr/0006-charter-ratification.md"],
+      "correctionPath": "Withdraw unsupported wording and preserve the unpublished notice until ratification or an approved replacement exists.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "legal-privacy-security",
+      "owner": "Cyrus Jamula / Privacy, Security and Legal research leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must approve exact-version privacy, legal and security review evidence for the selected publication boundary.",
+      "evidence": ["docs/privacy.md", "docs/threat-model.md", "SECURITY.md"],
+      "correctionPath": "Stop preview or publication, withdraw affected files and remediate each blocker before requesting a new exact-revision review.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "budget-hosting",
+      "owner": "Cyrus Jamula / Operations and FinOps leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must select and approve a host, budget, deployment identity, region, logs and access boundary before provisioning.",
+      "evidence": ["docs/public-website/design-hosting-matrix.md", "docs/cost-model.md"],
+      "correctionPath": "Keep the output loopback-only; cancel or deny any hosting change and rebuild with an unchanged local-unpublished configuration.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "claims-evidence",
+      "owner": "Cyrus Jamula / Product and Evidence owners",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must approve every exact public claim, while each claim retains evidence, owner, expiry and withdrawal metadata.",
+      "evidence": ["docs/public-website/claims-inventory.md", "docs/public-website/README.md"],
+      "correctionPath": "Keep all claim arrays empty, remove unsupported statements, and reject the artifact if a claim is added without the separate approved inventory path.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "accessibility",
+      "owner": "Cyrus Jamula / UX and Quality leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must receive exact-version automated and manual WCAG 2.2 AA evidence before launch approval.",
+      "evidence": ["docs/public-website/accessibility-evidence.md", "docs/testing-matrix.md"],
+      "correctionPath": "Stop at local review and fix blockers; do not promote automated checks as manual conformance evidence.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "help-support-capacity",
+      "owner": "Cyrus Jamula / Support and Quality leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must approve measured support coverage, canonical help, status, incident routes and any external commitment.",
+      "evidence": ["docs/frameworks/feedback-readiness.md", "docs/help/feedback.md"],
+      "correctionPath": "Represent routes as unavailable, remove unsupported commitments and stop publication until capacity and route evidence are exact and approved.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "release-provenance",
+      "owner": "Cyrus Jamula / Release and Security leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must approve the exact release artifact, SBOM, signed provenance, dependency policy and immutable promotion process.",
+      "evidence": ["docs/operations/self-hosting.md", "supply-chain-policy.json"],
+      "correctionPath": "Retain only unsigned local reproducibility evidence, deny promotion, and rebuild after any dependency, content or generator change.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "rollback-withdrawal",
+      "owner": "Cyrus Jamula / Operations and Web leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must approve rollback, cache invalidation, correction, withdrawal and incident stop authority for the selected host.",
+      "evidence": ["docs/adr/0008-public-website-artifact-boundary.md", "docs/public-website/local-build.md"],
+      "correctionPath": "Keep each output in a separate private directory, verify the prior artifact, and never overwrite or promote a local build.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    },
+    {
+      "id": "feedback-readiness",
+      "owner": "Cyrus Jamula / Support and Quality leads",
+      "status": "BLOCKED-HUMAN-DECISION",
+      "authority": "Cyrus must separately authorize exact-revision synthetic evidence and later choose proceed, extend-learning, de-scope or stop.",
+      "evidence": ["docs/frameworks/feedback-readiness.md", "docs/frameworks/feedback-evidence-authorization-template.md"],
+      "correctionPath": "Leave collection and outbound activity disabled; stop, contain and require a new authorization after expiry, drift or any real-data exposure.",
+      "reviewed": "2026-12-06",
+      "expires": "2027-03-06"
+    }
+  ]
+}

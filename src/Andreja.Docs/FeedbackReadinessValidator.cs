@@ -10,6 +10,8 @@ public static partial class FeedbackReadinessValidator
     public const string RunbooksPath = "docs/runbooks/feedback-operations.md";
     public const string HelpPath = "docs/help/feedback.md";
     public const string FrameworkPath = "docs/frameworks/feedback-support.md";
+    public const string AuthorizationTemplatePath = "docs/frameworks/feedback-evidence-authorization-template.md";
+    public const string ChecklistPath = "docs/frameworks/feedback-readiness-checklist.md";
 
     private static readonly string[] DocumentPaths =
     [
@@ -17,6 +19,8 @@ public static partial class FeedbackReadinessValidator
         ScenariosPath,
         RunbooksPath,
         HelpPath,
+        AuthorizationTemplatePath,
+        ChecklistPath,
     ];
 
     private static readonly string[] RequiredScenarioFields =
@@ -57,6 +61,69 @@ public static partial class FeedbackReadinessValidator
         "operational/accessibility review: NOT RUN",
         "Silence is never verification.",
         "non-user subjects",
+    ];
+
+    private static readonly string[] RequiredAuthorizationSafetyPhrases =
+    [
+        "MISSING. NO EXERCISE IS AUTHORIZED.",
+        "exactly one: APPROVE / AMEND / REJECT",
+        "no later than 14 days after issuance",
+        "NEW explicit authorization",
+        "real user, tenant, contact, support, security",
+        "proceed / extend-learning / de-scope / stop",
+        "S01-S14",
+        "R01-R11",
+    ];
+
+    private static readonly string[] RequiredAuthorizationFields =
+    [
+        "Decision owner",
+        "Decision",
+        "Decision date and exact #158 comment/decision URL",
+        "Conditions/amendments",
+        "Revocation proof",
+        "Release commit (full SHA)",
+        "Immutable built-artifact digest",
+        "Fixture manifest and digest",
+        "Approved source/config/document digests",
+        "Build/provenance/SBOM evidence",
+        "Drift check and stop proof",
+        "Non-production provider/account/region",
+        "Queues/stores/quarantine/dead-letter/incident/callback stores and backups",
+        "Keys, credentials, grants, custody and revocation owners",
+        "Staging DNS and sender identities",
+        "Verifier-controlled recipients",
+        "Operators, custodian, reviewers and approvers",
+        "Synthetic fixture namespaces/classes",
+        "Issued/start/end timestamps with zone",
+        "Expiry",
+        "Automatic denial after expiry",
+        "Exact #157-bounded USD cap",
+        "Resource/message/record/byte/concurrency caps",
+        "Cost reservation and alert/stop threshold",
+        "Authorized outbound send cap and recipients",
+        "Content-free observations",
+        "Credential/evidence custody",
+        "Security stop/containment authority",
+        "Privacy stop/containment authority",
+        "Scope/cost stop authority",
+        "Cyrus revocation authority",
+        "Scenario coverage",
+        "Runbook drills",
+        "Capacity/help/metrics evidence",
+        "Stop/revocation/expiry evidence",
+        "Teardown/cost evidence",
+        "Support and Quality recommendations",
+        "Required reviewer verdicts",
+        "Separate Cyrus launch decision",
+    ];
+
+    private static readonly string[] RequiredChecklistSafetyPhrases =
+    [
+        "NOT RUN; NO EVIDENCE AUTHORIZATION; NO LAUNCH APPROVAL",
+        "BLOCKED or FAILED, never passed",
+        "Cyrus final decision",
+        "NOT RECORDED",
     ];
 
     public static IReadOnlyList<string> RequiredDocumentPaths => DocumentPaths;
@@ -192,6 +259,58 @@ public static partial class FeedbackReadinessValidator
             errors.Add($"{HelpPath}: missing safety statement {phrase}");
         }
 
+        var authorizationText = RepositoryPaths.NormalizeLf(documents[AuthorizationTemplatePath]);
+        foreach (var phrase in RequiredAuthorizationSafetyPhrases.Where(
+                     phrase => !authorizationText.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+        {
+            errors.Add($"{AuthorizationTemplatePath}: missing safety statement {phrase}");
+        }
+
+        var authorizationRows = AuthorizationFieldRowRegex().Matches(authorizationText)
+            .Select(match => new
+            {
+                Field = match.Groups["field"].Value.Trim(),
+                Current = match.Groups["current"].Value.Trim(),
+            })
+            .ToArray();
+        foreach (var field in RequiredAuthorizationFields)
+        {
+            var row = authorizationRows.FirstOrDefault(candidate =>
+                string.Equals(candidate.Field, field, StringComparison.Ordinal));
+            if (row is null || !HasDefaultNotRunStatus(row.Current))
+            {
+                errors.Add($"{AuthorizationTemplatePath}: missing or incomplete required field {field}");
+            }
+        }
+
+        var checklistText = RepositoryPaths.NormalizeLf(documents[ChecklistPath]);
+        foreach (var phrase in RequiredChecklistSafetyPhrases.Where(
+                     phrase => !checklistText.Contains(phrase, StringComparison.OrdinalIgnoreCase)))
+        {
+            errors.Add($"{ChecklistPath}: missing safety statement {phrase}");
+        }
+
+        var acceptanceMatches = ReadinessAcceptanceRowRegex().Matches(checklistText);
+        var acceptanceRows = acceptanceMatches
+            .Select(match => int.Parse(match.Groups["id"].Value, CultureInfo.InvariantCulture))
+            .ToArray();
+        if (!acceptanceRows.SequenceEqual(Enumerable.Range(1, 12)))
+        {
+            errors.Add("readiness checklist must contain acceptance areas 01-12 in order");
+        }
+
+        foreach (Match match in acceptanceMatches)
+        {
+            var id = match.Groups["id"].Value;
+            var area = match.Groups["area"].Value.Trim();
+            var evidence = match.Groups["evidence"].Value.Trim();
+            var status = match.Groups["status"].Value.Trim();
+            if (area.Length == 0 || evidence.Length == 0 || !HasDefaultNotRunStatus(status))
+            {
+                errors.Add($"readiness checklist AC{id}: required columns or blocked/default status missing");
+            }
+        }
+
         if (!RepositoryPaths.TryResolveRealPath(repositoryRoot, out var resolvedRoot, linkTargetResolver: linkTargetResolver))
         {
             throw new InvalidDataException($"Could not resolve repository root: {repositoryRoot}");
@@ -272,6 +391,18 @@ public static partial class FeedbackReadinessValidator
         return errors;
     }
 
+    private static bool HasDefaultNotRunStatus(string value)
+    {
+        var separator = value.IndexOf(';');
+        var primaryStatus = (separator < 0 ? value : value[..separator]).Trim();
+        return primaryStatus.Equals("UNSET", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("MISSING", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("NOT RUN", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("NOT RECORDED", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("BLOCKED", StringComparison.OrdinalIgnoreCase)
+            || primaryStatus.Equals("FAILED", StringComparison.OrdinalIgnoreCase);
+    }
+
     public static int RunCheck(string repositoryRoot, TextWriter output)
     {
         ArgumentNullException.ThrowIfNull(repositoryRoot);
@@ -334,6 +465,12 @@ public static partial class FeedbackReadinessValidator
 
     [GeneratedRegex(@"(?m)^\| R\d{2} [^\n]+\| REQUIRED / NOT RUN \|$", RegexOptions.CultureInvariant)]
     private static partial Regex RequiredNotRunRowRegex();
+
+    [GeneratedRegex(@"(?m)^\| (?<id>\d{2}) \| (?<area>[^|\n]+) \| (?<evidence>[^|\n]+) \| (?<status>[^|\n]+) \|$", RegexOptions.CultureInvariant)]
+    private static partial Regex ReadinessAcceptanceRowRegex();
+
+    [GeneratedRegex(@"(?m)^\| (?<field>[^|\n]+) \| (?<requirement>[^|\n]+) \| (?<current>[^|\n]+) \|$", RegexOptions.CultureInvariant)]
+    private static partial Regex AuthorizationFieldRowRegex();
 
     [GeneratedRegex(@"\[[^\]]+\]\(([^)]+)\)", RegexOptions.CultureInvariant)]
     private static partial Regex MarkdownLinkRegex();

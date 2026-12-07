@@ -23,6 +23,11 @@ with completed evidence. It implements the operator handoff in the existing
    help source, not a claim that a support channel exists.
 4. [Exact 14-scenario execution plan](feedback-readiness-scenarios.md): setup,
    actions, observable assertions and failure evidence.
+5. [Evidence Authorization template](feedback-evidence-authorization-template.md):
+   exact immutable scope, hard limits, custody, revocation and teardown fields;
+   blank means no exercise is authorized.
+6. [Readiness execution checklist](feedback-readiness-checklist.md): binary
+   pre-authorization, acceptance, scenario/runbook and final-decision records.
 
 Website integration belongs to [#93](https://github.com/Jamula/Andreja/issues/93);
 identity/PostgreSQL evidence belongs to the existing delivery owners, and

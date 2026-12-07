@@ -224,6 +224,12 @@ jobs:
       - name: Build local-only site generator
         run: dotnet build src/Andreja.PublicSite/Andreja.PublicSite.csproj --configuration Release
 
+      - name: Build and verify blocked publication artifact
+        run: |
+          dotnet run --project src/Andreja.PublicSite --configuration Release --no-build -- build src/Andreja.PublicSite/Content src/Andreja.PublicSite/Content/local.config.json artifacts/public-site
+          dotnet run --project src/Andreja.PublicSite --configuration Release --no-build -- verify artifacts/public-site
+          dotnet run --project src/Andreja.PublicSite --configuration Release --no-build -- check-publication-gate artifacts/public-site
+
       - name: Test loopback preview adapter
         run: node --test scripts/public-website/local-preview.test.mjs
 

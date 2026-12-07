@@ -11,9 +11,16 @@ try
         return 0;
     }
 
+    if (args.Length == 2 && args[0] == "check-publication-gate")
+    {
+        SiteArtifact.Verify(args[1]);
+        Console.WriteLine("BLOCKED: the artifact proves all publication and launch decisions remain pending; no publication is authorized.");
+        return 0;
+    }
+
     if (args.Length is not (4 or 5) || args[0] != "build")
     {
-        Console.Error.WriteLine("Usage: build <content-directory> <config.json> <empty-output-directory> [yyyy-MM-dd] | verify <output-directory>");
+        Console.Error.WriteLine("Usage: build <content-directory> <config.json> <empty-output-directory> [yyyy-MM-dd] | verify <output-directory> | check-publication-gate <output-directory>");
         return 2;
     }
 

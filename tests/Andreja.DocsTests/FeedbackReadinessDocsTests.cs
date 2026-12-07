@@ -79,6 +79,58 @@ public sealed class FeedbackReadinessDocsTests
     }
 
     [TestMethod]
+    public void MissingEvidenceAuthorizationBoundaryIsRejected()
+    {
+        var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.AuthorizationTemplatePath] = ReplaceFirst(
+            docs[FeedbackReadinessValidator.AuthorizationTemplatePath],
+            "MISSING. NO EXERCISE IS AUTHORIZED.",
+            "APPROVED. EXERCISE IS AUTHORIZED.");
+
+        var errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            $"{FeedbackReadinessValidator.AuthorizationTemplatePath}: missing safety statement MISSING. NO EXERCISE IS AUTHORIZED.");
+
+        docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.AuthorizationTemplatePath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.AuthorizationTemplatePath],
+            @"(?m)^\| Immutable built-artifact digest \|[^\n]*\n",
+            string.Empty);
+        errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            $"{FeedbackReadinessValidator.AuthorizationTemplatePath}: missing or incomplete required field Immutable built-artifact digest");
+    }
+
+    [TestMethod]
+    public void MissingReadinessAreaIsRejected()
+    {
+        var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.ChecklistPath],
+            @"(?m)^\| 04 \|.*\n",
+            "| 04 |\n");
+
+        var errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            "readiness checklist must contain acceptance areas 01-12 in order");
+
+        docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.ChecklistPath],
+            @"(?m)^(\| 04 \| [^|\n]+ \| [^|\n]+ \| )NOT RUN;(\s*reviewers: UNSET)( \|$)",
+            "$1PASSED;$2$3");
+        errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            "readiness checklist AC04: required columns or blocked/default status missing");
+    }
+
+    [TestMethod]
     public void BrokenLocalLinkIsRejected()
     {
         var docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
@@ -327,6 +379,8 @@ public sealed class FeedbackReadinessDocsTests
             FeedbackReadinessValidator.RunbooksPath,
             FeedbackReadinessValidator.HelpPath,
             FeedbackReadinessValidator.FrameworkPath,
+            FeedbackReadinessValidator.AuthorizationTemplatePath,
+            FeedbackReadinessValidator.ChecklistPath,
             "docs/frameworks/feedback-security-abuse-incident-routing.md",
             "docs/frameworks/feedback-security-156-decision-supplement.md",
             "docs/legal/feedback-privacy-retention-dsr.md",
