@@ -5,7 +5,7 @@
 - **Approver:** Cyrus Jamula
 - **Plan:** [`docs/plan.md`](../plan.md)
 - **Accepted Plan SHA-256:** `e2044133f47deba7dcbbd4d931f2ec0e9a866432726d982182617716f7abfad2`
-- **Current proposed Plan SHA-256:** `3e0c6b52c66c87bd276ab382e57a6ca25e4031d9a0690d9c6312e641e353bfab`
+- **Current proposed Plan SHA-256:** `df02ca0fc18740469bc0a612c0ce0a1baa5f11ea5c146402b16df7faa5099fb2`
 - **Accepted plan content:** [PR #202](https://github.com/Jamula/Andreja/pull/202)
   at merge commit
   [`861bff7c6d74be5a497e7a0f706a3a92bdae9ddc`](https://github.com/Jamula/Andreja/commit/861bff7c6d74be5a497e7a0f706a3a92bdae9ddc)
@@ -799,3 +799,21 @@ not match the merged `docs/plan.md`.
   from Python to `.NET 10` C# and MSTest. Preserve the accepted plan hash, all 12
   status-artifact hashes, previous amendment history, and all independently
   pending proposals.
+
+### 2026-12-06 — proposed feedback-routing prerequisite hash refresh
+
+- **Tracking issue:** [#314](https://github.com/Jamula/Andreja/issues/314)
+- **Pull request:** Pending M01 governance decision-packet branch
+- **Plan SHA-256:** `df02ca0fc18740469bc0a612c0ce0a1baa5f11ea5c146402b16df7faa5099fb2`
+- **Approver:** Cyrus Jamula; **pending**
+- **Classification:** Proposed mechanical/status amendment; no plan
+  re-ratification, charter acceptance, legal approval, or trust-boundary,
+  provider, privacy, release, spend, or phase-exit authorization.
+- **Decision:** Proposed only. The packet prepares ADR 0006's prerequisite
+  reconciliation and does not ratify the charter or any related ADR.
+- **Scope:** Refresh the enforced current hash for
+  `docs/frameworks/feedback-support.md` after separating non-privileged legal
+  research from counsel/privilege handling and making the non-conflict security
+  and privacy RACI rows explicit. Preserve the accepted plan hash and every
+  unrelated pending proposal. The feedback amendment must merge before a
+  separate exact-revision ADR 0006 acceptance pull request.

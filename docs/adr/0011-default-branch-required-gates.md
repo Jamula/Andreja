@@ -50,12 +50,12 @@ Protect the default branch with repository ruleset `21199927`,
 3. deletion and non-fast-forward protection;
 4. resolution of every review thread;
 5. strict required checks against the current `main`; and
-6. the following GitHub Actions checks, bound to integration ID `15368`:
-   - `Build and test (Debug)`;
+6. the current required GitHub Actions checks, bound to integration ID `15368`:
    - `Build and test (Release)`;
    - `Format verification`;
    - `NuGet vulnerability audit`; and
    - `C# SAST (DevSkim)`.
+7. the active Copilot code-review rule with review on push.
 
 Keep the required approval count at zero, code-owner review disabled, and
 last-push approval disabled. For ordinary code changes, require an explicit
@@ -136,6 +136,22 @@ operator, reason, and follow-up issue.
 - The repository depends on GitHub-hosted enforcement. The runbook therefore
   requires live API inspection, ETag-aware rollback evidence, and periodic
   negative canaries rather than relying on repository text alone.
+
+  ## 2026-12 implementation reconciliation
+
+  A live 2026-12-06 read of ruleset `21199927` showed active enforcement, no
+  bypass actors, strict current-head checks, resolved review threads, Copilot
+  review on push, and the four status contexts listed in this Proposed decision.
+  The prior `Build and test (Debug)` context is therefore not represented as a
+  current required context in this revision. It remains available as CI
+  evidence, but exact ruleset acceptance must describe the four live contexts
+  above.
+
+  The [#314 decision packet](../research/decision-packet-314-d1-d3-and-pending-adrs.md)
+  prepares but does not record Cyrus's acceptance. ADR 0011 remains
+  **Proposed**. Public-visibility-dependent entitlement assumptions remain
+  coupled to issue #6 and must be re-evaluated if its authorized disposition
+  changes the visibility state.
 
 ## Alternatives considered
 

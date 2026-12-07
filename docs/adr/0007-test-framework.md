@@ -130,6 +130,19 @@ preserves the measured baseline. The issue remains open. ADR 0007 remains
 **Proposed** and unaccepted; neither issue priority nor successful migration
 evidence ratifies this ADR.
 
+## 2026-12 implementation reconciliation
+
+Issue [#112](https://github.com/Jamula/Andreja/issues/112) closed through PR
+[#226](https://github.com/Jamula/Andreja/pull/226) after the migration evidence.
+Current `global.json` and all five test projects now use `MSTest.Sdk 4.5.1` with
+Microsoft Testing Platform. The exact implementation/evidence inventory is
+summarized in the [#314 decision packet](../research/decision-packet-314-d1-d3-and-pending-adrs.md).
+
+This reconciliation does not change the status: ADR 0007 remains
+**Proposed (amended; not accepted)**. Cyrus must record acceptance for the exact
+later revision. Graphical Visual Studio/VS Code Test Explorer evidence remains
+explicitly unverified rather than inferred from headless success.
+
 ## Original 2026-08-24 recommendation (superseded)
 
 Retain xUnit 2.9.3 for the current suite and do not migrate it to MSTest now.

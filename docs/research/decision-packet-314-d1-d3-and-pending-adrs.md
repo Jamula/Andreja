@@ -1,82 +1,169 @@
-# Decision Readiness Packet (#314): D1–D3 Encryption / Sharing / AI Boundary & Pending ADRs (`0006`, `0007`, `0011`, `0012`)
+# Decision readiness packet (#314): D1-D3 and pending ADRs
 
-- **Tracking issue:** [#314](https://github.com/Jamula/Andreja/issues/314) (`[M01.02]`)
-- **Decision owner:** Cyrus Jamula (`@cyrusjamula`)
-- **Status:** **Proposed — review-ready decision packet; no ADR is ratified, no trust boundary is changed, and no spend or external provider call is authorized by this document.**
-- **Baseline verified against:** `Jamula/Andreja` (`main` @ `9a6dfc8`)
+- **Tracking issue:** [#314](https://github.com/Jamula/Andreja/issues/314)
+- **Decision owner:** Cyrus Jamula
+- **Status:** Review-ready proposal; no ADR is ratified and no trust boundary,
+  data flow, provider call, implementation, release, or spend is authorized.
+- **Evidence baseline:** `main`
+  `13e844dab3990b767dde0b9b8929216ec9134131`; live ruleset checked
+  2026-12-06.
 
----
+## Recommendation
 
-## 1. Executive Summary for Human Disposition
+Recommend **Option A as an architecture direction only**, with three separate
+boundaries:
 
-Issue [#314](https://github.com/Jamula/Andreja/issues/314) consolidates two blocking `M01` governance items into one structured human decision surface without mixing independent approvals:
+1. **D2 - personal vault:** owner-device authenticated-encryption, no server
+   plaintext or recovery-key custody, WebAuthn `prf`-derived key-encryption
+   material where supported, and an offline Emergency Recovery Kit.
+2. **D3 - assistant inference:** local, zero-egress
+   `Microsoft.Extensions.AI` `IChatClient` as the `$0` default through
+   Foundry Local/Ollama; external BYOK or Copilot requires a separate
+   per-account, provider-specific, content/disclosure, retention, unit-cap, and
+   spend decision.
+3. **D1 - shared workspaces:** explicitly consented, purpose-scoped projections
+   in isolated RFC 9420 MLS groups. Group keys are distinct from the personal
+   vault and members see only ordered `DisclosureLevel` projections, not the
+   owner's source vault.
 
-1. **Part I — Resolving the Three-Way Privacy / Product Boundary (`D1`–`D3` & `Proposed ADR 0012`):**
-   - Reconciles owner-device confidentiality (`#2` / `Proposed ADR 0012`) with `MVP Story 1` (Inbox Triage), `MVP Story 2` (Group Travel), and `$0`-default AI inference.
-2. **Part II — Prerequisite & Evidence Readiness Audit for Pending ADRs (`0006`, `0007`, `0011`):**
-   - Verifies exact repository evidence on `main` so Cyrus can record explicit `ACCEPT` / `AMEND` / `DEFER` dispositions without hidden prerequisite gaps.
+Selecting this packet is not implementation authority. The exact `ADR 0012`
+revision, plan amendment, cryptographic profile, client/recovery UX, migration,
+MLS implementation, and every external-provider exception remain separate
+exact-head reviews and decisions.
 
----
+## D1-D3 architecture
 
-## 2. Part I: Cohesive `D1`–`D3` Architecture Options
+### D2: owner-device content custody
 
-### 2.1 Current Tension on `main`
-- **Implemented `M02` (`Phase 1A`) baseline (`Accepted ADRs 0001–0005`):** Stores `OpenLoopTask.Title` and `Details` as server-readable PostgreSQL text (`open_loops.tasks`), uses operator-key AES-256-GCM archives (`Andreja.Portability.Cli`), and supports deterministic local plus allowlisted OpenAI-compatible inference.
-- **`Proposed ADR 0012` (`#2`):** Proposes single-owner client-side AEAD encryption where the server holds only ciphertext and prohibits both external plaintext LLM calls and live sharing with other humans.
+The proposed key hierarchy is:
 
-### 2.2 Decision Matrix (`D1`, `D2`, `D3` Evaluated Independently)
+1. Generate a high-entropy owner content root key on the verified client.
+2. Use per-record data-encryption keys for a standard, independently reviewed
+   AEAD construction. The exact algorithm, nonce/serialization discipline,
+   library, rotation, and downgrade behavior are review gates, not settled by
+   this packet.
+3. Where the supported browser/authenticator/device combination exposes
+   WebAuthn `prf`, domain-separate its output through an approved KDF and use
+   the result only as key-encryption material to wrap the owner content key.
+   Do not use an identity passkey, identity recovery code, host Data Protection
+   key, or server-held secret as content recovery material.
+4. Keep an offline Emergency Recovery Kit outside Andreja/operator custody. The
+   kit must be versioned, authenticate the wrapped-key material, document the
+   exact client/build needed to recover, and require a high-entropy owner-held
+   recovery factor. `prf` absence must produce an explicit supported path or a
+   closed admission result, never a silent weaker fallback.
+5. Verify the client release against an independent trust root before key
+   unwrap or decryption. A compromised device, browser, extension, signing
+   chain, coerced unlocked session, or hostile verified client remains outside
+   the protection claim.
+6. Preserve the current ADR 0012 distinction: identity recovery and operator
+   restore cannot recover content; total loss of usable keys plus the complete
+   recovery kit makes content unrecoverable.
 
-| Decision ID | Question | Recommended Architecture (Option A) | Conservative Fallback (Option B) | Self-Host Baseline Retention (Option C) |
+Current plaintext PostgreSQL/operator export behavior is not made conforming by
+this proposal. A future migration must prove retention/disposition of old
+copies, no plaintext fallback, synthetic restore, and rollback.
+
+### D3: zero-egress local inference
+
+The default assistant path must construct an `IChatClient` that calls a
+loopback/local model runtime such as Foundry Local or Ollama. Before this path
+can process protected content it must prove:
+
+- no DNS, proxy, cloud credential, or non-loopback request;
+- content-free logs, traces, crash reports, and support artifacts;
+- cancellation, token/output, queue, storage, and model-cache bounds;
+- deterministic synthetic conformance and failure/rollback behavior;
+- explicit user visibility for model/version, local storage, and offline
+  limitations.
+
+External BYOK or Copilot is not a fallback. It remains disabled unless a later
+decision names the exact account/provider/model, disclosure fields, recipient,
+retention, deletion, scopes, billing unit, hard cap, stop condition, and
+rollback. A local-provider failure must not silently route to a paid or remote
+provider.
+
+### D1: consented multi-person projections
+
+Personal-vault keys never enter a shared workspace. A Trip or Household
+workspace instead has:
+
+- an independently generated RFC 9420 MLS group key state and epoch history;
+- bilateral, purpose-bound consent and a fixed `DisclosureLevel`;
+- derived/filtered projections created on the owner's client;
+- member add/remove/revocation that rotates group secrets for future epochs;
+- workspace-only metadata and retention controls;
+- no claim that revocation recalls a plaintext copy, screenshot, export, or
+  compromised offline member device.
+
+The server stores encrypted shared-workspace objects and minimal routing
+metadata. Group Travel (`M03.03`) and Federation (`M09`) remain blocked from
+real people/content until this design, affected-person consent, revocation
+limits, metadata, abuse/reporting, accessibility, and recovery evidence are
+independently reviewed and Cyrus records the exact D1 scope.
+
+### Option tradeoffs
+
+| Option | D1 sharing | D2 custody/recovery | D3 inference | Tradeoff |
 |---|---|---|---|---|
-| **`D2` — Owner-Device Content Custody** | How are personal vault records encrypted and recovered? | **WebAuthn `prf` hardware-derived KEK + 256-bit offline Emergency Recovery Kit.** Per-record AES-256-GCM / XChaCha20-Poly1305 DEKs wrapped under an owner content root key; server stores ciphertext + minimal routing metadata only; signed client artifact verified before key unwrap. | Same owner-only client encryption, using explicit passphrase/recovery-file unwrap where platform `prf` is unavailable. | Retain `ADRs 0001–0005` operator-custodied PostgreSQL + encrypted host backup for Customer Zero self-hosting only; defer `ADR 0012` to `M08` (managed multi-tenant SaaS). |
-| **`D3` — AI Inference Exposure** | Where may plaintext context be processed for proposals? | **Zero-egress local inference default (`Foundry Local` / `Ollama` loopback via `Microsoft.Extensions.AI` `IChatClient`, `$0` spend, `ApprovedExternalTotalUnits = 0`).** Any external BYOK or `M03+` Copilot runtime (`ADR 0009`) requires separate per-account opt-in, explicit unit budget, and per-call disclosure ceiling. | Strictly local/on-device inference only; prohibit all external LLM providers even with opt-in. | Local deterministic/loopback default plus operator-configured BYOK within explicit unit caps. |
-| **`D1` — Consented Multi-Person Sharing** | How do Group Travel (`M03.03`) and Household workspaces collaborate without exposing personal vaults? | **Strict Vault Separation + RFC 9420 MLS Shared Workspaces.** Personal vaults remain 100% single-owner (`D2`). Purpose-scoped Shared Workspaces (`Trip`, `Household`) use isolated MLS group epochs, bilateral `ConsentRecord`s, ordered `DisclosureLevel` projections, and member-revocation key rotation—never sharing personal vault keys. | Preserve strict no-other-human access; explicitly defer `M03.03` Group Travel and `M09` Federation. | Single-instance multi-principal sharing governed by `ExecutionAuthorizationEvaluator` + bilateral `ConsentRecord`. |
+| A - recommended direction | Isolated MLS projections with explicit consent | Owner-device, `prf`-derived KEK, offline Emergency Recovery Kit | Zero-egress local default; separately approved external opt-in | Resolves the product tension but has the largest client, crypto, recovery, revocation, and evidence surface |
+| B - conservative | Defer Group Travel and Federation | Owner-device custody using an explicitly reviewed alternate recovery path; or defer | Local only, no external providers | Lowest external-disclosure risk; delays collaboration and external model-dependent features |
+| C - current self-host baseline | Existing multi-principal policy shapes only, no new live sharing | Continue operator-custodied PostgreSQL/export for Customer Zero self-hosting | Deterministic local plus operator-enabled BYOK | Faster dogfood, but does not meet ADR 0012's owner-device/content boundary |
 
-### 2.3 Required Pre-Activation Gates (If Option A Is Selected)
-Selecting Option A in `#314` authorizes drafting the exact `ADR 0012` v2 + `docs/plan.md` re-ratification amendment; real personal-data cutover remains gated on:
-1. Exact-head re-ratification of `docs/plan.md` (`ADR 0000`) and `ADR 0012` by Cyrus;
-2. Independent architecture, cryptography/security, privacy, accessibility, and AI-safety review of key hierarchy, nonce discipline, MLS group epoch transitions, and Emergency Recovery Kit UX;
-3. Negative synthetic tests proving PostgreSQL rows, dumps, logs, exceptions, HTTP payloads, and OTel traces/metrics contain neither plaintext nor unwrap keys;
-4. Verified client-release signature check before key derivation/unwrap, plus tested plaintext-to-ciphertext migration without silent plaintext fallback.
+## Required exact-head review gates
 
----
+Any implementation/ratification proposal must bind architecture, security/
+cryptography, privacy, responsible-AI, operations, accessibility, and quality
+review to the exact candidate SHA. Required evidence includes:
 
-## 3. Part II: Exact Readiness Audit for Pending ADRs (`0006`, `0007`, `0011`)
+- supported WebAuthn `prf` browser/authenticator/OS matrix and explicit failure
+  behavior;
+- independent cryptographic review of KDF domain separation, AEAD/nonce design,
+  wrapping, key rotation, serialization, downgrade, and recovery;
+- offline recovery, total-key-loss, device enrollment/revocation, client
+  compromise, tamper, coercion, and immutable-client verification scenarios;
+- MLS epoch, add/remove, revocation, stale client, copied projection, metadata,
+  abuse, and cross-workspace isolation scenarios;
+- local-model egress-negative tests and synthetic quality, latency, memory,
+  cancellation, and accessibility evidence;
+- plaintext-to-ciphertext migration, backup/restore, log/telemetry, and no-fallback
+  negative tests;
+- exact plan hash amendment under ADR 0000 plus separate acceptance records for
+  the applicable ADRs.
 
-All three ADRs below remain **`Status: Proposed`** in this branch. Merging this packet does **not** ratify any of them.
+## Pending ADR readiness
 
-### 3.1 `Proposed ADR 0006` — Company Charter Ratification (`docs/charter.md`)
-- **Prerequisite verification on `main` (`9a6dfc8`):** **SATISFIED.**
-  1. **`docs/plan.md` charter-seed reconciliation:** Merged on `main` (`docs/plan.md:299` uses `"understand material recommendations"`, and `docs/plan.md:315-322` aligns the pre-GA internal charter-indicator ownership/threshold regime).
-  2. **`docs/frameworks/feedback-support.md` routing & RACI reconciliation:** Merged via PR [#198](https://github.com/Jamula/Andreja/pull/198) (`4a03437`, `docs/frameworks/feedback-support.md:593-594,605-607`), routing legal-advice/privileged inquiries exclusively to appointed qualified external counsel and excluding Cyrus from conflict-class report intake, triage, and notification.
-- **Current LF-normalized `docs/charter.md` SHA-256:** `c5bae1b99c420823a3bf4a1586cd295e20a0b28c8540620d9b61d92d12881008` (matches `docs/plan.md:62`; note `docs/adr/0006-charter-ratification.md:10` still holds initial candidate hash `d030d985...` per its atomic-acceptance rule).
-- **Atomic changes required when Cyrus records `ACCEPT`:**
-  1. Update `docs/adr/0006-charter-ratification.md` to `Status: Accepted`, set `Charter SHA-256` to `c5bae1b99c420823a3bf4a1586cd295e20a0b28c8540620d9b61d92d12881008`, and record Cyrus's approval link, date, and accepting PR.
-  2. Update `docs/charter.md` status header from `Proposed` to `Accepted` / ratified, update `README.md`, and update `docs/plan.md` + `docs/adr/0000-plan-ratification.md` status-artifact hash in the same atomic PR.
-  3. Switch `.github/ISSUE_TEMPLATE/decision.yml` and `.github/pull_request_template.md` charter-impact fields from `proposed` (optional) to `accepted` (required), enforced by `DocsConsistencyChecker.CheckCharterHash`.
+All four ADRs remain **Proposed**. Merging this packet is not ratification.
 
-### 3.2 `Proposed ADR 0007` — Test Framework (`MSTest.Sdk` + Microsoft Testing Platform)
-- **Implementation & evidence status on `main`:** **IMPLEMENTED & VERIFIED.**
-  - All five test projects (`Andreja.UnitTests`, `Andreja.ArchitectureTests`, `Andreja.PublicSiteTests`, `Andreja.DocsTests`, and `Andreja.PostgreSqlIntegrationTests`) run on `MSTest.Sdk 4.5.1` + `Microsoft.Testing.Platform` (`global.json:7-8`) with MIT-only `Microsoft.Testing.Extensions.TrxReport 2.5.3` (`TestingExtensionsProfile=None`).
-  - Fail-closed inventory parity (`test-dotnet-test-parity.ps1` against `docs/research/test-suite-current-inventory-112.json` and immutable `docs/research/test-suite-baseline-112.json`) runs on every Debug and Release CI build.
-  - Known documented host caveat: graphical IDE Test Explorer walkthrough remains explicitly recorded as unverified on headless CI hosts rather than inferred.
-- **Disposition ready for Cyrus:** Record `ACCEPT` (with the documented headless-host IDE note) or `KEEP PROPOSED` pending interactive IDE sign-off.
+| ADR | Verified current evidence | Remaining disposition |
+|---|---|---|
+| 0006 Charter | Plan charter-seed reconciliation merged in #168 (`ccd4d8a`). Legal-advice/conflict-report routing is reconciled in this branch's prerequisite framework amendment, but it must merge before a later atomic charter acceptance PR. Current charter hash remains recorded as a proposed candidate. | Cyrus separately accepts/rejects/holds the exact charter/ADR/README/form/template revision; never accept in the prerequisite PR |
+| 0007 Test framework | #96 recorded the direction and #112 closed through PR #226. All five test projects use `MSTest.Sdk 4.5.1` + Microsoft Testing Platform; 65/65 DocsTests and the repository service-free validation establish current implementation health. Headless-host graphical IDE execution remains explicitly unverified. | Cyrus records `Accepted` for an exact revision or keeps Proposed with the IDE caveat |
+| 0011 Default-branch gates | Live ruleset `21199927` is active, has no bypass actors, requires linear squash PRs, resolved threads, Copilot code review, strict current-head status checks, and the four current required checks: Release build/test, formatting, NuGet audit, and C# SAST (DevSkim). | Cyrus records exact-revision acceptance. Re-evaluate any entitlement-dependent secret/push-protection consequence if #6 resolves the visibility question differently |
+| 0012 Owner-device encryption | This packet clarifies the proposed `prf`/offline-recovery direction and isolates D1/D3 as separate explicit changes; current server/operator plaintext behavior remains nonconforming. | Exact `ADR 0012` v2, plan amendment, independent reviews, and Cyrus ratification required before any cutover |
 
-### 3.3 `Proposed ADR 0011` — Default-Branch Required Gates (`Default-Ruleset`)
-- **Implementation & evidence status on `main`:** **IMPLEMENTED, WITH VISIBILITY DEPENDENCY ON `#6`.**
-  - Ruleset `21199927` (`Default-Ruleset`) enforces PR-only linear squash history, resolved review threads, zero bypass actors, and the five required `.NET Validation` checks (`Build and test (Debug)`, `Build and test (Release)`, `Format verification`, `NuGet vulnerability audit`, `C# SAST (DevSkim)`), paired with `.github/scripts/review-gate-app.js` exact-head review policy tests.
-  - **Explicit coupling check:** `ADR 0011` notes that free-entitlement secret scanning / push protection relies on current public repository visibility, which remains an open legal/governance question in [#6](https://github.com/Jamula/Andreja/issues/6) (`[M01.03]`).
-- **Disposition ready for Cyrus:** Ratify `ADR 0011`'s branch/check/review-gate controls now while keeping entitlement-dependent secret-scanning re-evaluation linked to `#6`, or batch `ADR 0011` ratification together with `#6` in `M01.99` ([#260](https://github.com/Jamula/Andreja/issues/260)).
+The branch/routing/text reconciliation PR and the later ADR-acceptance PR must
+remain separate. A reviewed packet can prepare several dispositions for one
+focused Cyrus review, but each field below still requires its own recorded
+answer and exact revision.
 
----
+## Human decision record for #314
 
-## 4. Explicit Human Decision Checklist for `#314`
+Record these fields at
+[#314](https://github.com/Jamula/Andreja/issues/314); no checkbox, merge, agent
+review, or issue closure substitutes for the record.
 
-Cyrus can resolve `#314` by recording choices on each independent item:
+| Field | Values to record |
+|---|---|
+| D1 | `Option A - isolated MLS projections` / `Option B - owner-only defer` / `Option C - baseline` |
+| D2 | `Option A - prf + Emergency Recovery Kit` / `Option B - reviewed alternate recovery` / `Option C - defer` |
+| D3 | `Option A - local default + separately gated opt-in` / `Option B - local only` / `Option C - existing baseline` |
+| ADR 0006 | `accept in a later atomic PR` / `amend` / `hold` |
+| ADR 0007 | `accept exact revision` / `amend` / `hold` |
+| ADR 0011 | `accept exact revision` / `amend` / `hold for #6` |
+| ADR 0012 | `advance exact v2 for review` / `amend` / `defer` |
+| Decision scope/revision | Exact commit SHA, limits, prerequisites, residual risks, review links, expiry/review date |
+| Authority URL | Permanent GitHub issue/comment or approved decision-artifact link |
 
-- [ ] **`D1` (Sharing boundary):** `Option A (Isolated MLS Shared Workspaces, owner-only Personal Vault)` / `Option B (Owner-only; defer Group Travel & Federation)` / `Option C (Self-host multi-principal baseline)`
-- [ ] **`D2` (Owner-device custody):** `Option A (WebAuthn prf + offline Emergency Recovery Kit via ADR 0012 v2)` / `Option B (Passphrase/file unwrap)` / `Option C (Defer ADR 0012 to M08)`
-- [ ] **`D3` (AI provider boundary):** `Option A (Zero-egress local IChatClient default; explicit per-account opt-in + unit cap for external BYOK/Copilot)` / `Option B (Local-only; no external providers)`
-- [ ] **`ADR 0006` (`docs/charter.md`):** Authorize opening the atomic acceptance PR (`Prerequisites verified on main`) — `Yes` / `Hold`
-- [ ] **`ADR 0007` (`MSTest.Sdk` + MTP):** Authorize recording `Status: Accepted` — `Yes` / `Hold`
-- [ ] **`ADR 0011` (`Default-Ruleset`):** Authorize recording `Status: Accepted` (preserving `#6` visibility re-evaluation clause) — `Yes` / `Hold for #6`
+Final M01 phase exit remains the separate human decision in
+[#260](https://github.com/Jamula/Andreja/issues/260).

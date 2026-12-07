@@ -2,7 +2,8 @@
 
 - **Status:** Proposed; not ratified
 - **Date proposed:** 2026-10-11
-- **Tracking issue:** [#2](https://github.com/Jamula/Andreja/issues/2)
+- **Tracking issues:** [#2](https://github.com/Jamula/Andreja/issues/2),
+  [#314](https://github.com/Jamula/Andreja/issues/314)
 - **Decision owner:** Cyrus Jamula
 - **Proposed by:** Application lead, Domain/Application Lead
 - **Governing:** [ADR 0000](0000-plan-ratification.md) and the proposed
@@ -31,6 +32,14 @@ and 0005 as identified below. It would not revise their unaffected identity,
 tenant-isolation, persistence, portability, provider-contract, or operations
 decisions. Their exact accepted versions remain historical baselines; no bytes
 in those files are reclassified as newly accepted by this proposal.
+
+The [#314 decision packet](../research/decision-packet-314-d1-d3-and-pending-adrs.md)
+proposes a cohesive direction: WebAuthn `prf`-derived key-encryption material
+plus an offline Emergency Recovery Kit for this owner-only boundary (D2),
+zero-egress local inference by default (D3), and isolated MLS shared-workspace
+projections only as a separately accepted D1 amendment. D1 and D3 are not
+silently approved by ADR 0012; an exact v2 revision and plan re-ratification
+must name any change separately.
 
 ## Context
 
@@ -63,10 +72,14 @@ future ratified slice:
    implementation prerequisites for independent security review, not choices
    ratified here. No custom cryptography is permitted.
 3. A device receives access only through an owner-authorized device enrollment
-   or owner-held recovery material. Device-local key protection must use a
-   trusted client/device keystore where available. Authentication passkeys,
-   identity recovery codes, and host Data Protection keys are not content keys
-   and do not recover them.
+   or owner-held recovery material. Where a supported WebAuthn `prf`
+   authenticator is used, its output is domain-separated through an approved
+   KDF and used only as key-encryption material for wrapping the owner content
+   key; the raw `prf` result is not persisted or used directly as a record key.
+   Unsupported combinations fail closed or enter an explicitly reviewed
+   recovery path. Device-local key protection must use a trusted client/device
+   keystore where available. Authentication passkeys, identity recovery codes,
+   and host Data Protection keys are not content keys and do not recover them.
 4. The server stores authenticated ciphertext and the minimum service metadata
    required for identity, tenant authorization, versioning, routing, and
    durability. Tenant/account identifiers, opaque object identifiers,
@@ -76,18 +89,22 @@ future ratified slice:
    authorize storage and retrieval but cannot inspect plaintext to filter,
    rank, search, classify, summarize, export, or enforce semantic rules.
 5. User content is not sent in plaintext to an external AI provider, connector,
-   or other recipient. There is no live sharing with another human under this
-   proposal. ADR 0004's `Grant`, `ConsentRecord`, `DisclosureLevel`, and peer
-   envelope shapes remain contract-only and cannot activate a grant, disclosure,
-   or live data exchange. External model exposure requires a separate future
-   decision that is consistent with the owner-only boundary; no such exception
-   is proposed here.
-6. The owner creates and retains a recovery package and separate high-entropy
-   recovery secret outside Andreja's server and operator custody. An owner-
-   authorized client can use both to restore the content key hierarchy. No
-   operator escrow, support-assisted decryption, administrator reset, or
-   break-glass recovery is allowed. If every usable device key and the complete
-   owner-held recovery material are lost, content is permanently unrecoverable.
+   or other recipient. There is no live sharing with another human under the
+   currently Proposed text. A future D3 amendment may define a separately
+   approved external-provider exception, while a future D1 amendment may define
+   an isolated shared-workspace projection. Neither exception would permit
+   sharing personal-vault keys or infer consent. ADR 0004's `Grant`,
+   `ConsentRecord`, `DisclosureLevel`, and peer envelope shapes remain
+   contract-only until an exact amendment activates them.
+6. The owner creates and retains an offline Emergency Recovery Kit plus a
+   separate high-entropy recovery factor outside Andreja's server and operator
+   custody. The kit contains versioned, authenticated wrapping material rather
+   than an operator-recoverable plaintext key, and identifies the exact verified
+   client/build required for recovery. An owner-authorized client can use the
+   kit and recovery factor to restore the content key hierarchy. No operator
+   escrow, support-assisted decryption, administrator reset, or break-glass
+   recovery is allowed. If every usable device key and the complete owner-held
+   recovery material are lost, content is permanently unrecoverable.
    Identity/account recovery remains a separate process and cannot recreate
    content keys.
 7. The trusted client must be independently verifiable before it receives
@@ -175,6 +192,13 @@ or live provider calls are authorized.
   proposed plan re-ratification, recovery boundary, and remaining risks. Existing
   High (15) coercion/custody and High (12) telemetry/support/reviewer concerns
   remain unaccepted until their own evidence and decision gates are satisfied.
+- If D3 is selected, zero-egress local-model negatives, loopback-only behavior,
+  content-free diagnostics, model cache/storage controls, and explicit no-silent-
+  external-fallback tests.
+- If D1 is selected, independent RFC 9420 MLS implementation review, group epoch
+  membership/revocation tests, projection/consent boundaries, copied-content
+  limits, cross-workspace isolation, and affected-person accessibility/abuse
+  evidence.
 
 ## Consequences and open decisions
 
