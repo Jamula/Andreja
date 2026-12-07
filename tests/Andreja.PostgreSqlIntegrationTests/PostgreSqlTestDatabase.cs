@@ -38,7 +38,12 @@ public static class PostgreSqlTestDatabase
             injectedConnectionString = connectionString;
             Environment.SetEnvironmentVariable("ANDREJA_TEST_POSTGRES", connectionString);
         }
-        catch (Exception exception)
+        catch (Exception exception) when (
+            exception is NpgsqlException
+                or TimeoutException
+                or OperationCanceledException
+                or InvalidOperationException
+                or HttpRequestException)
         {
             await DisposeContainerAsync();
             throw new InvalidOperationException(

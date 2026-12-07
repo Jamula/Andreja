@@ -1339,7 +1339,7 @@ public sealed class PostgreSqlIdentityTests
         return scope;
     }
 
-    private async Task CreateDatabaseAsync(string databaseName)
+    private async Task CreateDatabaseAsync(string targetDatabaseName)
     {
         var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
         {
@@ -1348,11 +1348,11 @@ public sealed class PostgreSqlIdentityTests
         await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
+        command.CommandText = $"CREATE DATABASE \"{targetDatabaseName}\"";
         await command.ExecuteNonQueryAsync();
     }
 
-    private async Task DropDatabaseAsync(string databaseName)
+    private async Task DropDatabaseAsync(string targetDatabaseName)
     {
         var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
         {
@@ -1361,7 +1361,7 @@ public sealed class PostgreSqlIdentityTests
         await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
         await connection.OpenAsync();
         await using var command = connection.CreateCommand();
-        command.CommandText = $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)";
+        command.CommandText = $"DROP DATABASE IF EXISTS \"{targetDatabaseName}\" WITH (FORCE)";
         await command.ExecuteNonQueryAsync();
     }
 
