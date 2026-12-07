@@ -3,7 +3,7 @@
   "image": "mcr.microsoft.com/devcontainers/base:ubuntu-24.04",
   "features": {
     "ghcr.io/devcontainers/features/dotnet:2": {
-      "version": "10.0.404"
+      "version": "11.0.100"
     },
     "ghcr.io/devcontainers/features/node:1": {
       "version": "26.12.1"

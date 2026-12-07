@@ -1261,7 +1261,6 @@ public static class PostgreSqlApplicationPortability
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = false,
-            Multiplexing = false,
             Enlist = false,
             ApplicationName = "Andreja application import lock",
         };

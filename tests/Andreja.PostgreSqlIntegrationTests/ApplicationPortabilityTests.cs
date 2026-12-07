@@ -1191,7 +1191,6 @@ public sealed class ApplicationPortabilityTests
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = false,
-            Multiplexing = false,
         };
         return builder.ConnectionString;
     }

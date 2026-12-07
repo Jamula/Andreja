@@ -6,13 +6,32 @@ using System.Net.Http.Headers;
 
 namespace Andreja.AppHost.OpenLoops;
 
-public sealed class OpenLoopsApiClient(
-    HttpClient httpClient,
-    AuthenticationStateProvider authenticationStateProvider,
-    ICircuitDelegationTokenService tokenService) : IOpenLoopsApiClient
+public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
 {
+    private readonly HttpClient httpClient;
+    private readonly AuthenticationStateProvider authenticationStateProvider;
+    private readonly ICircuitDelegationTokenService tokenService;
     private string? antiforgeryToken;
     private string? antiforgeryCookie;
+
+    public OpenLoopsApiClient(
+        HttpClient httpClient,
+        AuthenticationStateProvider authenticationStateProvider,
+        ICircuitDelegationTokenService tokenService)
+    {
+        ArgumentNullException.ThrowIfNull(httpClient);
+        ArgumentNullException.ThrowIfNull(authenticationStateProvider);
+        ArgumentNullException.ThrowIfNull(tokenService);
+
+        this.httpClient = httpClient;
+        this.authenticationStateProvider = authenticationStateProvider;
+        this.tokenService = tokenService;
+        authenticationStateProvider.AuthenticationStateChanged += HandleAuthenticationStateChanged;
+    }
+
+    public void Dispose() =>
+        authenticationStateProvider.AuthenticationStateChanged -=
+            HandleAuthenticationStateChanged;
 
     public async Task<IReadOnlyList<TaskDto>> ListAsync(
         CancellationToken cancellationToken = default) =>
@@ -198,4 +217,8 @@ public sealed class OpenLoopsApiClient(
                 "antiforgery-unavailable",
                 "A request verification token could not be created.");
     }
+
+    private static void HandleAuthenticationStateChanged(
+        Task<AuthenticationState> authenticationState) =>
+        _ = authenticationState;
 }

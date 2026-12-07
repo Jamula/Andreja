@@ -73,10 +73,10 @@ $commands = switch ($Kind) {
             "dotnet restore $postgresProject"
             "dotnet build Andreja.slnx --configuration $Configuration --no-restore"
             "dotnet build $postgresProject --configuration $Configuration --no-restore"
-            "dotnet test --test-modules tests/Andreja.UnitTests/bin/$Configuration/net10.0/Andreja.UnitTests.dll --no-build --report-trx --report-trx-filename Andreja.UnitTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.UnitTests"
-            "dotnet test --test-modules tests/Andreja.ArchitectureTests/bin/$Configuration/net10.0/Andreja.ArchitectureTests.dll --no-build --report-trx --report-trx-filename Andreja.ArchitectureTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.ArchitectureTests"
-            "dotnet test --test-modules tests/Andreja.PublicSiteTests/bin/$Configuration/net10.0/Andreja.PublicSiteTests.dll --no-build --report-trx --report-trx-filename Andreja.PublicSiteTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.PublicSiteTests"
-            "dotnet test --test-modules tests/Andreja.DocsTests/bin/$Configuration/net10.0/Andreja.DocsTests.dll --no-build --report-trx --report-trx-filename Andreja.DocsTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.DocsTests"
+            "dotnet test --test-modules tests/Andreja.UnitTests/bin/$Configuration/net11.0/Andreja.UnitTests.dll --no-build --report-trx --report-trx-filename Andreja.UnitTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.UnitTests"
+            "dotnet test --test-modules tests/Andreja.ArchitectureTests/bin/$Configuration/net11.0/Andreja.ArchitectureTests.dll --no-build --report-trx --report-trx-filename Andreja.ArchitectureTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.ArchitectureTests"
+            "dotnet test --test-modules tests/Andreja.PublicSiteTests/bin/$Configuration/net11.0/Andreja.PublicSiteTests.dll --no-build --report-trx --report-trx-filename Andreja.PublicSiteTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.PublicSiteTests"
+            "dotnet test --test-modules tests/Andreja.DocsTests/bin/$Configuration/net11.0/Andreja.DocsTests.dll --no-build --report-trx --report-trx-filename Andreja.DocsTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.DocsTests"
             "pwsh -NoProfile -File .github/scripts/test-dotnet-test-parity.ps1 -Configuration $Configuration -ResultsRoot artifacts/$Configuration/test-results -InventoryPath docs/research/test-suite-current-inventory-112.json -OutputPath artifacts/$Configuration/test-inventory-parity.json"
         )
     }
