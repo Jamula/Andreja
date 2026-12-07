@@ -84,11 +84,20 @@ public sealed class SiteArtifactTests
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Join(output, "manifest.json")))!;
         Assert.AreEqual("local-private-review-v1", manifest["securityTxt"]!.GetValue<string>());
         StringAssert.Contains(File.ReadAllText(Path.Join(output, "sbom.spdx.json")), "\"spdxVersion\": \"SPDX-2.3\"");
-        StringAssert.Contains(File.ReadAllText(Path.Join(output, "provenance.intoto.json")), "\"signed\": \"false\"");
+        var provenance = JsonNode.Parse(File.ReadAllText(Path.Join(output, "provenance.intoto.json")))!;
+        var dependency = provenance["predicate"]!["buildDefinition"]!["resolvedDependencies"]![0]!;
+        Assert.IsNotNull(dependency["digest"]!["sha256"]);
+        Assert.IsNull(dependency["digest.sha256"]);
+        Assert.AreEqual(
+            JsonValueKind.Object,
+            provenance["predicate"]!["runDetails"]!["builder"]!["version"]!.GetValueKind());
         var publicationGate = JsonNode.Parse(File.ReadAllText(Path.Join(output, "publication-gate.json")))!;
         Assert.AreEqual("BLOCKED", publicationGate["disposition"]!.GetValue<string>());
         Assert.HasCount(10, publicationGate["gates"]!.AsArray());
         Assert.IsNotNull(manifest["inputs"]!["docs/help/local-identity.md"]);
+        Assert.IsNotNull(manifest["inputs"]!["SECURITY.md"]);
+        Assert.IsNotNull(manifest["inputs"]!["supply-chain-policy.json"]);
+        Assert.IsNotNull(manifest["inputs"]!["docs/legal/licensing-decision-packet.md"]);
         Assert.IsNotNull(manifest["inputs"]!["src/Andreja.PublicSite/SiteArtifact.cs"]);
         SiteArtifact.Verify(output, ReviewDate);
     }
@@ -254,6 +263,20 @@ public sealed class SiteArtifactTests
         File.AppendAllText(provenancePath, "\n");
         Rehash("provenance.intoto.json");
         StringAssert.Contains(Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message, "Provenance");
+
+        Directory.Delete(output, true);
+        Build();
+        var malformedProvenance = JsonNode.Parse(File.ReadAllText(Path.Join(output, "provenance.intoto.json")))!;
+        var firstDependency = malformedProvenance["predicate"]!["buildDefinition"]!["resolvedDependencies"]![0]!;
+        var dependencyHash = firstDependency["digest"]!["sha256"]!.GetValue<string>();
+        firstDependency.AsObject().Remove("digest");
+        firstDependency["digest.sha256"] = dependencyHash;
+        malformedProvenance["predicate"]!["runDetails"]!["builder"]!["version"] = "v1";
+        File.WriteAllText(Path.Join(output, "provenance.intoto.json"), malformedProvenance.ToJsonString());
+        Rehash("provenance.intoto.json");
+        StringAssert.Contains(
+            Assert.ThrowsExactly<InvalidDataException>(() => SiteArtifact.Verify(output, ReviewDate)).Message,
+            "Provenance schema");
     }
 
     [TestMethod]

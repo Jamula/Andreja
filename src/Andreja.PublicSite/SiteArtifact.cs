@@ -97,6 +97,14 @@ public static partial class SiteArtifact
             files[asset] = bytes;
         }
 
+        foreach (var gate in publicationGate.Gates)
+        {
+            foreach (var evidence in gate.Evidence)
+            {
+                inputs[evidence] = Hash(File.ReadAllBytes(ResolveEvidence(repository, evidence)));
+            }
+        }
+
         foreach (var page in content.Pages)
         {
             foreach (var evidence in page.Evidence)
@@ -279,6 +287,7 @@ public static partial class SiteArtifact
             .Where(pair => pair.Key != "provenance.intoto.json")
             .ToDictionary(pair => pair.Key, pair => pair.Value, StringComparer.Ordinal);
         var actualProvenance = File.ReadAllBytes(Path.Join(output, "provenance.intoto.json"));
+        ValidateProvenanceSchema(actualProvenance);
         var expectedProvenance = RenderProvenance(
             content,
             new SiteConfig(manifest.Mode, manifest.BaseUrl, "local-strict-v1"),
@@ -569,18 +578,24 @@ public static partial class SiteArtifact
                     },
                     ["internalParameters"] = new SortedDictionary<string, object?>(StringComparer.Ordinal),
                     ["resolvedDependencies"] = inputs.OrderBy(pair => pair.Key, StringComparer.Ordinal).Select(pair =>
-                        new SortedDictionary<string, string>(StringComparer.Ordinal)
+                        new SortedDictionary<string, object?>(StringComparer.Ordinal)
                         {
-                            ["digest.sha256"] = pair.Value,
+                            ["digest"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                            {
+                                ["sha256"] = pair.Value,
+                            },
                             ["uri"] = $"file:{pair.Key}",
                         }).ToArray(),
                 },
                 ["runDetails"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
                 {
-                    ["builder"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                    ["builder"] = new SortedDictionary<string, object?>(StringComparer.Ordinal)
                     {
                         ["id"] = "urn:andreja:builder:public-site:local-unpublished",
-                        ["version"] = "v1",
+                        ["version"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
+                        {
+                            ["generator"] = "v1",
+                        },
                     },
                     ["metadata"] = new SortedDictionary<string, string>(StringComparer.Ordinal)
                     {
@@ -603,6 +618,94 @@ public static partial class SiteArtifact
                 }).ToArray(),
         };
         return Utf8(JsonSerializer.Serialize(statement, JsonOptions) + "\n");
+    }
+
+    private static void ValidateProvenanceSchema(byte[] provenance)
+    {
+        try
+        {
+            using var document = JsonDocument.Parse(provenance);
+            var root = document.RootElement;
+            RequireProvenanceProperty(root, "_type", JsonValueKind.String);
+            RequireProvenanceProperty(root, "predicateType", JsonValueKind.String);
+            if (root.GetProperty("_type").GetString() != "https://in-toto.io/Statement/v1"
+                || root.GetProperty("predicateType").GetString() != "https://slsa.dev/provenance/v1")
+            {
+                throw new InvalidDataException("Provenance schema uses unsupported statement or predicate type.");
+            }
+
+            var predicate = RequireProvenanceProperty(root, "predicate", JsonValueKind.Object);
+            var buildDefinition = RequireProvenanceProperty(predicate, "buildDefinition", JsonValueKind.Object);
+            var dependencies = RequireProvenanceProperty(buildDefinition, "resolvedDependencies", JsonValueKind.Array);
+            foreach (var dependency in dependencies.EnumerateArray())
+            {
+                RequireProvenanceProperty(dependency, "uri", JsonValueKind.String);
+                if (dependency.TryGetProperty("digest.sha256", out _))
+                {
+                    throw new InvalidDataException("Provenance schema requires dependency digest objects, not flat digest.sha256 fields.");
+                }
+
+                var digest = RequireProvenanceProperty(dependency, "digest", JsonValueKind.Object);
+                RequireSha256Digest(digest);
+            }
+
+            var runDetails = RequireProvenanceProperty(predicate, "runDetails", JsonValueKind.Object);
+            var builder = RequireProvenanceProperty(runDetails, "builder", JsonValueKind.Object);
+            RequireProvenanceProperty(builder, "id", JsonValueKind.String);
+            var versions = RequireProvenanceProperty(builder, "version", JsonValueKind.Object);
+            if (!versions.EnumerateObject().Any())
+            {
+                throw new InvalidDataException("Provenance schema requires a nonempty builder.version string map.");
+            }
+
+            foreach (var version in versions.EnumerateObject())
+            {
+                if (version.Value.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(version.Value.GetString()))
+                {
+                    throw new InvalidDataException("Provenance schema requires builder.version values to be nonempty strings.");
+                }
+            }
+
+            var subjects = RequireProvenanceProperty(root, "subject", JsonValueKind.Array);
+            if (!subjects.EnumerateArray().Any())
+            {
+                throw new InvalidDataException("Provenance schema requires at least one subject.");
+            }
+
+            foreach (var subject in subjects.EnumerateArray())
+            {
+                RequireProvenanceProperty(subject, "name", JsonValueKind.String);
+                var digest = RequireProvenanceProperty(subject, "digest", JsonValueKind.Object);
+                RequireSha256Digest(digest);
+            }
+        }
+        catch (JsonException exception)
+        {
+            throw new InvalidDataException("Provenance schema contains invalid JSON.", exception);
+        }
+    }
+
+    private static JsonElement RequireProvenanceProperty(
+        JsonElement parent,
+        string name,
+        JsonValueKind expectedKind)
+    {
+        if (!parent.TryGetProperty(name, out var value) || value.ValueKind != expectedKind)
+        {
+            throw new InvalidDataException($"Provenance schema requires {name} as {expectedKind}.");
+        }
+
+        return value;
+    }
+
+    private static void RequireSha256Digest(JsonElement digest)
+    {
+        var sha256 = RequireProvenanceProperty(digest, "sha256", JsonValueKind.String).GetString();
+        if (sha256 is not { Length: 64 } || !sha256.All(character =>
+                character is >= '0' and <= '9' or >= 'a' and <= 'f'))
+        {
+            throw new InvalidDataException("Provenance schema requires a lowercase 64-hex sha256 digest.");
+        }
     }
 
     [GeneratedRegex(@"^local-v[1-9][0-9]*$", RegexOptions.CultureInvariant)]
