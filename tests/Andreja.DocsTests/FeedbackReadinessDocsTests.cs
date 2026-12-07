@@ -92,6 +92,16 @@ public sealed class FeedbackReadinessDocsTests
         CollectionAssert.Contains(
             errors.ToArray(),
             $"{FeedbackReadinessValidator.AuthorizationTemplatePath}: missing safety statement MISSING. NO EXERCISE IS AUTHORIZED.");
+
+        docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.AuthorizationTemplatePath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.AuthorizationTemplatePath],
+            @"(?m)^\| Immutable built-artifact digest \|[^\n]*\n",
+            string.Empty);
+        errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            $"{FeedbackReadinessValidator.AuthorizationTemplatePath}: missing or incomplete required field Immutable built-artifact digest");
     }
 
     [TestMethod]
@@ -101,13 +111,23 @@ public sealed class FeedbackReadinessDocsTests
         docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
             docs[FeedbackReadinessValidator.ChecklistPath],
             @"(?m)^\| 04 \|.*\n",
-            string.Empty);
+            "| 04 |\n");
 
         var errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
 
         CollectionAssert.Contains(
             errors.ToArray(),
             "readiness checklist must contain acceptance areas 01-12 in order");
+
+        docs = FeedbackReadinessValidator.LoadDocuments(_repoRoot);
+        docs[FeedbackReadinessValidator.ChecklistPath] = Regex.Replace(
+            docs[FeedbackReadinessValidator.ChecklistPath],
+            @"(?m)^(\| 04 \| [^|\n]+ \| [^|\n]+ \| )NOT RUN;[^\n|]+(\|$)",
+            "$1PASSED $2");
+        errors = FeedbackReadinessValidator.ValidateContractErrors(_repoRoot, docs);
+        CollectionAssert.Contains(
+            errors.ToArray(),
+            "readiness checklist AC04: required columns or blocked/default status missing");
     }
 
     [TestMethod]

@@ -32,7 +32,7 @@ test("loopback adapter fails closed and stays responsive after rejected requests
     const gateFixture = JSON.parse(await readFile(gatePath, "utf8"));
     for (const gate of gateFixture.gates) {
       gate.reviewed = day(-1);
-      gate.expires = day(30);
+      gate.expires = day(2);
     }
     await writeFile(gatePath, JSON.stringify(gateFixture));
     const reservation = createServer();
@@ -51,8 +51,13 @@ test("loopback adapter fails closed and stays responsive after rejected requests
     ], { encoding: "utf8", windowsHide: true });
     assert.equal(build.status, 0, `Fixture build failed: ${build.stderr || build.error}`);
     const metadata = JSON.parse(await readFile(path.join(root, "site-metadata.json"), "utf8"));
+    const builtGate = JSON.parse(await readFile(path.join(root, "publication-gate.json"), "utf8"));
     assert.deepEqual(metadata, fixture, "Built metadata must match the synthetic fixture");
-    const earliestExpiry = metadata.pages.map(page => page.expires).sort()[0];
+    assert.deepEqual(builtGate, gateFixture, "Built publication gate must match the synthetic fixture");
+    const earliestPageExpiry = metadata.pages.map(page => page.expires).sort()[0];
+    const earliestGateExpiry = builtGate.gates.map(gate => gate.expires).sort()[0];
+    assert.ok(earliestGateExpiry < earliestPageExpiry, "Fixture must make the publication gate expire first");
+    const earliestExpiry = [earliestPageExpiry, earliestGateExpiry].sort()[0];
     const clock = { value: new Date(`${earliestExpiry}T00:00:00.000Z`) };
     clock.value.setUTCDate(clock.value.getUTCDate() - 1);
     const site = await startLocalSite(root, () => clock.value);
