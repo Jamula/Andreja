@@ -112,10 +112,13 @@ pwsh -NoProfile -File scripts\supply-chain\Invoke-NegativeTests.ps1
 bash -n scripts/operations/*.sh
 node .github\scripts\squad-readiness.js
 node --test .github\scripts\squad-readiness.test.js
+node --test .github\scripts\weekly-retrospective.test.js
 ```
 
 The [Squad readiness runbook](operations/squad-readiness.md) documents the
 functional roster, read-only heartbeat, and fresh-checkout fallback boundary.
+The [weekly retrospective runbook](operations/weekly-retrospective.md)
+documents the GitHub Issues admission and exactly-once logging contract.
 
 PowerShell parser/PSScriptAnalyzer validation includes the explicit
 `scripts\operations\migrate-database.ps1` wrapper. Normal web startup is

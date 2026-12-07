@@ -1,0 +1,102 @@
+name: Weekly Retrospective
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - '.github/scripts/weekly-retrospective.js'
+      - '.github/scripts/weekly-retrospective.test.js'
+      - '.github/ISSUE_TEMPLATE/retrospective-action.yml'
+      - '.github/workflows/weekly-retrospective.yml'
+      - 'docs/operations/weekly-retrospective.md'
+  pull_request:
+    paths:
+      - '.github/scripts/weekly-retrospective.js'
+      - '.github/scripts/weekly-retrospective.test.js'
+      - '.github/ISSUE_TEMPLATE/retrospective-action.yml'
+      - '.github/workflows/weekly-retrospective.yml'
+      - 'docs/operations/weekly-retrospective.md'
+  schedule:
+    - cron: '30 6 * * 1'
+  workflow_dispatch:
+
+concurrency:
+  group: weekly-retrospective
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Test weekly retrospective admission
+        run: node --test .github/scripts/weekly-retrospective.test.js
+
+  admit:
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    needs: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Ensure one canonical issue and audit admission
+        uses: actions/github-script@f28e40c7f34bde8b3046d885e986cb6290c5673b # v7
+        with:
+          script: |
+            const {
+              assessAdmission,
+              ensureCurrentCycle,
+            } = require('./.github/scripts/weekly-retrospective.js');
+            const now = new Date().toISOString();
+            let issues = await github.paginate(github.rest.issues.listForRepo, {
+              ...context.repo,
+              state: 'all',
+              per_page: 100,
+            });
+            issues = issues.filter(issue => !issue.pull_request);
+
+            const plan = ensureCurrentCycle({ now, issues });
+            if (plan.action === 'error') {
+              throw new Error(
+                `Retrospective cycle ${plan.cycle} is not unique: ${plan.issueNumbers.join(', ')}`
+              );
+            }
+            if (plan.action === 'create') {
+              const created = await github.rest.issues.create({
+                ...context.repo,
+                title: plan.title,
+                body: plan.body,
+                labels: ['feedback'],
+              });
+              issues.push(created.data);
+              core.info(`Created canonical retrospective #${created.data.number} for ${plan.cycle}.`);
+            } else {
+              core.info(`Reusing canonical retrospective #${plan.issueNumber} for ${plan.cycle}.`);
+            }
+
+            const admission = assessAdmission({
+              now,
+              issues,
+              inventoryComplete: true,
+            });
+            await core.summary
+              .addHeading('Weekly retrospective admission')
+              .addRaw(`Result: **${admission.allowed ? 'allowed' : 'blocked'}**`)
+              .addRaw(`Reason: \`${admission.reason}\``)
+              .write();
+            if (!admission.allowed) {
+              throw new Error(`Retrospective admission blocked: ${admission.reason}`);
+            }
