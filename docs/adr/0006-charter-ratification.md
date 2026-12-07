@@ -44,14 +44,15 @@ already be satisfied:
   `Publish measurable indicators... before GA` versus the charter's internal
   indicator regime, and `inspect reasoning` versus `understand material
   recommendations`.
-- [ ] The merged framework amendment must resolve the
-  `docs/frameworks/feedback-support.md` routing-table row `Legal, IP, regulatory,
-  or privileged inquiry | Legal research lead through the confidential counsel route`.
-  It must also reconcile the RACI rows for security incident handling and
-  privacy, consent, or data-incident handling that inform Cyrus on a
-  need-to-know basis, so those rows preserve the direct Cyrus bypass and
-  no-Cyrus-access rule for conflict-class reports. Preserve that agent research
-  is neither counsel nor privilege and does not create a privileged channel.
+- [ ] The merged framework amendment must split non-privileged legal research
+  from requests for legal advice or privilege-sensitive handling. It must also
+  label the security- and privacy-incident RACI rows as confirmed
+  non-conflict-class while preserving a distinct direct external-recipient row
+  with no Cyrus access for conflict-class reports. The reconciliation is
+  prepared in the #314 packet branch, but this checkbox is satisfied only after
+  that prerequisite amendment merges in a pull request preceding the
+  acceptance PR. Preserve that agent research is neither counsel nor privilege
+  and does not create a privileged channel.
 
 After those prerequisite amendments have merged, the acceptance pull request
 must make these changes atomically:

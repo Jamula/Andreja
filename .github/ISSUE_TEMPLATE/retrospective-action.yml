@@ -1,0 +1,40 @@
+name: Retrospective action
+description: Track a concrete action from a weekly retrospective
+title: "[Retro action]: "
+labels:
+  - retro-action
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Create this issue only after searching all open and closed issues for an
+        existing owner. Link the canonical weekly retrospective issue and do not
+        include prompts, personal data, credentials, or private diagnostics.
+  - type: input
+    id: retrospective
+    attributes:
+      label: Weekly retrospective
+      description: Canonical issue number or URL.
+      placeholder: "#1234"
+    validations:
+      required: true
+  - type: textarea
+    id: action
+    attributes:
+      label: Action
+      description: One concrete, independently completable outcome.
+    validations:
+      required: true
+  - type: textarea
+    id: evidence
+    attributes:
+      label: Completion evidence
+      description: Observable evidence required to close the action.
+    validations:
+      required: true
+  - type: textarea
+    id: stop
+    attributes:
+      label: Boundaries and stop conditions
+    validations:
+      required: true

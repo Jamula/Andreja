@@ -591,7 +591,8 @@ from notifications, caches, clones, or forks.
 | Non-conflict-class security vulnerability or technical incident | Security lead through the private incident process |
 | Non-conflict-class privacy/consent or suspected data incident | Privacy lead, with Security lead and Legal research lead as required, through the private process |
 | Conflict-class report, including a security or privacy incident | Directly to appointed qualified external counsel or an appointed independent reviewer; no Cyrus-mediated intake or triage; specialist participation only as the appointed recipient determines. Unavailable until the recipient is appointed and a direct contact method is verified. |
-| Legal, IP, regulatory, or privilege-sensitive inquiry | Legal research lead for non-privileged research and counsel-ready questions; requests for legal advice or privileged handling route only to appointed qualified external counsel |
+| Non-privileged legal, IP, or regulatory research | Legal research lead for research and counsel-ready questions only; not legal advice, privilege, or a privileged channel |
+| Legal advice, privilege-sensitive handling, or a legal/IP report involving a conflict class | Appointed qualified external counsel; if the matter names Cyrus or presents an actual, potential, or perceived conflict, no Cyrus-mediated intake or access |
 | Cost, sponsorship, or sustainability | FinOps lead; Marketing lead joins for approved public/community communication |
 | Quality, regression, or release evidence | Quality lead |
 | Portfolio priority or cross-owner conflict | Product lead; Cyrus retains final human accountability |
@@ -602,8 +603,8 @@ from notifications, caches, clones, or forks.
 | --- | --- | --- | --- | --- |
 | Ordinary intake operation, acknowledgment, privacy screen, dedupe, tracking, and closure for non-conflict-class reports | Support lead | Support lead | Privacy lead, Security lead, UX lead, Operations lead as applicable | Submitter |
 | Feature investigation and remediation | Assigned delivery team | Feature/domain owner | Support lead, Quality lead, applicable specialists | Submitter |
-| Non-conflict-class security vulnerability/incident handling | Approved incident responders | Security lead | Privacy lead, Legal research lead, Operations lead, Quality lead | Support lead and Cyrus on a need-to-know basis |
-| Non-conflict-class privacy/consent/data-incident handling | Approved privacy/incident responders | Privacy lead | Security lead, Legal research lead, Operations lead, Quality lead | Support lead and Cyrus on a need-to-know basis |
+| Confirmed non-conflict-class security vulnerability/incident handling | Approved incident responders | Security lead | Privacy lead, Legal research lead, Operations lead, Quality lead | Support lead and Cyrus on a need-to-know basis; never use this row for a conflict-class report |
+| Confirmed non-conflict-class privacy/consent/data-incident handling | Approved privacy/incident responders | Privacy lead | Security lead, Legal research lead, Operations lead, Quality lead | Support lead and Cyrus on a need-to-know basis; never use this row for a conflict-class report |
 | Conflict-class report handling (unavailable until recipient appointment and direct-contact verification) | Appointed qualified external counsel or appointed independent reviewer | The appointed recipient | Qualified specialists only as the appointed recipient determines | Reporter and other parties only as the appointed recipient or law authorizes; Cyrus is excluded |
 | Acceptance and regression evidence | Delivery team and Quality lead | Quality lead | Domain owner, Support lead, submitter where safe | Cyrus |
 | Help, known-issue, and release-content update | Domain owner and UX lead | Domain owner | Support lead, Quality lead, Marketing lead when public claims apply | Submitters following the item |
