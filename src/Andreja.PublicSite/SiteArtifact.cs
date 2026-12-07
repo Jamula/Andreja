@@ -92,7 +92,8 @@ public static partial class SiteArtifact
         files["robots.txt"] = Utf8("User-agent: *\nDisallow: /\n");
         files["headers.json"] = Utf8(JsonSerializer.Serialize(SecurityHeaders, JsonOptions) + "\n");
         files["site-metadata.json"] = Utf8(JsonSerializer.Serialize(content, JsonOptions) + "\n");
-        files["UNPUBLISHED.txt"] = Utf8("Local review only. Do not publish or bind beyond loopback. No launch approval is represented.\nsecurity.txt is intentionally absent: no approved monitored contact or domain. No RFC 9116 compliance is claimed.\n");
+        files[".well-known/security.txt"] = RenderSecurityTxt(content);
+        files["UNPUBLISHED.txt"] = Utf8("Local review only. Do not publish or bind beyond loopback. No launch approval is represented.\nThe security.txt file is a private review fixture for the repository's existing private advisory route, not an approved monitored site contact or RFC 9116 production declaration.\n");
 
         var generatorRoot = Path.GetFullPath(Path.Join(repository, "src", "Andreja.PublicSite"));
         foreach (var name in new[] { "Andreja.PublicSite.csproj", "Program.cs", "SiteArtifact.cs" })
@@ -109,13 +110,15 @@ public static partial class SiteArtifact
             "andreja.local-site.v1", content.Version, content.Locale, config.Mode, config.BaseUrl, asOf,
             "Andreja.PublicSite .NET 10; source hashes in inputs",
             "Framework: Microsoft.NETCore.App net10.0; no NuGet, npm, remote assets, or app project references",
-            "disabled-no-approved-contact",
+            "local-private-review-v1",
             inputs, new SortedDictionary<string, string>(files.ToDictionary(pair => pair.Key, pair => Hash(pair.Value)), StringComparer.Ordinal));
         files["manifest.json"] = Utf8(JsonSerializer.Serialize(manifest, JsonOptions) + "\n");
         Directory.CreateDirectory(output);
         foreach (var (name, bytes) in files)
         {
-            File.WriteAllBytes(Path.Join(output, name), bytes);
+            var target = Path.Join(output, name.Replace('/', Path.DirectorySeparatorChar));
+            Directory.CreateDirectory(Path.GetDirectoryName(target)!);
+            File.WriteAllBytes(target, bytes);
         }
 
         Verify(output, asOf);
@@ -142,7 +145,7 @@ public static partial class SiteArtifact
     public static void Verify(string output, DateOnly? asOf = null)
     {
         var manifest = Read<SiteManifest>(Path.Join(output, "manifest.json"));
-        if (manifest.Format != "andreja.local-site.v1" || manifest.SecurityTxt != "disabled-no-approved-contact")
+        if (manifest.Format != "andreja.local-site.v1" || manifest.SecurityTxt != "local-private-review-v1")
         {
             throw new InvalidDataException("manifest format/security.txt boundary is invalid.");
         }
@@ -173,7 +176,7 @@ public static partial class SiteArtifact
         }
 
         var expectedFiles = content.Pages.Select(page => $"{page.Slug}.html").Concat(
-            ["site.css", "search.js", "search-index.js", "robots.txt", "headers.json", "site-metadata.json", "UNPUBLISHED.txt"])
+            ["site.css", "search.js", "search-index.js", "robots.txt", "headers.json", "site-metadata.json", ".well-known/security.txt", "UNPUBLISHED.txt"])
             .Order(StringComparer.Ordinal);
         if (!manifest.Files.Keys.Order(StringComparer.Ordinal).SequenceEqual(expectedFiles, StringComparer.Ordinal))
         {
@@ -184,6 +187,11 @@ public static partial class SiteArtifact
         if (JsonSerializer.Serialize(headers, JsonOptions) != JsonSerializer.Serialize(SecurityHeaders, JsonOptions))
         {
             throw new InvalidDataException("headers.json differs from strict security header profile.");
+        }
+
+        if (File.ReadAllText(Path.Join(output, ".well-known", "security.txt")) != Encoding.UTF8.GetString(RenderSecurityTxt(content)))
+        {
+            throw new InvalidDataException("security.txt differs from the private review fixture.");
         }
 
         if (File.ReadAllText(Path.Join(output, "robots.txt")) != "User-agent: *\nDisallow: /\n")
@@ -365,12 +373,22 @@ public static partial class SiteArtifact
 
     private static byte[] Utf8(string value) => Encoding.UTF8.GetBytes(value);
     private static string Hash(byte[] value) => Convert.ToHexStringLower(SHA256.HashData(value));
+    private static byte[] RenderSecurityTxt(SiteContent content)
+    {
+        var expires = content.Pages.Min(page => page.Expires).ToDateTime(TimeOnly.MinValue, DateTimeKind.Utc);
+        return Utf8(
+            "# UNPUBLISHED LOCAL REVIEW FIXTURE. Do not publish or treat as a monitored site contact.\n"
+            + "Contact: https://github.com/Jamula/Andreja/security/advisories/new\n"
+            + "Expires: " + expires.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", CultureInfo.InvariantCulture) + "\n"
+            + "Policy: https://github.com/Jamula/Andreja/security/policy\n"
+            + "Preferred-Languages: en\n");
+    }
 
     [GeneratedRegex(@"^local-v[1-9][0-9]*$", RegexOptions.CultureInvariant)]
     private static partial Regex VersionPattern();
     [GeneratedRegex(@"^[a-z][a-z0-9-]*$", RegexOptions.CultureInvariant)]
     private static partial Regex SlugPattern();
-    [GeneratedRegex(@"^[a-z][a-z0-9.-]*\.(html|css|js|json|txt)$|^UNPUBLISHED\.txt$", RegexOptions.CultureInvariant)]
+    [GeneratedRegex(@"^(?:[a-z][a-z0-9.-]*\.(?:html|css|js|json|txt)|\.well-known/security\.txt|UNPUBLISHED\.txt)$", RegexOptions.CultureInvariant)]
     private static partial Regex SafeArtifactName();
     [GeneratedRegex(@"^(docs|src)/[a-zA-Z0-9_./-]+\.(md|cs|razor)$", RegexOptions.CultureInvariant)]
     private static partial Regex EvidencePattern();

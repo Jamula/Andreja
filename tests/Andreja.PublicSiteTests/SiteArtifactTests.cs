@@ -66,11 +66,14 @@ public sealed class SiteArtifactTests
         var search = File.ReadAllText(Path.Join(output, "search-index.js"));
         StringAssert.Contains(search, "recovery");
         StringAssert.Contains(search, "developer-local-v1.html");
-        Assert.IsFalse(File.Exists(Path.Join(output, ".well-known", "security.txt")));
+        var securityTxt = File.ReadAllText(Path.Join(output, ".well-known", "security.txt"));
+        StringAssert.Contains(securityTxt, "UNPUBLISHED LOCAL REVIEW FIXTURE");
+        StringAssert.Contains(securityTxt, "https://github.com/Jamula/Andreja/security/advisories/new");
         var headers = File.ReadAllText(Path.Join(output, "headers.json"));
         StringAssert.Contains(headers, "Content-Security-Policy");
         StringAssert.Contains(headers, "connect-src");
         var manifest = JsonNode.Parse(File.ReadAllText(Path.Join(output, "manifest.json")))!;
+        Assert.AreEqual("local-private-review-v1", manifest["securityTxt"]!.GetValue<string>());
         Assert.IsNotNull(manifest["inputs"]!["docs/help/local-identity.md"]);
         Assert.IsNotNull(manifest["inputs"]!["src/Andreja.PublicSite/SiteArtifact.cs"]);
         SiteArtifact.Verify(output, ReviewDate);
