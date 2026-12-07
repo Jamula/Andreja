@@ -7,6 +7,15 @@ const SCHEMA_MARKER = '<!-- weekly-retrospective:v2 -->';
 const NO_BLOCKERS = 'No blockers.';
 const NO_DECISIONS = 'No new decision required.';
 const NO_ACTIONS = 'No action issues after complete duplicate search.';
+const ACCEPTED_PROVENANCE_LABEL = 'retrospective:accepted';
+const WORKFLOW_ACTOR = 'github-actions[bot]';
+const INVENTORY_SCHEMA = 'github-issue-inventory:v1';
+const INVENTORY_SOURCE = 'github-api-paginated';
+const EVIDENCE_CHECKLIST_ITEMS = [
+  'Review all open and closed issues for the completed cycle.',
+  'Review merged and closed-unmerged pull requests for the cycle.',
+  'Search all open and closed issues before creating action issues.',
+];
 const RFC3339_TIMESTAMP =
   /^(\d{4})-(\d{2})-(\d{2})T([01]\d|2[0-3]):([0-5]\d):([0-5]\d)(?:\.(\d{1,3}))?(Z|[+-](?:(?:0\d|1[0-3]):[0-5]\d|14:00))$/;
 const CANONICAL_TITLE = /^\[Weekly retrospective\]: (\d{4})-W(\d{2})$/;
@@ -54,6 +63,18 @@ function isoWeek(dateValue) {
   return `${date.getUTCFullYear()}-W${String(week).padStart(2, '0')}`;
 }
 
+function isoWeeksInYear(year) {
+  return Number(isoWeek(`${year}-12-28T00:00:00Z`).split('-W')[1]);
+}
+
+function isValidIsoCycle(cycle) {
+  const match = String(cycle || '').match(/^(\d{4})-W(\d{2})$/);
+  if (!match) return false;
+  const year = Number(match[1]);
+  const week = Number(match[2]);
+  return week >= 1 && week <= isoWeeksInYear(year);
+}
+
 function cycleTitle(cycle) {
   return `[Weekly retrospective]: ${cycle}`;
 }
@@ -85,10 +106,23 @@ function labelNames(issue) {
     .map((label) => String(typeof label === 'string' ? label : label.name).toLowerCase());
 }
 
-function isCanonicalCandidate(issue) {
+function isCanonicalShape(issue) {
   const title = String(issue.title || '');
   const body = String(issue.body || '');
   return body.includes(SCHEMA_MARKER) || CANONICAL_TITLE.test(title);
+}
+
+function hasVerifiedProvenance(issue) {
+  const creator = String(issue.user?.login || '').toLowerCase();
+  const association = String(issue.author_association || issue.authorAssociation || '')
+    .toUpperCase();
+  return creator === WORKFLOW_ACTOR
+    || labelNames(issue).includes(ACCEPTED_PROVENANCE_LABEL)
+    || ['OWNER', 'MEMBER', 'COLLABORATOR'].includes(association);
+}
+
+function isCanonicalCandidate(issue) {
+  return isCanonicalShape(issue) && hasVerifiedProvenance(issue);
 }
 
 function candidateCycle(issue) {
@@ -142,9 +176,35 @@ function validateSections(body, issues) {
     : { valid: true };
 }
 
+function validateEvidenceChecklist(body) {
+  const lines = body.split(/\r?\n/);
+  const start = lines.findIndex((line) => line.trim() === '## Evidence checklist');
+  if (start < 0) return { valid: false, reason: 'evidence-checklist-missing' };
+
+  const end = lines.findIndex(
+    (line, index) => index > start && /^##\s+\S/.test(line.trim())
+  );
+  const entries = lines.slice(start + 1, end < 0 ? lines.length : end);
+  const incomplete = EVIDENCE_CHECKLIST_ITEMS.find((item) => {
+    const expectedText = item.toLowerCase();
+    const matches = entries.filter((line) => {
+      const match = line.trim().match(/^- \[([ x])\] (.+)$/i);
+      return match && match[2].toLowerCase() === expectedText;
+    });
+    return matches.length !== 1
+      || !/^-\s+\[x\]\s/i.test(matches[0].trim());
+  });
+  return incomplete
+    ? { valid: false, reason: 'evidence-checklist-incomplete' }
+    : { valid: true };
+}
+
 function validateCompletedIssue(issue, issues = []) {
-  if (!issue || !isCanonicalCandidate(issue)) {
+  if (!issue || !isCanonicalShape(issue)) {
     return { valid: false, reason: 'not-a-canonical-record' };
+  }
+  if (!hasVerifiedProvenance(issue)) {
+    return { valid: false, reason: 'provenance-unverified' };
   }
 
   const titleCycle = candidateCycle(issue);
@@ -153,6 +213,9 @@ function validateCompletedIssue(issue, issues = []) {
     return { valid: false, reason: 'schema-marker-missing' };
   }
   if (!titleCycle) return { valid: false, reason: 'title-invalid' };
+  if (!isValidIsoCycle(titleCycle)) {
+    return { valid: false, reason: 'cycle-invalid' };
+  }
   if (String(issue.state || '').toLowerCase() !== 'closed') {
     return { valid: false, reason: 'record-not-closed' };
   }
@@ -179,6 +242,9 @@ function validateCompletedIssue(issue, issues = []) {
     return { valid: false, reason: 'counts-invalid' };
   }
 
+  const checklist = validateEvidenceChecklist(body);
+  if (!checklist.valid) return checklist;
+
   const sections = validateSections(body, issues);
   return sections.valid
     ? { valid: true, completedAt, cycle: titleCycle }
@@ -192,6 +258,18 @@ function assessAdmission({ now, issues = [], inventoryComplete = false }) {
   }
 
   const candidates = issues.filter(isCanonicalCandidate);
+  const futureCycleCandidate = candidates.find((issue) => {
+    const cycle = candidateCycle(issue);
+    return cycle && isValidIsoCycle(cycle) && cycle > isoWeek(current);
+  });
+  if (futureCycleCandidate) {
+    return {
+      allowed: false,
+      reason: 'future-cycle-record',
+      issueNumber: futureCycleCandidate.number,
+      cycle: candidateCycle(futureCycleCandidate),
+    };
+  }
   const cycles = new Map();
   for (const issue of candidates) {
     const cycle = candidateCycle(issue) || '<invalid>';
@@ -249,6 +327,7 @@ function assessAdmission({ now, issues = [], inventoryComplete = false }) {
 }
 
 function pendingIssueBody(cycle) {
+  if (!isValidIsoCycle(cycle)) throw new Error('cycle must be a valid ISO week');
   return [
     SCHEMA_MARKER,
     `# Weekly retrospective - ${cycle}`,
@@ -282,7 +361,10 @@ function pendingIssueBody(cycle) {
   ].join('\n');
 }
 
-function ensureCurrentCycle({ now, issues = [] }) {
+function ensureCurrentCycle({ now, issues = [], inventoryComplete = false }) {
+  if (inventoryComplete !== true) {
+    return { action: 'error', reason: 'issue-inventory-incomplete' };
+  }
   const current = requiredDate(now, 'now');
   const cycle = isoWeek(current);
   const matching = issues.filter(
@@ -307,10 +389,23 @@ function ensureCurrentCycle({ now, issues = [] }) {
   };
 }
 
-function readIssues(file) {
-  const issues = JSON.parse(fs.readFileSync(file, 'utf8'));
-  if (!Array.isArray(issues)) throw new Error('issue inventory JSON must be an array');
-  return issues;
+function parseInventory(value) {
+  if (!value
+    || value.schema !== INVENTORY_SCHEMA
+    || value.source !== INVENTORY_SOURCE
+    || value.paginationComplete !== true
+    || value.truncated !== false
+    || typeof value.repository !== 'string'
+    || !/^[^/\s]+\/[^/\s]+$/.test(value.repository)
+    || !Array.isArray(value.issues)) {
+    throw new Error('issue inventory must carry verified paginated GitHub API metadata');
+  }
+  requiredDate(value.fetchedAt, 'inventory fetchedAt');
+  return value;
+}
+
+function readInventory(file) {
+  return parseInventory(JSON.parse(fs.readFileSync(file, 'utf8')));
 }
 
 if (require.main === module) {
@@ -324,13 +419,15 @@ if (require.main === module) {
     process.exitCode = 2;
   } else {
     try {
+      const inventory = readInventory(process.argv[inputIndex + 1]);
       const options = {
         now: process.argv[nowIndex + 1],
-        issues: readIssues(process.argv[inputIndex + 1]),
+        issues: inventory.issues,
+        inventoryComplete: true,
       };
       const result = mode === 'ensure'
         ? ensureCurrentCycle(options)
-        : assessAdmission({ ...options, inventoryComplete: true });
+        : assessAdmission(options);
       console.log(JSON.stringify(result, null, 2));
       if ((mode === 'audit' && !result.allowed) || result.action === 'error') {
         process.exitCode = 1;
@@ -347,6 +444,8 @@ module.exports = {
   assessAdmission,
   ensureCurrentCycle,
   isoWeek,
+  isValidIsoCycle,
+  parseInventory,
   pendingIssueBody,
   validateCompletedIssue,
 };

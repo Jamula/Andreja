@@ -30,6 +30,11 @@ test('requires an active Lead or Architect roster member', () => {
     team('Leadership'),
     team('Lead', 'inactive'),
     team('Architect', 'paused'),
+    `## Members
+| Name | Role |
+|---|---|
+| Seven | Lead |
+`,
   ]) {
     assert.throws(
       () => checkReadiness(roster),
@@ -39,6 +44,20 @@ test('requires an active Lead or Architect roster member', () => {
 
   assert.doesNotThrow(() => checkReadiness(team('Platform Lead')));
   assert.doesNotThrow(() => checkReadiness(team('Security Architect')));
+});
+
+test('does not use a table outside the Members section', () => {
+  const roster = `## Members
+
+## Historical roster
+| Name | Role | Status |
+|---|---|---|
+| Seven | Lead | active |
+`;
+  assert.throws(
+    () => checkReadiness(roster),
+    /configured active member with a Lead or Architect role/
+  );
 });
 
 test('matches role tokens without accepting substrings', () => {

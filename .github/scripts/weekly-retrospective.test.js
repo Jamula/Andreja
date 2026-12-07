@@ -1,11 +1,14 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const fs = require('node:fs');
 const test = require('node:test');
 const {
   assessAdmission,
   ensureCurrentCycle,
   isoWeek,
+  isValidIsoCycle,
+  parseInventory,
   validateCompletedIssue,
 } = require('./weekly-retrospective.js');
 
@@ -28,6 +31,11 @@ function completedIssue(overrides = {}) {
       '- Shipped count: 8',
       '- Open count: 42',
       '',
+      '## Evidence checklist',
+      '- [x] Review all open and closed issues for the completed cycle.',
+      '- [x] Review merged and closed-unmerged pull requests for the cycle.',
+      '- [x] Search all open and closed issues before creating action issues.',
+      '',
       '## Blockers',
       '- No blockers.',
       '',
@@ -39,6 +47,7 @@ function completedIssue(overrides = {}) {
       '',
     ].join('\n'),
     labels: [{ name: 'feedback' }],
+    user: { login: 'github-actions[bot]' },
     ...overrides,
   };
 }
@@ -59,6 +68,15 @@ test('calculates ISO week across calendar-year boundaries', () => {
   assert.equal(isoWeek('2026-12-07T07:00:00Z'), '2026-W50');
 });
 
+test('validates the ISO week range for its year', () => {
+  assert.equal(isValidIsoCycle('2025-W52'), true);
+  assert.equal(isValidIsoCycle('2025-W53'), false);
+  assert.equal(isValidIsoCycle('2026-W53'), true);
+  for (const cycle of ['2026-W00', '2026-W54', '2026-W99', '2026-53']) {
+    assert.equal(isValidIsoCycle(cycle), false, cycle);
+  }
+});
+
 test('an incomplete issue inventory fails closed', () => {
   assert.deepEqual(assessAdmission({
     now: NOW,
@@ -68,6 +86,28 @@ test('an incomplete issue inventory fails closed', () => {
     allowed: false,
     reason: 'issue-inventory-incomplete',
   });
+});
+
+test('the CLI inventory requires complete paginated metadata', () => {
+  const inventory = {
+    schema: 'github-issue-inventory:v1',
+    source: 'github-api-paginated',
+    repository: 'Jamula/Andreja',
+    fetchedAt: NOW,
+    paginationComplete: true,
+    truncated: false,
+    issues: [completedIssue(), actionIssue()],
+  };
+  assert.deepEqual(parseInventory(inventory), inventory);
+  assert.throws(() => parseInventory([]), /verified paginated GitHub API metadata/);
+  assert.throws(
+    () => parseInventory({ ...inventory, truncated: true }),
+    /verified paginated GitHub API metadata/
+  );
+  assert.throws(
+    () => parseInventory({ ...inventory, paginationComplete: false }),
+    /verified paginated GitHub API metadata/
+  );
 });
 
 test('a missing or stale completion requires a retrospective', () => {
@@ -125,6 +165,41 @@ test('an open current record does not invalidate the prior completed cycle', () 
   }).reason, 'retrospective-current');
 });
 
+test('admission ignores syntactically valid but untrusted public issue text', () => {
+  const untrusted = completedIssue({
+    number: 705,
+    user: { login: 'external-user' },
+  });
+  assert.equal(
+    validateCompletedIssue(untrusted, [untrusted, actionIssue()]).reason,
+    'provenance-unverified'
+  );
+  assert.equal(assessAdmission({
+    now: NOW,
+    issues: [untrusted, actionIssue()],
+    inventoryComplete: true,
+  }).reason, 'retrospective-overdue');
+});
+
+test('explicit maintainer acceptance provides alternate verified provenance', () => {
+  const accepted = completedIssue({
+    number: 706,
+    user: { login: 'external-user' },
+    labels: [{ name: 'feedback' }, { name: 'retrospective:accepted' }],
+  });
+  assert.equal(validateCompletedIssue(accepted, [accepted, actionIssue()]).valid, true);
+
+  const maintainerCreated = completedIssue({
+    number: 709,
+    user: { login: 'maintainer' },
+    author_association: 'MEMBER',
+  });
+  assert.equal(
+    validateCompletedIssue(maintainerCreated, [maintainerCreated, actionIssue()]).valid,
+    true
+  );
+});
+
 test('closed malformed or future records fail closed', () => {
   const malformed = completedIssue({
     body: completedIssue().body.replace('Status: complete', 'Status: pending'),
@@ -146,6 +221,35 @@ test('closed malformed or future records fail closed', () => {
     issues: [future, actionIssue()],
     inventoryComplete: true,
   }).reason, 'future-completion-record');
+});
+
+test('invalid and future cycle identifiers fail closed', () => {
+  for (const cycle of ['2026-W00', '2026-W99', '2025-W53']) {
+    const invalid = completedIssue({ cycle });
+    assert.equal(
+      validateCompletedIssue(invalid, [invalid, actionIssue()]).reason,
+      'cycle-invalid',
+      cycle
+    );
+  }
+
+  const futureCycle = completedIssue({ cycle: '2099-W01' });
+  assert.equal(assessAdmission({
+    now: NOW,
+    issues: [futureCycle, actionIssue()],
+    inventoryComplete: true,
+  }).reason, 'future-cycle-record');
+
+  const openFutureCycle = {
+    ...futureCycle,
+    number: 710,
+    state: 'open',
+  };
+  assert.equal(assessAdmission({
+    now: NOW,
+    issues: [completedIssue(), openFutureCycle, actionIssue()],
+    inventoryComplete: true,
+  }).reason, 'future-cycle-record');
 });
 
 test('duplicate canonical cycle records fail closed', () => {
@@ -174,9 +278,46 @@ test('completed action references require existing retro-action issues', () => {
   );
 });
 
+test('completed records require every mandatory evidence item to be checked', () => {
+  const issue = completedIssue();
+  const unchecked = completedIssue({
+    body: issue.body.replace(
+      '- [x] Review all open and closed issues for the completed cycle.',
+      '- [ ] Review all open and closed issues for the completed cycle.'
+    ),
+  });
+  assert.equal(
+    validateCompletedIssue(unchecked, [unchecked, actionIssue()]).reason,
+    'evidence-checklist-incomplete'
+  );
+
+  const missing = completedIssue({
+    body: issue.body.replace(
+      '- [x] Review merged and closed-unmerged pull requests for the cycle.\n',
+      ''
+    ),
+  });
+  assert.equal(
+    validateCompletedIssue(missing, [missing, actionIssue()]).reason,
+    'evidence-checklist-incomplete'
+  );
+
+  const duplicated = completedIssue({
+    body: issue.body.replace(
+      '- [x] Search all open and closed issues before creating action issues.',
+      '- [ ] Search all open and closed issues before creating action issues.\n'
+        + '- [x] Search all open and closed issues before creating action issues.'
+    ),
+  });
+  assert.equal(
+    validateCompletedIssue(duplicated, [duplicated, actionIssue()]).reason,
+    'evidence-checklist-incomplete'
+  );
+});
+
 test('cycle creation is idempotent and never invents a second record', () => {
   assert.equal(
-    ensureCurrentCycle({ now: NOW, issues: [] }).action,
+    ensureCurrentCycle({ now: NOW, issues: [], inventoryComplete: true }).action,
     'create'
   );
   const pending = {
@@ -184,8 +325,13 @@ test('cycle creation is idempotent and never invents a second record', () => {
     title: '[Weekly retrospective]: 2026-W50',
     body: '<!-- weekly-retrospective:v2 -->',
     state: 'open',
+    user: { login: 'github-actions[bot]' },
   };
-  assert.deepEqual(ensureCurrentCycle({ now: NOW, issues: [pending] }), {
+  assert.deepEqual(ensureCurrentCycle({
+    now: NOW,
+    issues: [pending],
+    inventoryComplete: true,
+  }), {
     action: 'reuse',
     cycle: '2026-W50',
     issueNumber: 702,
@@ -193,6 +339,7 @@ test('cycle creation is idempotent and never invents a second record', () => {
   assert.deepEqual(ensureCurrentCycle({
     now: NOW,
     issues: [pending, { ...pending, number: 703 }],
+    inventoryComplete: true,
   }), {
     action: 'error',
     reason: 'duplicate-cycle-records',
@@ -201,8 +348,50 @@ test('cycle creation is idempotent and never invents a second record', () => {
   });
 });
 
+test('cycle reuse requires complete inventory and verified provenance', () => {
+  const untrusted = {
+    number: 707,
+    title: '[Weekly retrospective]: 2026-W50',
+    body: '<!-- weekly-retrospective:v2 -->',
+    state: 'open',
+    user: { login: 'external-user' },
+  };
+  assert.equal(ensureCurrentCycle({
+    now: NOW,
+    issues: [untrusted],
+    inventoryComplete: true,
+  }).action, 'create');
+  assert.deepEqual(ensureCurrentCycle({
+    now: NOW,
+    issues: [],
+    inventoryComplete: false,
+  }), {
+    action: 'error',
+    reason: 'issue-inventory-incomplete',
+  });
+
+  const accepted = {
+    ...untrusted,
+    number: 708,
+    labels: [{ name: 'retrospective:accepted' }],
+  };
+  assert.deepEqual(ensureCurrentCycle({
+    now: NOW,
+    issues: [accepted],
+    inventoryComplete: true,
+  }), {
+    action: 'reuse',
+    cycle: '2026-W50',
+    issueNumber: 708,
+  });
+});
+
 test('a generated cycle issue validates after the documented completion steps', () => {
-  const plan = ensureCurrentCycle({ now: NOW, issues: [] });
+  const plan = ensureCurrentCycle({
+    now: NOW,
+    issues: [],
+    inventoryComplete: true,
+  });
   const completedBody = plan.body
     .replace('- Status: pending', '- Status: complete')
     .replace('- Completed at: ', '- Completed at: 2026-12-06T06:30:00Z')
@@ -211,13 +400,16 @@ test('a generated cycle issue validates after the documented completion steps', 
       '- Evidence window: 2026-11-29T06:30:00Z through 2026-12-06T06:30:00Z'
     )
     .replace('- Shipped count: ', '- Shipped count: 8')
-    .replace('- Open count: ', '- Open count: 42');
+    .replace('- Open count: ', '- Open count: 42')
+    .replaceAll('- [ ] Review ', '- [x] Review ')
+    .replaceAll('- [ ] Search ', '- [x] Search ');
   const completed = {
     number: 704,
     title: plan.title,
     state: 'closed',
     body: completedBody,
     labels: [{ name: 'feedback' }],
+    user: { login: 'github-actions[bot]' },
   };
 
   assert.deepEqual(validateCompletedIssue(completed, [completed]), {
@@ -225,4 +417,16 @@ test('a generated cycle issue validates after the documented completion steps', 
     completedAt: new Date('2026-12-06T06:30:00Z'),
     cycle: '2026-W50',
   });
+});
+
+test('test runs use a concurrency group separate from the scheduled writer', () => {
+  const workflow = fs.readFileSync(
+    '.github/workflows/weekly-retrospective.yml',
+    'utf8'
+  );
+  assert.match(
+    workflow,
+    /group: weekly-retrospective-\$\{\{ \(github\.event_name == 'schedule' \|\| github\.event_name == 'workflow_dispatch'\) && 'writer' \|\| github\.run_id \}\}/
+  );
+  assert.match(workflow, /cancel-in-progress: false/);
 });

@@ -18,9 +18,16 @@ function parseRoster(markdown) {
   const membersHeading = lines.findIndex(line => /^##\s+Members\s*$/i.test(line.trim()));
   if (membersHeading < 0) return [];
 
+  const nextSectionOffset = lines
+    .slice(membersHeading + 1)
+    .findIndex(line => /^##\s+\S/.test(line.trim()));
+  const membersEnd = nextSectionOffset < 0
+    ? lines.length
+    : membersHeading + 1 + nextSectionOffset;
   const headerIndex = lines.findIndex(
     (line, index) =>
       index > membersHeading &&
+      index < membersEnd &&
       tableCells(line).some(cell => cell.toLowerCase() === 'name') &&
       tableCells(line).some(cell => cell.toLowerCase() === 'role')
   );
@@ -44,7 +51,7 @@ function parseRoster(markdown) {
     roster.push({
       name,
       role,
-      status: statusIndex >= 0 ? (cells[statusIndex] || '') : 'active',
+      status: statusIndex >= 0 ? (cells[statusIndex] || '') : '',
     });
   }
   return roster;

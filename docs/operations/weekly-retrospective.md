@@ -26,14 +26,21 @@ GitHub Issues are the shared source of truth. The
 runs at 06:30 UTC each Monday and on manual dispatch:
 
 1. It inventories all open and closed issues and fails if inventory is
-   incomplete.
+   incomplete. Only a paginated GitHub API inventory explicitly marked complete
+   and not truncated is accepted by the local CLI.
 2. It creates or reuses exactly one issue titled
    `[Weekly retrospective]: YYYY-Www`, protected by the
-   `weekly-retrospective:v2` body marker. Workflow concurrency prevents
-   overlapping repository runs from creating competing records.
+   `weekly-retrospective:v2` body marker. Reuse and admission accept only an
+   issue created by `github-actions[bot]`, authored by an `OWNER`, `MEMBER`, or
+   `COLLABORATOR`, or explicitly carrying the maintainer-only
+   `retrospective:accepted` label; public external issue text alone is never
+   provenance. Schedule and manual runs share a serialized writer group,
+   while PR/push test runs use separate per-run groups.
 3. It audits closed canonical records. A record must be closed, complete, have
-   valid UTC evidence/completion timestamps and counts, and reference action
-   issues that exist with the `retro-action` label.
+   a valid ISO year/week, valid UTC evidence/completion timestamps and counts,
+   every required Evidence checklist item checked, and action references that
+   resolve to issues labeled `retro-action`. A future cycle identifier fails
+   independently of its completion timestamp.
 4. Queue admission is allowed only when the newest completed record is no more
    than seven elapsed days old. Stale, missing, malformed, future-dated, or
    duplicate records fail closed.
@@ -49,20 +56,33 @@ The local deterministic audit commands are:
 
 ```powershell
 node --test .github\scripts\weekly-retrospective.test.js
-gh issue list --repo Jamula/Andreja --state all --limit 1000 --json number,title,state,body,labels > issues.json
+$pages = gh api --paginate --slurp 'repos/Jamula/Andreja/issues?state=all&per_page=100'
+$issues = @($pages | ConvertFrom-Json | ForEach-Object { $_ })
+@{
+  schema = 'github-issue-inventory:v1'
+  source = 'github-api-paginated'
+  repository = 'Jamula/Andreja'
+  fetchedAt = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+  paginationComplete = $true
+  truncated = $false
+  issues = $issues
+} | ConvertTo-Json -Depth 20 > issues.json
 node .github\scripts\weekly-retrospective.js audit --input issues.json --now 2026-12-07T07:00:00Z
 ```
 
 The timestamp is explicit so local admission evidence is reproducible. Do not
-commit the temporary inventory file.
+commit the temporary inventory file. Do not substitute `gh issue list`, whose
+`--limit` can produce a truncated list, for the paginated API envelope.
 
 ## Acceptance and boundaries
 
-The implementation tests unavailable inventory, stale and current records,
-the seven-day boundary, open pending records, malformed and future records,
-duplicates, action-label enforcement, and idempotent cycle creation. The
-required two consecutive on-time weekly observations remain time-gated:
-repository code and one synthetic test do not prove two future hosted cycles.
+The implementation tests unavailable or truncated inventory, untrusted and
+accepted provenance, strict ISO week validation, stale/current/future cycles,
+the seven-day boundary, open pending records, completed checklists, malformed
+records, duplicates, action-label enforcement, idempotent cycle creation, and
+event-specific concurrency. The required two consecutive on-time weekly
+observations remain time-gated: repository code and synthetic tests do not
+prove two future hosted cycles.
 
 No unattended action issue creation, human approval, legal clearance, release,
 deployment, privacy-boundary change, or spending authorization is performed.

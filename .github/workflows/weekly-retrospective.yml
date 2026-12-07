@@ -21,7 +21,7 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: weekly-retrospective
+  group: weekly-retrospective-${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && 'writer' || github.run_id }}
   cancel-in-progress: false
 
 permissions:
@@ -68,7 +68,11 @@ jobs:
             });
             issues = issues.filter(issue => !issue.pull_request);
 
-            const plan = ensureCurrentCycle({ now, issues });
+            const plan = ensureCurrentCycle({
+              now,
+              issues,
+              inventoryComplete: true,
+            });
             if (plan.action === 'error') {
               throw new Error(
                 `Retrospective cycle ${plan.cycle} is not unique: ${plan.issueNumbers.join(', ')}`
