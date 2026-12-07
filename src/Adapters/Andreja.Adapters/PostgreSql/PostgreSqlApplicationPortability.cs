@@ -82,7 +82,7 @@ public static class PostgreSqlApplicationPortability
         new(PortableDataArea.Audit, "audit.ndjson",
         [
             Query("taskAudit", """SELECT jsonb_build_object('type','taskAudit','value',to_jsonb(a))::text FROM open_loops.task_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
-            Query("proposalAudit", """SELECT jsonb_build_object('type','proposalAudit','value',to_jsonb(a))::text FROM open_loops.proposal_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
+            Query("proposalAudit", """SELECT jsonb_build_object('type','proposalAudit','value',to_jsonb(a))::text FROM control_plane.proposal_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
         ]),
         new(PortableDataArea.Settings, "settings.ndjson",
         [
@@ -91,8 +91,8 @@ public static class PostgreSqlApplicationPortability
         new(PortableDataArea.Semantic, "semantic.ndjson", []),
         new(PortableDataArea.Provenance, "provenance.ndjson",
         [
-            Query("proposal", """SELECT jsonb_build_object('type','proposal','value',to_jsonb(p))::text FROM open_loops.proposals p WHERE "TenantId"=@tenant ORDER BY "Id" """),
-            Query("proposalReceipt", """SELECT jsonb_build_object('type','proposalReceipt','value',to_jsonb(r))::text FROM open_loops.proposal_receipts r WHERE "TenantId"=@tenant ORDER BY "ActorId","IdempotencyKey" """),
+            Query("proposal", """SELECT jsonb_build_object('type','proposal','value',to_jsonb(p))::text FROM control_plane.proposals p WHERE "TenantId"=@tenant ORDER BY "Id" """),
+            Query("proposalReceipt", """SELECT jsonb_build_object('type','proposalReceipt','value',to_jsonb(r))::text FROM control_plane.proposal_receipts r WHERE "TenantId"=@tenant ORDER BY "ActorId","IdempotencyKey" """),
         ]),
     ];
 
@@ -1009,13 +1009,13 @@ public static class PostgreSqlApplicationPortability
             .ConfigureAwait(false);
         await InsertAsync(connection, transaction, "open_loops.task_receipts", records["taskReceipt"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposals", records["proposal"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposals", records["proposal"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposal_receipts", records["proposalReceipt"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposal_receipts", records["proposalReceipt"], cancellationToken)
             .ConfigureAwait(false);
         await InsertAsync(connection, transaction, "open_loops.task_audit", records["taskAudit"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposal_audit", records["proposalAudit"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposal_audit", records["proposalAudit"], cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -1090,9 +1090,9 @@ public static class PostgreSqlApplicationPortability
             SELECT table_schema, table_name
             FROM information_schema.tables
             WHERE table_type='BASE TABLE'
-              AND table_schema IN ('identity','open_loops','portability')
+              AND table_schema IN ('identity','control_plane','open_loops')
               AND table_name <> '__migrations'
-              AND NOT (table_schema='portability' AND table_name='application_imports')
+              AND NOT (table_schema='control_plane' AND table_name='application_imports')
             ORDER BY table_schema, table_name
             """;
         var tables = new List<DatabaseTable>();
@@ -1168,7 +1168,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         const string sql =
-            """SELECT "ExportId","ManifestSha256","TenantReference" FROM portability.application_imports LIMIT 2""";
+            """SELECT "ExportId","ManifestSha256","TenantReference" FROM control_plane.application_imports LIMIT 2""";
         var command = CreateCommand(sql, connection, transaction);
         await using (command.ConfigureAwait(false))
         {
@@ -1201,7 +1201,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         const string sql =
-            """INSERT INTO portability.application_imports ("ExportId","ManifestSha256","TenantReference","ImportedAt") VALUES (@id,@digest,@tenant,@at)""";
+            """INSERT INTO control_plane.application_imports ("ExportId","ManifestSha256","TenantReference","ImportedAt") VALUES (@id,@digest,@tenant,@at)""";
         var command = CreateCommand(sql, connection, transaction);
         await using (command.ConfigureAwait(false))
         {
@@ -1219,7 +1219,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         var command = CreateCommand(
-            "SELECT to_regclass('portability.application_imports') IS NOT NULL",
+            "SELECT to_regclass('control_plane.application_imports') IS NOT NULL",
             connection,
             transaction);
         await using (command.ConfigureAwait(false))

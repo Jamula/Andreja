@@ -3,6 +3,7 @@ using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Design;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Andreja.Adapters.PostgreSql;
 
@@ -23,7 +24,12 @@ public sealed class AndrejaIdentityDbContextFactory
             .UseApplicationServiceProvider(applicationServices)
             .UseNpgsql(
                 connectionString,
-                npgsql => npgsql.MigrationsHistoryTable("__migrations", "identity"))
+                npgsql =>
+                {
+                    npgsql.MigrationsHistoryTable("__migrations", "identity");
+                    npgsql.ConfigureDataSource(
+                        PostgreSqlServiceCollectionExtensions.ConfigureContentSafeTracing);
+                })
             .Options;
         var context = new ScopedTenantPrincipalContext();
         context.Set(

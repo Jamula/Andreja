@@ -67,18 +67,18 @@
     "Andreja.ArchitectureTests": {
       "path": "tests/Andreja.ArchitectureTests/Andreja.ArchitectureTests.csproj",
       "Debug": {
-        "discovered": 18,
-        "trx_total": 18,
-        "executed": 18,
-        "passed": 18,
+        "discovered": 20,
+        "trx_total": 20,
+        "executed": 20,
+        "passed": 20,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 18,
-        "trx_total": 18,
-        "executed": 18,
-        "passed": 18,
+        "discovered": 20,
+        "trx_total": 20,
+        "executed": 20,
+        "passed": 20,
         "failed": 0,
         "skipped": 0
       }
@@ -86,18 +86,18 @@
     "Andreja.PostgreSqlIntegrationTests": {
       "path": "tests/Andreja.PostgreSqlIntegrationTests/Andreja.PostgreSqlIntegrationTests.csproj",
       "Debug": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 24,
+        "trx_total": 24,
+        "executed": 24,
+        "passed": 24,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 24,
+        "trx_total": 24,
+        "executed": 24,
+        "passed": 24,
         "failed": 0,
         "skipped": 0
       }

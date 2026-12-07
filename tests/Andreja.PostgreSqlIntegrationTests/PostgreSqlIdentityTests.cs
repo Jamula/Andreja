@@ -8,17 +8,25 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Npgsql;
 using System.Text.Json;
 
 namespace Andreja.PostgreSqlIntegrationTests;
 
 [TestClass]
+[DoNotParallelize]
 public sealed class PostgreSqlIdentityTests
 {
     private static readonly string[] ExpectedVisibleTenantNames = ["ALPHA"];
+    private static readonly string[] ExpectedModuleSchemas =
+        ["control_plane", "identity", "open_loops"];
+    private string adminConnectionString = string.Empty;
     private string connectionString = string.Empty;
+    private string databaseName = string.Empty;
 
     private ServiceProvider services = null!;
     private string tokenPath = null!;
@@ -27,19 +35,23 @@ public sealed class PostgreSqlIdentityTests
     [TestInitialize]
     public async Task InitializeAsync()
     {
-        connectionString = Environment.GetEnvironmentVariable("ANDREJA_TEST_POSTGRES")
-            ?? throw new InvalidOperationException(
-                "BLOCKED: set ANDREJA_TEST_POSTGRES to a disposable local PostgreSQL database.");
+        adminConnectionString = PostgreSqlTestDatabase.GetConnectionString();
 
         try
         {
-            var databaseName = new Npgsql.NpgsqlConnectionStringBuilder(connectionString).Database;
-            if (string.IsNullOrWhiteSpace(databaseName)
-                || !databaseName.StartsWith("andreja_test_", StringComparison.Ordinal))
+            var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString);
+            var adminDatabaseName = configured.Database;
+            if (string.IsNullOrWhiteSpace(adminDatabaseName)
+                || !adminDatabaseName.StartsWith("andreja_test_", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     "ANDREJA_TEST_POSTGRES must target a disposable database named andreja_test_*.");
             }
+
+            databaseName = $"andreja_test_identity_{Guid.NewGuid():N}";
+            configured.Database = databaseName;
+            connectionString = configured.ConnectionString;
+            await CreateDatabaseAsync(databaseName);
 
             var tokenBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             bootstrapToken = Convert.ToBase64String(tokenBytes);
@@ -79,7 +91,6 @@ public sealed class PostgreSqlIdentityTests
 
             await using var scope = services.CreateAsyncScope();
             var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
-            await database.Database.EnsureDeletedAsync();
             await database.Database.MigrateAsync();
         }
         catch (Exception initializationException)
@@ -109,9 +120,25 @@ public sealed class PostgreSqlIdentityTests
         {
             try
             {
-                await using var scope = currentServices.CreateAsyncScope();
-                var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
-                await database.Database.EnsureDeletedAsync();
+                await currentServices.DisposeAsync();
+            }
+            catch (Exception exception) when (
+                exception is Npgsql.NpgsqlException or InvalidOperationException
+                    or IOException or AggregateException)
+            {
+                cleanupFailures.Add(exception);
+            }
+            finally
+            {
+                services = null!;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(databaseName))
+        {
+            try
+            {
+                await DropDatabaseAsync(databaseName);
             }
             catch (Exception exception) when (
                 exception is Npgsql.NpgsqlException or InvalidOperationException or TimeoutException)
@@ -120,20 +147,7 @@ public sealed class PostgreSqlIdentityTests
             }
             finally
             {
-                try
-                {
-                    await currentServices.DisposeAsync();
-                }
-                catch (Exception exception) when (
-                    exception is Npgsql.NpgsqlException or InvalidOperationException
-                        or IOException or AggregateException)
-                {
-                    cleanupFailures.Add(exception);
-                }
-                finally
-                {
-                    services = null!;
-                }
+                databaseName = string.Empty;
             }
         }
 
@@ -161,6 +175,81 @@ public sealed class PostgreSqlIdentityTests
                 "PostgreSQL identity test cleanup failed.",
                 cleanupFailures);
         }
+    }
+
+    [TestMethod]
+    public async Task CleanDatabaseMigrationCreatesOnlyModuleSchemas()
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(
+            """
+            SELECT DISTINCT table_schema
+            FROM information_schema.tables
+            WHERE table_schema IN ('identity','control_plane','open_loops','portability')
+            ORDER BY table_schema
+            """,
+            connection);
+        await using var reader = await command.ExecuteReaderAsync();
+        List<string> schemas = [];
+        while (await reader.ReadAsync())
+        {
+            schemas.Add(reader.GetString(0));
+        }
+
+        CollectionAssert.AreEqual(
+            ExpectedModuleSchemas,
+            schemas);
+    }
+
+    [TestMethod]
+    public async Task ForwardMigrationMovesPriorSchemaRowsWithoutRebuildingData()
+    {
+        await using (var resetScope = CreateScope())
+        {
+            var resetDatabase =
+                resetScope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+            await resetDatabase.Database.EnsureDeletedAsync();
+        }
+
+        services.GetRequiredService<NpgsqlDataSource>().Clear();
+
+        await using var scope = CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+        await database.Database.GetService<IMigrator>().MigrateAsync(
+            "20260825004005_ApplicationPortability");
+
+        var exportId = Guid.CreateVersion7();
+        await database.Database.ExecuteSqlRawAsync(
+            """
+            INSERT INTO portability.application_imports
+                ("ExportId","ManifestSha256","TenantReference","ImportedAt")
+            VALUES
+                ({0},{1},{2},{3})
+            """,
+            exportId,
+            new string('a', 64),
+            "prior-schema",
+            DateTimeOffset.UtcNow);
+
+        await database.Database.MigrateAsync();
+
+        await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(
+            """
+            SELECT
+                to_regclass('control_plane.application_imports') IS NOT NULL,
+                (SELECT count(*) FROM control_plane.application_imports WHERE "ExportId"=@id),
+                to_regclass('portability.application_imports') IS NULL
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", exportId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.IsTrue(await reader.ReadAsync());
+        Assert.IsTrue(reader.GetBoolean(0));
+        Assert.AreEqual(1L, reader.GetInt64(1));
+        Assert.IsTrue(reader.GetBoolean(2));
     }
 
     [TestMethod]
@@ -1239,11 +1328,41 @@ public sealed class PostgreSqlIdentityTests
         return context;
     }
 
-    private AsyncServiceScope CreateScope(TenantPrincipalContext context)
+    private AsyncServiceScope CreateScope(TenantPrincipalContext? context = null)
     {
         var scope = services.CreateAsyncScope();
-        scope.ServiceProvider.GetRequiredService<ScopedTenantPrincipalContext>().Set(context);
+        if (context is not null)
+        {
+            scope.ServiceProvider.GetRequiredService<ScopedTenantPrincipalContext>().Set(context);
+        }
+
         return scope;
+    }
+
+    private async Task CreateDatabaseAsync(string databaseName)
+    {
+        var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = "postgres",
+        };
+        await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE DATABASE \"{databaseName}\"";
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task DropDatabaseAsync(string databaseName)
+    {
+        var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = "postgres",
+        };
+        await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"DROP DATABASE IF EXISTS \"{databaseName}\" WITH (FORCE)";
+        await command.ExecuteNonQueryAsync();
     }
 
     private ServiceProvider CreateProposalServiceProvider(

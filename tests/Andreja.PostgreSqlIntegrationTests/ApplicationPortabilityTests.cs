@@ -13,6 +13,7 @@ using System.Text.Json.Nodes;
 namespace Andreja.PostgreSqlIntegrationTests;
 
 [TestClass]
+[DoNotParallelize]
 public sealed class ApplicationPortabilityTests
 {
     private static readonly string[] ExpectedReauthorizationProviderReferences =
@@ -27,9 +28,7 @@ public sealed class ApplicationPortabilityTests
     [TestInitialize]
     public async Task InitializeAsync()
     {
-        adminConnectionString = Environment.GetEnvironmentVariable("ANDREJA_TEST_POSTGRES")
-            ?? throw new InvalidOperationException(
-                "BLOCKED: set ANDREJA_TEST_POSTGRES to a disposable local PostgreSQL database.");
+        adminConnectionString = PostgreSqlTestDatabase.GetConnectionString();
 
         var configured = new NpgsqlConnectionStringBuilder(adminConnectionString);
         if (string.IsNullOrWhiteSpace(configured.Database)
@@ -74,16 +73,6 @@ public sealed class ApplicationPortabilityTests
     public async Task DisposeAsync()
     {
         List<Exception> cleanupFailures = [];
-        try
-        {
-            NpgsqlConnection.ClearAllPools();
-        }
-        catch (Exception exception) when (
-            exception is NpgsqlException or InvalidOperationException or TimeoutException)
-        {
-            cleanupFailures.Add(exception);
-        }
-
         if (!string.IsNullOrEmpty(sourceDatabase))
         {
             try
@@ -194,7 +183,7 @@ public sealed class ApplicationPortabilityTests
                 ("Id","TenantId","ActorId","ResourceId","Operation","Outcome","SourceKind",
                  "SourceReference","OccurredAt")
                 VALUES (@taskAudit,@tenant,@principal,@id,'create','applied','user','integration',@at);
-                INSERT INTO open_loops.proposals
+                INSERT INTO control_plane.proposals
                 ("Id","Version","TenantId","ActorId","ActorAppUserId","SourceActorId",
                  "Purpose","SourceKind","SourceReference","Operation","ResourceReference",
                  "CanonicalPayload","PayloadDigest","BeforeCanonical","AfterCanonical",
@@ -202,12 +191,12 @@ public sealed class ApplicationPortabilityTests
                 VALUES (@proposal,2,@tenant,@principal,@user,@principal,'open-loops','user',
                         'integration','create','task:portable',@payload,@digest,'{}',@payload,
                         @at,@expires,1,@id);
-                INSERT INTO open_loops.proposal_receipts
+                INSERT INTO control_plane.proposal_receipts
                 ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId","ProposalVersion",
                  "Outcome","TaskId","TaskVersion")
                 VALUES (@tenant,@principal,'portable-proposal-key','confirm:integration',
                         @proposal,2,0,@id,1);
-                INSERT INTO open_loops.proposal_audit
+                INSERT INTO control_plane.proposal_audit
                 ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
                  "SourceKind","SourceReference","OccurredAt")
                 VALUES (@proposalAudit,@tenant,@principal,@proposal,2,0,0,'user','integration',@at)
@@ -263,7 +252,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(0, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(0, await CountAsync(
                 targetConnectionString,
-                "portability.application_imports"));
+                "control_plane.application_imports"));
             await ExecuteAsync(
                 targetConnectionString,
                 """
@@ -286,7 +275,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(0, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(0, await CountAsync(
                 targetConnectionString,
-                "portability.application_imports"));
+                "control_plane.application_imports"));
 
             await ExecuteAsync(
                 targetConnectionString,
@@ -312,11 +301,15 @@ public sealed class ApplicationPortabilityTests
                 approvedExportId: exported.ExportId);
             Assert.IsFalse(imported.DryRun);
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.tasks"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposals"));
+            Assert.AreEqual(1, await CountAsync(targetConnectionString, "control_plane.proposals"));
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.task_receipts"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposal_receipts"));
+            Assert.AreEqual(
+                1,
+                await CountAsync(targetConnectionString, "control_plane.proposal_receipts"));
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.task_audit"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposal_audit"));
+            Assert.AreEqual(
+                1,
+                await CountAsync(targetConnectionString, "control_plane.proposal_audit"));
             Assert.AreEqual(
                 "Portable visible task",
                 await ScalarAsync<string>(
@@ -414,7 +407,9 @@ public sealed class ApplicationPortabilityTests
                         "conflicting application import",
                         conflict.Message,
                         StringComparison.Ordinal);
-                    Assert.AreEqual(1, await CountAsync(target, "portability.application_imports"));
+                    Assert.AreEqual(
+                        1,
+                        await CountAsync(target, "control_plane.application_imports"));
                     Assert.AreEqual("Race winner A", await ScalarAsync<string>(
                         target,
                         """SELECT "Title" FROM open_loops.tasks"""));
@@ -608,7 +603,7 @@ public sealed class ApplicationPortabilityTests
             blocker.Release.TrySetResult();
             _ = await importing;
             await writer;
-            Assert.AreEqual(1, await CountAsync(target, "portability.application_imports"));
+            Assert.AreEqual(1, await CountAsync(target, "control_plane.application_imports"));
             Assert.AreEqual(2, await CountAsync(target, "identity.tenants"));
             await AssertImportLockAvailableAsync(target);
         }
@@ -669,7 +664,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(
                 0,
-                await CountAsync(targetConnectionString, "portability.application_imports"));
+                await CountAsync(targetConnectionString, "control_plane.application_imports"));
             await AssertImportLockAvailableAsync(targetConnectionString);
         }
         finally

@@ -430,7 +430,7 @@ public sealed class AndrejaIdentityDbContext(
     {
         builder.Entity<ProposalRecord>(entity =>
         {
-            entity.ToTable("proposals", "open_loops");
+            entity.ToTable("proposals", "control_plane");
             entity.HasKey(proposal => proposal.Id);
             entity.Property(proposal => proposal.TenantId)
                 .HasConversion(id => id.Value, value => new TenantId(value));
@@ -504,7 +504,7 @@ public sealed class AndrejaIdentityDbContext(
 
         builder.Entity<ProposalAuditRecord>(entity =>
         {
-            entity.ToTable("proposal_audit", "open_loops");
+            entity.ToTable("proposal_audit", "control_plane");
             entity.HasKey(audit => audit.Id);
             entity.Property(audit => audit.TenantId)
                 .HasConversion(id => id.Value, value => new TenantId(value));
@@ -533,7 +533,7 @@ public sealed class AndrejaIdentityDbContext(
 
         builder.Entity<ProposalReceiptRecord>(entity =>
         {
-            entity.ToTable("proposal_receipts", "open_loops");
+            entity.ToTable("proposal_receipts", "control_plane");
             entity.HasKey(receipt => new
             {
                 receipt.TenantId,
@@ -589,7 +589,7 @@ public sealed class AndrejaIdentityDbContext(
     {
         builder.Entity<ApplicationImportRecord>(entity =>
         {
-            entity.ToTable("application_imports", "portability");
+            entity.ToTable("application_imports", "control_plane");
             entity.HasKey(import => import.ExportId);
             entity.Property(import => import.ExportId).ValueGeneratedNever();
             entity.Property(import => import.ManifestSha256).HasMaxLength(64);
