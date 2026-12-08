@@ -23,6 +23,31 @@ public interface IOpenLoopsTaskStore
         DateTimeOffset occurredAt,
         CancellationToken cancellationToken = default);
 
+    Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default);
+
     Task<TaskMutationResult> DeleteAsync(
         TenantPrincipalContext context,
         Guid taskId,

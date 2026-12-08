@@ -100,53 +100,78 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateContext(context);
-        lock (gate)
-        {
-            var intent = $"complete:{taskId:D}:{expectedVersion}";
-            if (Replay(context, idempotencyKey, intent, out var replay))
-            {
-                return Task.FromResult(replay);
-            }
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "complete",
+            task => task.Complete(occurredAt),
+            task => task.Status is OpenLoopTaskStatus.Open
+                or OpenLoopTaskStatus.WaitingFor);
+    }
 
-            if (!tasks.TryGetValue(taskId, out var task)
-                || task.TenantId != context.TenantId)
-            {
-                return Task.FromResult(StoreReceipt(
-                    context,
-                    idempotencyKey,
-                    intent,
-                    new(TaskMutationOutcome.NotFound, null)));
-            }
+    public Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(input);
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "update",
+            task => task.Update(input),
+            task => task.Status != OpenLoopTaskStatus.Completed);
+    }
 
-            if (task.OwnerPrincipalId != context.PrincipalId)
-            {
-                return Task.FromResult(StoreReceipt(
-                    context,
-                    idempotencyKey,
-                    intent,
-                    new(TaskMutationOutcome.Denied, null)));
-            }
+    public Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "reopen",
+            task => task.Reopen(),
+            task => task.Status != OpenLoopTaskStatus.Open);
+    }
 
-            if (task.Version != expectedVersion || task.Status != OpenLoopTaskStatus.Open)
-            {
-                return Task.FromResult(StoreReceipt(
-                    context,
-                    idempotencyKey,
-                    intent,
-                    new(TaskMutationOutcome.Conflict, task)));
-            }
-
-            task.Complete(occurredAt);
-            return Task.FromResult(StoreAndAudit(
-                context,
-                idempotencyKey,
-                intent,
-                task,
-                "complete",
-                "user",
-                context.PrincipalId.Value.ToString("D"),
-                occurredAt));
-        }
+    public Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "wait",
+            task => task.WaitFor(),
+            task => task.Status == OpenLoopTaskStatus.Open);
     }
 
     public Task<TaskMutationResult> DeleteAsync(
@@ -202,6 +227,66 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                 intent,
                 task,
                 "delete",
+                "user",
+                context.PrincipalId.Value.ToString("D"),
+                occurredAt));
+        }
+    }
+
+    private Task<TaskMutationResult> MutateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        string operation,
+        Action<OpenLoopTask> mutation,
+        Func<OpenLoopTask, bool> isApplicable)
+    {
+        ValidateContext(context);
+        lock (gate)
+        {
+            var intent = $"{operation}:{taskId:D}:{expectedVersion}";
+            if (Replay(context, idempotencyKey, intent, out var replay))
+            {
+                return Task.FromResult(replay);
+            }
+
+            if (!tasks.TryGetValue(taskId, out var task)
+                || task.TenantId != context.TenantId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.NotFound, null)));
+            }
+
+            if (task.OwnerPrincipalId != context.PrincipalId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Denied, null)));
+            }
+
+            if (task.Version != expectedVersion || !isApplicable(task))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            mutation(task);
+            return Task.FromResult(StoreAndAudit(
+                context,
+                idempotencyKey,
+                intent,
+                task,
+                operation,
                 "user",
                 context.PrincipalId.Value.ToString("D"),
                 occurredAt));

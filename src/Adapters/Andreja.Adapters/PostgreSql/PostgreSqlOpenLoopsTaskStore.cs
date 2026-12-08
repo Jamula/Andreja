@@ -111,7 +111,67 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             occurredAt,
             "complete",
             task => task.Complete(occurredAt),
-            delete: false,
+            false,
+            task => task.Status is OpenLoopTaskStatus.Open
+                or OpenLoopTaskStatus.WaitingFor,
+            cancellationToken);
+
+    public Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "update",
+            task => task.Update(input),
+            false,
+            task => task.Status != OpenLoopTaskStatus.Completed,
+            cancellationToken);
+
+    public Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "reopen",
+            task => task.Reopen(),
+            false,
+            task => task.Status != OpenLoopTaskStatus.Open,
+            cancellationToken);
+
+    public Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "wait",
+            task => task.WaitFor(),
+            false,
+            task => task.Status == OpenLoopTaskStatus.Open,
             cancellationToken);
 
     public Task<TaskMutationResult> DeleteAsync(
@@ -129,7 +189,8 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             occurredAt,
             "delete",
             _ => { },
-            delete: true,
+            true,
+            _ => true,
             cancellationToken);
 
     private async Task<TaskMutationResult> MutateAsync(
@@ -141,6 +202,7 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         string operation,
         Action<OpenLoopTask> mutation,
         bool delete,
+        Func<OpenLoopTask, bool> isApplicable,
         CancellationToken cancellationToken)
     {
         EnsureCurrentContext(context);
@@ -177,8 +239,7 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        if (task.Version != expectedVersion
-            || operation == "complete" && task.Status != OpenLoopTaskStatus.Open)
+        if (task.Version != expectedVersion || !isApplicable(task))
         {
             return await SaveReceiptAsync(
                 context,

@@ -1,5 +1,6 @@
 using Andreja.Modules.Identity;
 using Andreja.Platform.Contracts.Observability;
+using Andreja.Platform.Contracts.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
 using System.Security.Cryptography;
 using System.Text;
@@ -11,7 +12,8 @@ public sealed class OpenLoopsTaskApplication(
     IOpenLoopsTaskStore taskStore,
     IProposalStore proposalStore,
     TimeProvider timeProvider,
-    IControlPlaneTelemetry? telemetry = null)
+    IControlPlaneTelemetry? telemetry = null,
+    ILocalOpenLoopsImportParser? importParser = null)
 {
     private readonly IControlPlaneTelemetry telemetry =
         telemetry ?? NullControlPlaneTelemetry.Instance;
@@ -27,6 +29,55 @@ public sealed class OpenLoopsTaskApplication(
         string sourceReference,
         CancellationToken cancellationToken = default)
     {
+        return await ProposeWithSourceAsync(
+            context,
+            input,
+            sourceReference,
+            "assistant",
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    public async Task<IReadOnlyList<Proposal>> ImportLocalAsync(
+        TenantPrincipalContext context,
+        LocalOpenLoopsImportRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        if (importParser is null)
+        {
+            throw new InvalidOperationException(
+                "Local Open Loops import parsing is not configured.");
+        }
+
+        var items = await importParser.ParseAsync(
+            request,
+            cancellationToken).ConfigureAwait(false);
+        var proposals = new List<Proposal>(items.Count);
+        foreach (var item in items)
+        {
+            proposals.Add(await ProposeWithSourceAsync(
+                context,
+                new(
+                    item.Title,
+                    item.Details,
+                    item.DueAt,
+                    item.Tags,
+                    item.RecurrenceRule),
+                item.SourceReference,
+                item.SourceKind,
+                cancellationToken).ConfigureAwait(false));
+        }
+
+        return proposals;
+    }
+
+    private async Task<Proposal> ProposeWithSourceAsync(
+        TenantPrincipalContext context,
+        ProposedTaskInput input,
+        string sourceReference,
+        string sourceKind,
+        CancellationToken cancellationToken)
+    {
         OpenLoopsPolicy.Require(context);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceReference);
@@ -41,9 +92,12 @@ public sealed class OpenLoopsTaskApplication(
             context.TenantId,
             context.PrincipalId,
             input.Title,
-            input.Details,
+            OpenLoopTask.EncodeDetails(
+                input.Details,
+                input.Tags,
+                input.RecurrenceRule),
             dueAt,
-            "assistant",
+            sourceKind,
             sourceReference,
             now);
         var payload = new ProposedTaskPayload(
@@ -61,7 +115,7 @@ public sealed class OpenLoopsTaskApplication(
             context.TenantId.Value,
             context.PrincipalId.Value,
             OpenLoopsPolicy.Purpose,
-            new("assistant", sourceReference, context.PrincipalId.Value),
+            new(sourceKind, sourceReference, context.PrincipalId.Value),
             new(
                 "open-loops.create-task",
                 $"tasks/{task.Id:D}",
@@ -206,6 +260,94 @@ public sealed class OpenLoopsTaskApplication(
             expectedVersion,
             idempotencyKey,
             timeProvider.GetUtcNow(),
+            cancellationToken);
+    }
+
+    public Task<TaskMutationResult> CreateManualAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        TaskEditInput input,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        ValidateIdempotencyKey(idempotencyKey);
+        ArgumentNullException.ThrowIfNull(input);
+        var occurredAt = CanonicalizeTimestamp(timeProvider.GetUtcNow());
+        var task = new OpenLoopTask(
+            taskId,
+            context.TenantId,
+            context.PrincipalId,
+            input.Title,
+            OpenLoopTask.EncodeDetails(
+                input.Details,
+                input.Tags,
+                input.RecurrenceRule),
+            input.DueAt is { } dueAt ? CanonicalizeTimestamp(dueAt) : null,
+            "manual",
+            $"manual:{idempotencyKey}",
+            occurredAt);
+        return taskStore.CreateAsync(
+            context,
+            task,
+            taskId,
+            idempotencyKey,
+            cancellationToken);
+    }
+
+    public Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        ValidateIdempotencyKey(idempotencyKey);
+        return taskStore.UpdateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            input,
+            idempotencyKey,
+            CanonicalizeTimestamp(timeProvider.GetUtcNow()),
+            cancellationToken);
+    }
+
+    public Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        ValidateIdempotencyKey(idempotencyKey);
+        return taskStore.ReopenAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            CanonicalizeTimestamp(timeProvider.GetUtcNow()),
+            cancellationToken);
+    }
+
+    public Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        ValidateIdempotencyKey(idempotencyKey);
+        return taskStore.WaitAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            CanonicalizeTimestamp(timeProvider.GetUtcNow()),
             cancellationToken);
     }
 

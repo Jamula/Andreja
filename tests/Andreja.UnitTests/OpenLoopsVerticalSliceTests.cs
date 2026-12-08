@@ -23,6 +23,9 @@ public sealed class OpenLoopsVerticalSliceTests
 {
     private static readonly string[] ExpectedAuditOperations =
         ["create", "complete", "delete"];
+    private static readonly string[] ExpectedManualAuditOperations =
+        ["create", "update", "wait", "reopen", "complete"];
+    private static readonly string[] ExpectedManualTags = ["quarterly", "work"];
 
     private static readonly DateTimeOffset Now =
         new(2026, 8, 24, 4, 30, 0, TimeSpan.Zero);
@@ -100,6 +103,79 @@ public sealed class OpenLoopsVerticalSliceTests
         {
             Assert.DoesNotContain("Renew", entry.SourceReference, StringComparison.Ordinal);
         }
+    }
+
+    [TestMethod]
+    public async Task ManualTaskSupportsHorizonEditingWaitingAndReopenLifecycle()
+    {
+        var fixture = CreateFixture();
+        var taskId = Guid.CreateVersion7();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            taskId,
+            new(
+                "Prepare quarterly review",
+                "Collect the local notes.",
+                Now.AddDays(2),
+                ["work", "quarterly"],
+                "FREQ=MONTHLY"),
+            "manual-create-0001");
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
+        Assert.IsNotNull(created.Task);
+        var task = created.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.Upcoming, task.GetHorizon(Now));
+        CollectionAssert.AreEqual(
+            ExpectedManualTags,
+            task.Tags.Order(StringComparer.Ordinal).ToArray());
+        Assert.AreEqual("Collect the local notes.", task.DisplayDetails);
+        Assert.AreEqual("FREQ=MONTHLY", task.RecurrenceRule);
+
+        var updated = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            new(
+                "Prepare quarterly review today",
+                "Collect the latest local notes.",
+                Now,
+                ["urgent", "work"],
+                "FREQ=MONTHLY"),
+            "manual-update-0001");
+        Assert.IsNotNull(updated.Task);
+        var updatedTask = updated.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.Today, updatedTask.GetHorizon(Now));
+        Assert.AreEqual("Prepare quarterly review today", updatedTask.Title);
+
+        var waiting = await fixture.Application.WaitAsync(
+            fixture.Context,
+            updatedTask.Id,
+            updatedTask.Version,
+            "manual-wait-0001");
+        Assert.IsNotNull(waiting.Task);
+        var waitingTask = waiting.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.WaitingFor, waitingTask.GetHorizon(Now));
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            waitingTask.Id,
+            waitingTask.Version,
+            "manual-reopen-0001");
+        Assert.IsNotNull(reopened.Task);
+        var reopenedTask = reopened.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.Today, reopenedTask.GetHorizon(Now));
+
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            reopenedTask.Id,
+            reopenedTask.Version,
+            "manual-complete-0001");
+        Assert.AreEqual(OpenLoopTaskStatus.Completed, completed.Task?.Status);
+        Assert.AreEqual(
+            OpenLoopTaskHorizon.Completed,
+            completed.Task?.GetHorizon(Now));
+        CollectionAssert.AreEqual(
+            ExpectedManualAuditOperations,
+            fixture.TaskStore.AuditEntries.Select(entry => entry.Operation).ToArray());
     }
 
     [TestMethod]
