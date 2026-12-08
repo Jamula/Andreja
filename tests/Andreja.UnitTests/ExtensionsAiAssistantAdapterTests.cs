@@ -227,6 +227,47 @@ public sealed class ExtensionsAiAssistantAdapterTests
     }
 
     [TestMethod]
+    public async Task SessionStreamsDeltasAndFinalProposalWithConversationHistory()
+    {
+        using var client = new RecordingChatClient();
+        var adapter = new ExtensionsAiAssistantAdapter(Profile(), client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var request = Request() with
+        {
+            History =
+            [
+                new(AssistantMessageRole.User, "Earlier request"),
+                new(AssistantMessageRole.Assistant, "Earlier response"),
+            ],
+        };
+        var updates = new List<AssistantStreamUpdate>();
+
+        await foreach (var update in session.CompleteStreamingAsync(
+            request,
+            CancellationToken.None))
+        {
+            updates.Add(update);
+        }
+
+        Assert.IsTrue(updates.Count >= 3);
+        Assert.AreEqual(
+            "proposed",
+            string.Concat(updates.Where(update => !update.IsFinal)
+                .Select(update => update.ContentDelta)));
+        var final = updates[^1];
+        Assert.IsTrue(final.IsFinal);
+        Assert.AreEqual(AssistantResponseStatus.Completed, final.FinalStatus);
+        Assert.HasCount(1, final.ToolCalls);
+        Assert.AreEqual("Earlier request", client.Messages![0].Text);
+        Assert.AreEqual(ChatRole.User, client.Messages[0].Role);
+        Assert.AreEqual("Earlier response", client.Messages[1].Text);
+        Assert.AreEqual(ChatRole.Assistant, client.Messages[1].Role);
+        Assert.AreEqual("Create a task.", client.Messages[2].Text);
+    }
+
+    [TestMethod]
     public async Task TelemetryEmitsUsageWithoutPromptOrCompletionContent()
     {
         const string prompt = "private prompt must not enter telemetry";
@@ -323,7 +364,9 @@ public sealed class ExtensionsAiAssistantAdapterTests
             1024);
 
     private sealed class RecordingChatClient(
-        Func<CancellationToken, Task<ChatResponse>>? responseFactory = null) : IChatClient
+        Func<CancellationToken, Task<ChatResponse>>? responseFactory = null,
+        Func<CancellationToken, IAsyncEnumerable<ChatResponseUpdate>>? streamFactory = null)
+        : IChatClient
     {
         public ChatMessage[]? Messages { get; private set; }
         public ChatOptions? Options { get; private set; }
@@ -366,8 +409,41 @@ public sealed class ExtensionsAiAssistantAdapterTests
         public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
             IEnumerable<ChatMessage> messages,
             ChatOptions? options = null,
-            CancellationToken cancellationToken = default) =>
-            throw new NotSupportedException();
+            CancellationToken cancellationToken = default)
+        {
+            Messages = messages.ToArray();
+            Options = options;
+            ProviderCalls++;
+            return streamFactory?.Invoke(cancellationToken)
+                ?? DefaultStreamAsync(cancellationToken);
+        }
+
+        private static async IAsyncEnumerable<ChatResponseUpdate> DefaultStreamAsync(
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            yield return new(ChatRole.Assistant, "pro");
+            yield return new(ChatRole.Assistant, "posed");
+            yield return new(
+                ChatRole.Assistant,
+                new List<AIContent>
+                {
+                    new FunctionCallContent(
+                        "call-1",
+                        "open-loops.propose-task",
+                        new Dictionary<string, object?>
+                        {
+                            ["title"] = "Review task",
+                        }),
+                    new UsageContent(new()
+                    {
+                        InputTokenCount = 3,
+                        OutputTokenCount = 2,
+                    }),
+                });
+            await Task.CompletedTask;
+        }
 
         public object? GetService(Type serviceType, object? serviceKey = null) =>
             serviceType.IsInstanceOfType(this) ? this : null;
