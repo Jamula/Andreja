@@ -414,6 +414,42 @@ metadata, configuration inventory, and key inventory as a recovery set after
 creation; plaintext staging artifacts must be access-restricted and removed after
 verification.
 
+For the combined Data Protection/database recovery artifact, create a separate
+operator-held passphrase file and bundle the verified custom dump with the key ring:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\New-EncryptedRecoveryBundle.ps1 `
+  -DumpPath backups\postgres\andreja-<timestamp>.dump `
+  -DataProtectionKeysPath .andreja\keys `
+  -PassphraseFile .andreja\recovery-passphrase.txt `
+  -OutputDirectory backups\recovery
+```
+
+The `.arb` bundle uses PBKDF2-HMAC-SHA-256 and AES-256-GCM, authenticates the
+format header, includes per-file SHA-256/length metadata, and emits a bundle
+checksum sidecar. It is not a backup service: copy it to approved offline
+custody, then remove plaintext staging material.
+
+On a clean host, verify/decrypt into an empty directory before any restore:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\Restore-EncryptedRecoveryBundle.ps1 `
+  -BundlePath backups\recovery\andreja-recovery-<timestamp>.arb `
+  -PassphraseFile .andreja\recovery-passphrase.txt `
+  -OutputDirectory .andreja\recovery-staging
+```
+
+Restore `postgres.dump` only into a clean compatible database with
+`restore-postgres.ps1`, mount the restored `data-protection-keys` directory read/write
+only to the pinned app process identity, start the exact app revision, and then
+record a real passkey sign-in plus task/audit read. The bundle scripts intentionally
+do not create databases, mount keys, start Compose, or claim sign-in/release
+authorization. Run the service-free cryptographic round-trip with:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\Test-EncryptedRecoveryBundle.ps1
+```
+
 These are logical recovery scripts, not PITR. WAL archiving, managed backups, and
 provider-specific restore are explicitly outside Phase 1A.
 
@@ -498,6 +534,26 @@ result as the migration evidence set.
 5. Set the new digest, run static validation, start, and verify readiness, sign-in,
    persisted data, audit continuity, and telemetry canaries.
 6. Retain the prior image and recovery set until the rollback window closes.
+
+Before either revision is installed, prepare the two-revision signed evidence
+receipt without publishing or changing Compose:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\New-SignedRevisionPairPlan.ps1 `
+  -CurrentBundleDirectory D:\trusted\evidence\current `
+  -CandidateBundleDirectory D:\trusted\evidence\candidate `
+  -TrustedPolicyPath D:\trusted\supply-chain-policy.json `
+  -TrustedRootPath D:\trusted\sigstore-trusted-root.json `
+  -OutputPath artifacts\operations\signed-revision-pair.json
+```
+
+Both bundles must independently pass offline keyless Sigstore verification,
+identify distinct full source revisions and image digests, and be bound to `v*`
+tag refs. The plan records the rollback/current and candidate identities plus
+the required recovery, readiness, migration, audit, and continuity receipts. It
+does not push a tag, publish transparency metadata, start/stop Compose, migrate a
+database, deploy, or authorize production startup. Run the non-mutating boundary
+check with `pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`.
 
 If schemas are compatible, restore the prior app digest and restart. Otherwise stop
 the new revision and restore the complete pre-update database **and keys/config**
