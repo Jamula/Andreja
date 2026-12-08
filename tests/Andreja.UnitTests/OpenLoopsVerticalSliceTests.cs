@@ -321,6 +321,42 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task LegacyRecurringTaskWithoutDueDateIsNotCompleted()
+    {
+        var fixture = CreateFixture();
+        var task = new OpenLoopTask(
+            Guid.CreateVersion7(),
+            fixture.Context.TenantId,
+            fixture.Context.PrincipalId,
+            "Legacy recurrence",
+            OpenLoopTask.EncodeDetails(
+                null,
+                [],
+                "FREQ=WEEKLY;COUNT=2"),
+            null,
+            "legacy",
+            "legacy:recurrence",
+            Now);
+        await fixture.TaskStore.CreateAsync(
+            fixture.Context,
+            task,
+            task.Id,
+            "legacy-create-0001");
+
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => fixture.Application.CompleteAsync(
+                fixture.Context,
+                task.Id,
+                task.Version,
+                "legacy-complete-0001"));
+
+        var retained = Assert.ContainsSingle(
+            await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual(OpenLoopTaskStatus.Open, retained.Status);
+        Assert.AreEqual(1, retained.Version);
+    }
+
+    [TestMethod]
     public async Task WrongTenantAndPrincipalCannotReadOrMutateTaskOrProposal()
     {
         var fixture = CreateFixture();

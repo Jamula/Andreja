@@ -129,6 +129,14 @@ public sealed class ExtensionsAiAssistantAdapterTests
 
         Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
         Assert.AreEqual("usage-unavailable", response.Failure!.Code);
+
+        var second = await session.CompleteAsync(
+            Request() with { RequestId = Guid.CreateVersion7() },
+            CancellationToken.None);
+        Assert.AreEqual(
+            "external-usage-budget-exhausted",
+            second.Failure?.Code);
+        Assert.AreEqual(1, client.ProviderCalls);
     }
 
     [TestMethod]

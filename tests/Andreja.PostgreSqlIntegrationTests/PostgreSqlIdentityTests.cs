@@ -490,6 +490,34 @@ public sealed class PostgreSqlIdentityTests
             Assert.AreEqual(proposalId, replay.Proposal?.ProposalId);
         }
 
+        var exportKey = RandomNumberGenerator.GetBytes(32);
+        var exportPath = Path.Join(
+            AppContext.BaseDirectory,
+            $"prior-schema-{Guid.NewGuid():N}.andreja");
+        try
+        {
+            var export = await PostgreSqlApplicationPortability.ExportAsync(
+                connectionString,
+                tenantId,
+                exportPath,
+                exportKey,
+                "integration-prior-schema");
+
+            Assert.IsTrue(File.Exists(exportPath));
+            Assert.AreEqual(64, export.TenantReference.Length);
+            Assert.IsTrue(
+                export.Counts.Values.Any(count => count > 0),
+                "The upgraded tenant must produce portable data.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(exportKey);
+            if (File.Exists(exportPath))
+            {
+                File.Delete(exportPath);
+            }
+        }
+
         await AssertForeignKeyViolationAsync(
             connectionString,
             "FK_tasks_principals_TenantId_OwnerPrincipalId",

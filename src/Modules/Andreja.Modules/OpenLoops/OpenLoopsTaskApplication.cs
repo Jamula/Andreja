@@ -268,8 +268,7 @@ public sealed class OpenLoopsTaskApplication(
                 .ConfigureAwait(false))
             .SingleOrDefault(task => task.Id == taskId);
         if (sourceTask is not { }
-            || string.IsNullOrWhiteSpace(sourceTask.RecurrenceRule)
-            || sourceTask.DueAt is null)
+            || string.IsNullOrWhiteSpace(sourceTask.RecurrenceRule))
         {
             return await taskStore.CompleteAsync(
                 context,
