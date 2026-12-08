@@ -375,6 +375,9 @@ public sealed class AndrejaIdentityDbContext(
             entity.Property(task => task.SourceKind).HasMaxLength(32);
             entity.Property(task => task.SourceReference).HasMaxLength(200);
             entity.Property(task => task.Version).IsConcurrencyToken();
+            entity.Ignore(task => task.Tags);
+            entity.Ignore(task => task.DisplayDetails);
+            entity.Ignore(task => task.RecurrenceRule);
             entity.HasAlternateKey(task => new { task.TenantId, task.Id });
             entity.HasAlternateKey(task => new
             {
