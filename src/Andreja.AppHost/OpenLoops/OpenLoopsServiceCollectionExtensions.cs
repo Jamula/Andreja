@@ -138,6 +138,7 @@ public static class OpenLoopsServiceCollectionExtensions
 
         services.TryAddSingleton<IControlPlaneTelemetry>(NullControlPlaneTelemetry.Instance);
         services.TryAddSingleton<ILocalOpenLoopsImportParser, LocalOpenLoopsImportParser>();
+        services.TryAddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         services.AddScoped<OpenLoopsTaskApplication>();
         services.AddScoped<ISkillHost>(
             provider => OpenLoopsSkill.CreateHost(

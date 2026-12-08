@@ -1,4 +1,5 @@
 using Andreja.Adapters.OpenTelemetry;
+using Andreja.Adapters.OpenLoops;
 using Andreja.Api.Contracts.OpenLoops;
 using Andreja.AppHost.OpenLoops;
 using Andreja.Modules.Assistant;
@@ -118,18 +119,18 @@ public sealed class OpenLoopsVerticalSliceTests
                 "Collect the local notes.",
                 Now.AddDays(2),
                 ["work", "quarterly"],
-                "FREQ=MONTHLY"),
+                "FREQ=MONTHLY;COUNT=1"),
             "manual-create-0001");
 
         Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
         Assert.IsNotNull(created.Task);
-        var task = created.Task;
+        var task = created.Task ?? throw new InvalidOperationException();
         Assert.AreEqual(OpenLoopTaskHorizon.Upcoming, task.GetHorizon(Now));
         CollectionAssert.AreEqual(
             ExpectedManualTags,
             task.Tags.Order(StringComparer.Ordinal).ToArray());
         Assert.AreEqual("Collect the local notes.", task.DisplayDetails);
-        Assert.AreEqual("FREQ=MONTHLY", task.RecurrenceRule);
+        Assert.AreEqual("FREQ=MONTHLY;COUNT=1", task.RecurrenceRule);
 
         var updated = await fixture.Application.UpdateAsync(
             fixture.Context,
@@ -140,7 +141,7 @@ public sealed class OpenLoopsVerticalSliceTests
                 "Collect the latest local notes.",
                 Now,
                 ["urgent", "work"],
-                "FREQ=MONTHLY"),
+                "FREQ=MONTHLY;COUNT=1"),
             "manual-update-0001");
         Assert.IsNotNull(updated.Task);
         var updatedTask = updated.Task;
@@ -176,6 +177,52 @@ public sealed class OpenLoopsVerticalSliceTests
         CollectionAssert.AreEqual(
             ExpectedManualAuditOperations,
             fixture.TaskStore.AuditEntries.Select(entry => entry.Operation).ToArray());
+    }
+
+    [TestMethod]
+    public async Task CompletingRecurringTaskCreatesOneAuditedNextInstance()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Monthly review",
+                "Review the local evidence.",
+                new DateTimeOffset(2026, 8, 24, 4, 30, 0, TimeSpan.Zero),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=2"),
+            "recurrence-create-0001");
+        Assert.IsNotNull(created.Task);
+        var task = created.Task;
+        var originalVersion = task.Version;
+
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            originalVersion,
+            "recurrence-complete-0001");
+        var replay = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            originalVersion,
+            "recurrence-complete-0001");
+        var tasks = await fixture.Application.ListAsync(fixture.Context);
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, completed.Outcome);
+        Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, replay.Outcome);
+        Assert.HasCount(2, tasks);
+        var next = tasks.Single(candidate => candidate.Id != task.Id);
+        Assert.AreEqual(OpenLoopTaskStatus.Open, next.Status);
+        Assert.AreEqual("recurrence", next.SourceKind);
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 9, 24, 4, 30, 0, TimeSpan.Zero),
+            next.DueAt);
+        Assert.AreEqual(
+            1,
+            fixture.TaskStore.AuditEntries.Count(entry =>
+                entry.Operation == "create"
+                && entry.SourceKind == "recurrence"));
     }
 
     [TestMethod]
@@ -525,7 +572,11 @@ public sealed class OpenLoopsVerticalSliceTests
         var time = new MutableTimeProvider(Now);
         var taskStore = new InMemoryOpenLoopsTaskStore();
         var proposalStore = new InMemoryProposalStore();
-        var application = new OpenLoopsTaskApplication(taskStore, proposalStore, time);
+        var application = new OpenLoopsTaskApplication(
+            taskStore,
+            proposalStore,
+            time,
+            recurrenceScheduler: new IcalRecurringTaskScheduler());
         var host = OpenLoopsSkill.CreateHost(application);
         var assistant = new OpenLoopsAssistantService(
             OpenLoopsSkill.CreateDeterministicProvider(),

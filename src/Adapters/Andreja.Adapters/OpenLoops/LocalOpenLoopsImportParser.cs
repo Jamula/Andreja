@@ -113,7 +113,10 @@ public sealed partial class LocalOpenLoopsImportParser
                     "The local iCalendar file did not contain a calendar.");
         }
         catch (Exception exception) when (
-            exception is IOException or FormatException or InvalidOperationException)
+            exception is IOException
+                or FormatException
+                or ArgumentOutOfRangeException
+                or InvalidOperationException)
         {
             throw new InvalidDataException("The local iCalendar file is invalid.", exception);
         }

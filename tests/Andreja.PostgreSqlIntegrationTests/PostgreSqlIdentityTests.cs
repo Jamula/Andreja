@@ -29,6 +29,7 @@ public sealed class PostgreSqlIdentityTests
     private static readonly string[] ExpectedVisibleTenantNames = ["ALPHA"];
     private static readonly string[] ExpectedModuleSchemas =
         ["control_plane", "identity", "open_loops"];
+    private static readonly string[] ExpectedWeeklyTags = ["work", "weekly"];
     private static readonly byte[] PriorAttestationObject = [1];
     private static readonly byte[] PriorClientDataJson = [2];
     private static readonly string[] PriorTransports = ["internal"];
@@ -629,6 +630,63 @@ public sealed class PostgreSqlIdentityTests
             Assert.AreEqual(TaskMutationOutcome.Applied, completed.Outcome);
             Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, replay.Outcome);
             Assert.AreEqual(OpenLoopTaskStatus.Completed, replay.Task?.Status);
+        }
+    }
+
+    [TestMethod]
+    public async Task CockpitMetadataAndWaitingLifecycleRoundTripInPostgreSql()
+    {
+        var identity = await SeedTenantAsync("COCKPIT-TENANT");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var taskId = Guid.CreateVersion7();
+        var occurredAt = new DateTimeOffset(2026, 12, 8, 16, 0, 0, TimeSpan.Zero);
+        long version;
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var created = await application.CreateManualAsync(
+                context,
+                taskId,
+                new(
+                    "Prepare the weekly review",
+                    "Collect local evidence.",
+                    occurredAt.AddDays(2),
+                    ["work", "weekly"],
+                    "FREQ=WEEKLY;BYDAY=MO"),
+                "cockpit-create-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
+            Assert.IsNotNull(created.Task);
+            version = created.Task.Version;
+        }
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var waiting = await application.WaitAsync(
+                context,
+                taskId,
+                version,
+                "cockpit-wait-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, waiting.Outcome);
+            Assert.AreEqual(OpenLoopTaskStatus.WaitingFor, waiting.Task?.Status);
+            Assert.IsNotNull(waiting.Task);
+            version = waiting.Task.Version;
+
+            var reopened = await application.ReopenAsync(
+                context,
+                taskId,
+                version,
+                "cockpit-reopen-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+            Assert.AreEqual(OpenLoopTaskStatus.Open, reopened.Task?.Status);
+            Assert.IsNotNull(reopened.Task);
+            Assert.AreEqual("FREQ=WEEKLY;BYDAY=MO", reopened.Task.RecurrenceRule);
+            CollectionAssert.AreEquivalent(
+                ExpectedWeeklyTags,
+                reopened.Task.Tags.ToArray());
         }
     }
 

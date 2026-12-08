@@ -121,6 +121,24 @@ public sealed class LocalOpenLoopsImportParserTests
                     END:VCALENDAR
                     """),
                 CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await parser.ParseAsync(
+                Request(
+                    "invalid-recurrence.ics",
+                    """
+                    BEGIN:VCALENDAR
+                    VERSION:2.0
+                    PRODID:-//Andreja Tests//EN
+                    BEGIN:VEVENT
+                    UID:invalid-recurrence
+                    DTSTAMP:20260301T000000Z
+                    DTSTART:20260315T090000Z
+                    SUMMARY:Invalid recurrence
+                    RRULE:FREQ=NEVER
+                    END:VEVENT
+                    END:VCALENDAR
+                    """),
+                CancellationToken.None));
     }
 
     private static LocalOpenLoopsImportRequest Request(

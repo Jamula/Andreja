@@ -13,7 +13,8 @@ public sealed class OpenLoopsTaskApplication(
     IProposalStore proposalStore,
     TimeProvider timeProvider,
     IControlPlaneTelemetry? telemetry = null,
-    ILocalOpenLoopsImportParser? importParser = null)
+    ILocalOpenLoopsImportParser? importParser = null,
+    IRecurringTaskScheduler? recurrenceScheduler = null)
 {
     private readonly IControlPlaneTelemetry telemetry =
         telemetry ?? NullControlPlaneTelemetry.Instance;
@@ -245,7 +246,7 @@ public sealed class OpenLoopsTaskApplication(
         return taskStore.ListAsync(context, cancellationToken);
     }
 
-    public Task<TaskMutationResult> CompleteAsync(
+    public async Task<TaskMutationResult> CompleteAsync(
         TenantPrincipalContext context,
         Guid taskId,
         long expectedVersion,
@@ -254,13 +255,65 @@ public sealed class OpenLoopsTaskApplication(
     {
         OpenLoopsPolicy.Require(context);
         ValidateIdempotencyKey(idempotencyKey);
-        return taskStore.CompleteAsync(
+        var result = await taskStore.CompleteAsync(
             context,
             taskId,
             expectedVersion,
             idempotencyKey,
             timeProvider.GetUtcNow(),
+            cancellationToken).ConfigureAwait(false);
+        if (result.Task is not { } completed
+            || result.Outcome is not (
+                TaskMutationOutcome.Applied
+                or TaskMutationOutcome.IdempotentReplay)
+            || string.IsNullOrWhiteSpace(completed.RecurrenceRule))
+        {
+            return result;
+        }
+
+        if (completed.DueAt is not { } dueAt
+            || recurrenceScheduler is null)
+        {
+            throw new InvalidOperationException(
+                "Recurring task completion requires a due date and recurrence scheduler.");
+        }
+
+        var nextDueAt = recurrenceScheduler.GetNextOccurrence(
+            completed.RecurrenceRule,
+            dueAt,
             cancellationToken);
+        if (nextDueAt is null)
+        {
+            return result;
+        }
+
+        var occurredAt = CanonicalizeTimestamp(timeProvider.GetUtcNow());
+        var sourceReference = $"recurrence:{completed.Id:D}:{nextDueAt.Value.Ticks}";
+        var nextTask = new OpenLoopTask(
+            StableGuid(sourceReference),
+            completed.TenantId,
+            completed.OwnerPrincipalId,
+            completed.Title,
+            completed.Details,
+            CanonicalizeTimestamp(nextDueAt.Value),
+            "recurrence",
+            sourceReference,
+            occurredAt);
+        var recurrenceResult = await taskStore.CreateAsync(
+            context,
+            nextTask,
+            completed.Id,
+            $"recurrence-{completed.Id:N}-{completed.Version}",
+            cancellationToken).ConfigureAwait(false);
+        if (recurrenceResult.Outcome is not (
+                TaskMutationOutcome.Applied
+                or TaskMutationOutcome.IdempotentReplay))
+        {
+            throw new InvalidOperationException(
+                "The completed recurrence could not create its next audited instance.");
+        }
+
+        return result;
     }
 
     public Task<TaskMutationResult> CreateManualAsync(
@@ -485,6 +538,12 @@ public sealed class OpenLoopsTaskApplication(
         return new(
             utc.Ticks - (utc.Ticks % CanonicalTimestampResolutionTicks),
             TimeSpan.Zero);
+    }
+
+    private static Guid StableGuid(string value)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return new(bytes[..16]);
     }
 
     private sealed record ProposedTaskPayload(

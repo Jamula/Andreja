@@ -261,6 +261,127 @@ public sealed class OpenLoopsApiIntegrationTests
     }
 
     [TestMethod]
+    public async Task DailyDriverApiSupportsManualLifecycleAndProposalOnlyLocalImport()
+    {
+        using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
+        var token = Assert.IsInstanceOfType<AntiforgeryTokenDto>(
+            await client.GetFromJsonAsync<AntiforgeryTokenDto>(
+                OpenLoopsApi.AntiforgeryRoute));
+
+        using var create = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/manual")
+        {
+            Content = JsonContent.Create(new ManualTaskRequest
+            {
+                TaskId = Guid.CreateVersion7(),
+                Title = "Prepare daily driver review",
+                Details = "Local notes only.",
+                DueAt = DateTimeOffset.UtcNow,
+                Tags = ["work"],
+                RecurrenceRule = "FREQ=WEEKLY;BYDAY=MO",
+                IdempotencyKey = "api-manual-create-0001",
+            }),
+        };
+        create.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var createdResponse = await client.SendAsync(create);
+        createdResponse.EnsureSuccessStatusCode();
+        var created = Assert.IsInstanceOfType<TaskMutationOutcomeDto>(
+            await createdResponse.Content.ReadFromJsonAsync<TaskMutationOutcomeDto>());
+        var task = Assert.IsInstanceOfType<TaskDto>(created.Task);
+        Assert.AreEqual(TaskHorizonDto.Today, task.Horizon);
+        Assert.HasCount(1, task.Tags);
+        Assert.AreEqual("work", task.Tags[0]);
+
+        using var wait = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{task.Id:D}/wait")
+        {
+            Content = JsonContent.Create(new CompleteTaskRequest
+            {
+                ExpectedVersion = task.Version,
+                IdempotencyKey = "api-manual-wait-0001",
+            }),
+        };
+        wait.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var waitedResponse = await client.SendAsync(wait);
+        waitedResponse.EnsureSuccessStatusCode();
+        var waited = Assert.IsInstanceOfType<TaskMutationOutcomeDto>(
+            await waitedResponse.Content.ReadFromJsonAsync<TaskMutationOutcomeDto>());
+        Assert.AreEqual(TaskStatusDto.WaitingFor, waited.Task?.Status);
+
+        using var reopen = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{task.Id:D}/reopen")
+        {
+            Content = JsonContent.Create(new CompleteTaskRequest
+            {
+                ExpectedVersion = waited.Task!.Version,
+                IdempotencyKey = "api-manual-reopen-0001",
+            }),
+        };
+        reopen.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var reopenedResponse = await client.SendAsync(reopen);
+        reopenedResponse.EnsureSuccessStatusCode();
+        var reopened = Assert.IsInstanceOfType<TaskMutationOutcomeDto>(
+            await reopenedResponse.Content.ReadFromJsonAsync<TaskMutationOutcomeDto>());
+
+        using var form = new MultipartFormDataContent();
+        using var file = new ByteArrayContent(
+            System.Text.Encoding.UTF8.GetBytes("- [ ] Follow up from local notes"));
+        file.Headers.ContentType = new("text/markdown");
+        form.Add(file, "file", "actions.md");
+        using var import = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/imports/local")
+        {
+            Content = form,
+        };
+        import.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var importedResponse = await client.SendAsync(import);
+        importedResponse.EnsureSuccessStatusCode();
+        var imported = Assert.IsInstanceOfType<LocalImportResponse>(
+            await importedResponse.Content.ReadFromJsonAsync<LocalImportResponse>());
+        Assert.HasCount(1, imported.Proposals);
+        Assert.ContainsSingle(await client.GetFromJsonAsync<TaskDto[]>(
+            $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
+
+        using var delete = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{task.Id:D}" +
+            $"?version={reopened.Task!.Version}&idempotencyKey=api-manual-delete-0001");
+        delete.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var deleted = await client.SendAsync(delete);
+        deleted.EnsureSuccessStatusCode();
+    }
+
+    [TestMethod]
+    public async Task OpenLoopsMarkupKeepsHorizonFiltersAndImportControlsKeyboardAccessible()
+    {
+        var repositoryRoot = new DirectoryInfo(AppContext.BaseDirectory);
+        for (var level = 0; level < 5; level++)
+        {
+            repositoryRoot = repositoryRoot.Parent
+                ?? throw new DirectoryNotFoundException();
+        }
+
+        var home = await File.ReadAllTextAsync(Path.Join(
+            repositoryRoot.FullName,
+            "src",
+            "Andreja.AppHost",
+            "Components",
+            "Pages",
+            "Home.razor"));
+
+        Assert.Contains("aria-pressed=", home, StringComparison.Ordinal);
+        Assert.Contains("for=\"local-import\"", home, StringComparison.Ordinal);
+        Assert.Contains("for=\"task-search\"", home, StringComparison.Ordinal);
+        Assert.Contains("for=\"tag-filter\"", home, StringComparison.Ordinal);
+        Assert.Contains("aria-live=\"polite\"", home, StringComparison.Ordinal);
+        Assert.Contains("role=\"alert\"", home, StringComparison.Ordinal);
+    }
+
+    [TestMethod]
     public async Task WebApplicationFactoryPreservesConfirmationReplayAndRejectsKeyReuse()
     {
         using var client = await factory.CreateDevelopmentSignedInClientAsync("/");

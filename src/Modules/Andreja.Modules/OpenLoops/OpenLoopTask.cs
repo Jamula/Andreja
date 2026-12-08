@@ -83,9 +83,10 @@ public sealed class OpenLoopTask
 
     public void Complete(DateTimeOffset occurredAt)
     {
-        if (Status != OpenLoopTaskStatus.Open)
+        if (Status is not (OpenLoopTaskStatus.Open or OpenLoopTaskStatus.WaitingFor))
         {
-            throw new InvalidOperationException("Only an open task can be completed.");
+            throw new InvalidOperationException(
+                "Only an open or waiting task can be completed.");
         }
 
         ArgumentOutOfRangeException.ThrowIfLessThan(occurredAt, CreatedAt);
@@ -212,10 +213,21 @@ public sealed class OpenLoopTask
         try
         {
             var bytes = Convert.FromBase64String(finalLine[MetadataPrefix.Length..^1]);
-            return JsonSerializer.Deserialize<TaskMetadata>(
-                    Encoding.UTF8.GetString(bytes),
-                    MetadataJson)
-                ?? TaskMetadata.Empty;
+            using var document = JsonDocument.Parse(bytes);
+            var root = document.RootElement;
+            var tags = root.TryGetProperty("tags", out var tagsElement)
+                ? tagsElement.EnumerateArray()
+                    .Select(element => element.GetString())
+                    .OfType<string>()
+                    .ToArray()
+                : [];
+            var recurrenceRule = root.TryGetProperty(
+                    "recurrenceRule",
+                    out var recurrenceElement)
+                && recurrenceElement.ValueKind == JsonValueKind.String
+                    ? recurrenceElement.GetString()
+                    : null;
+            return new(tags, recurrenceRule);
         }
         catch (Exception exception) when (
             exception is FormatException or JsonException or DecoderFallbackException)
