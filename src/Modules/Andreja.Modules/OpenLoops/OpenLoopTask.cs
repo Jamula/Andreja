@@ -1,5 +1,4 @@
 using Andreja.Modules.Identity;
-using System.ComponentModel.DataAnnotations.Schema;
 using System.Text;
 using System.Text.Json;
 
@@ -72,13 +71,10 @@ public sealed class OpenLoopTask
 
     public DateTimeOffset? CompletedAt { get; private set; }
 
-    [NotMapped]
     public IReadOnlyList<string> Tags => ReadMetadata(Details).Tags;
 
-    [NotMapped]
     public string? DisplayDetails => ReadVisibleDetails(Details);
 
-    [NotMapped]
     public string? RecurrenceRule => ReadMetadata(Details).RecurrenceRule;
 
     public void Complete(DateTimeOffset occurredAt)
