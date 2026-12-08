@@ -36,7 +36,9 @@ public sealed class ExtensionsAiAssistantAdapterTests
         var tools = options.Tools;
         Assert.IsNotNull(tools);
         Assert.HasCount(1, tools);
-        Assert.AreEqual("open-loops.propose-task", tools[0].Name);
+        Assert.AreEqual(
+            ExtensionsAiAssistantAdapter.ProviderToolName("open-loops.propose-task"),
+            tools[0].Name);
         Assert.AreEqual(1, client.ProviderCalls);
     }
 
@@ -154,6 +156,26 @@ public sealed class ExtensionsAiAssistantAdapterTests
     }
 
     [TestMethod]
+    public async Task EstimatedInputCannotExceedConfiguredLimitBeforeProviderCall()
+    {
+        using var client = new RecordingChatClient();
+        var adapter = new ExtensionsAiAssistantAdapter(
+            Profile() with { MaximumInputUnits = 1 },
+            client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(
+            Request() with { Content = new string('x', 2048) },
+            CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("input-limit-exceeded", response.Failure!.Code);
+        Assert.AreEqual(0, client.ProviderCalls);
+    }
+
+    [TestMethod]
     public async Task ProviderCannotReturnAFunctionCallOutsideTheSessionAllowlist()
     {
         using var client = new RecordingChatClient(_ => Task.FromResult(
@@ -169,6 +191,34 @@ public sealed class ExtensionsAiAssistantAdapterTests
             CancellationToken.None);
 
         var response = await session.CompleteAsync(Request(), CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("tool-call-not-authorized", response.Failure!.Code);
+        Assert.IsEmpty(response.ToolCalls);
+    }
+
+    [TestMethod]
+    public async Task ProviderFunctionCallArgumentsMustMatchTheAllowedSchema()
+    {
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(
+                ChatRole.Assistant,
+                [new FunctionCallContent(
+                    "call-1",
+                    ExtensionsAiAssistantAdapter.ProviderToolName(
+                        "open-loops.propose-task"),
+                    new Dictionary<string, object?>
+                    {
+                        ["title"] = 42,
+                    })]))));
+        var adapter = new ExtensionsAiAssistantAdapter(Profile(), client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(
+            Request(),
+            CancellationToken.None);
 
         Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
         Assert.AreEqual("tool-call-not-authorized", response.Failure!.Code);
@@ -387,7 +437,8 @@ public sealed class ExtensionsAiAssistantAdapterTests
 
             var functionCall = new FunctionCallContent(
                 "call-1",
-                "open-loops.propose-task",
+                ExtensionsAiAssistantAdapter.ProviderToolName(
+                    "open-loops.propose-task"),
                 new Dictionary<string, object?> { ["title"] = "Review task" });
             return new(new ChatMessage(
                 ChatRole.Assistant,
@@ -431,7 +482,8 @@ public sealed class ExtensionsAiAssistantAdapterTests
                 {
                     new FunctionCallContent(
                         "call-1",
-                        "open-loops.propose-task",
+                        ExtensionsAiAssistantAdapter.ProviderToolName(
+                            "open-loops.propose-task"),
                         new Dictionary<string, object?>
                         {
                             ["title"] = "Review task",

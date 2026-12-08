@@ -72,6 +72,15 @@ public sealed partial class LocalOpenLoopsImportParser
         for (var index = 0; index < lines.Length; index++)
         {
             var line = lines[index].Trim();
+            if (line.StartsWith("- [x] ", StringComparison.OrdinalIgnoreCase)
+                || (line.StartsWith("- [x]", StringComparison.OrdinalIgnoreCase)
+                    && line.Length > 5
+                    && char.IsWhiteSpace(line[5]))
+                || string.Equals(line, "- [x]", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
             if (line.StartsWith("- [ ] ", StringComparison.Ordinal))
             {
                 line = line[6..].Trim();
@@ -137,11 +146,22 @@ public sealed partial class LocalOpenLoopsImportParser
                     Normalize(calendarEvent.Description, MaximumDetailsLength),
                     Normalize(calendarEvent.Location, 512),
                 }.OfType<string>());
+            var calendarStart = ConvertCalendarStart(calendarEvent.DtStart);
             var recurrence = calendarEvent.RecurrenceRule?.ToString();
+            var recurrenceSchedule = recurrence is null
+                ? null
+                : CreateRecurrenceSchedule(
+                    recurrence,
+                    calendarStart,
+                    calendarEvent.DtStart);
+            var eventReference = string.IsNullOrWhiteSpace(calendarEvent.Uid)
+                ? entries.Count.ToString(CultureInfo.InvariantCulture)
+                : Convert.ToHexString(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(calendarEvent.Uid)));
             entries.Add(Item(
                 title,
                 string.IsNullOrEmpty(details) ? null : details,
-                ConvertCalendarStart(calendarEvent.DtStart),
+                calendarStart,
                 calendarEvent.Categories
                     .Where(category => !string.IsNullOrWhiteSpace(category))
                     .Select(category => category.Trim())
@@ -149,7 +169,8 @@ public sealed partial class LocalOpenLoopsImportParser
                     .ToArray(),
                 recurrence,
                 "ical",
-                $"{sourceReference}:{calendarEvent.Uid ?? entries.Count.ToString(CultureInfo.InvariantCulture)}"));
+                $"{sourceReference}:{eventReference}",
+                recurrenceSchedule));
         }
 
         if (calendar.Events.Count > MaximumItems)
@@ -246,6 +267,39 @@ public sealed partial class LocalOpenLoopsImportParser
         }
     }
 
+    private static RecurringTaskSchedule CreateRecurrenceSchedule(
+        string recurrenceRule,
+        DateTimeOffset? seriesStartAt,
+        Ical.Net.DataTypes.CalDateTime? start)
+    {
+        if (seriesStartAt is not { } resolvedStart || start is null)
+        {
+            throw new InvalidDataException(
+                "A recurring iCalendar event must have a DTSTART.");
+        }
+
+        try
+        {
+            _ = IcalRecurringTaskScheduler.ParseRecurrenceRule(recurrenceRule);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException(
+                "An iCalendar event recurrence rule is invalid.",
+                exception);
+        }
+
+        var timeZoneId = start.IsUtc ? null : start.TzId?.Trim();
+        if (timeZoneId is not null
+            && DateTimeZoneProviders.Tzdb.GetZoneOrNull(timeZoneId) is null)
+        {
+            throw new InvalidDataException(
+                "A recurring iCalendar event must use a known IANA timezone.");
+        }
+
+        return new(recurrenceRule, resolvedStart, timeZoneId);
+    }
+
     private static LocalOpenLoopsImportItem Item(
         string title,
         string? details,
@@ -253,7 +307,8 @@ public sealed partial class LocalOpenLoopsImportParser
         IReadOnlyList<string> tags,
         string? recurrenceRule,
         string sourceKind,
-        string sourceReference) =>
+        string sourceReference,
+        RecurringTaskSchedule? recurrence = null) =>
         new(
             Normalize(title, MaximumTitleLength)
                 ?? throw new InvalidDataException("An imported item needs a title."),
@@ -267,7 +322,8 @@ public sealed partial class LocalOpenLoopsImportParser
                 .ToArray(),
             recurrenceRule,
             sourceKind,
-            sourceReference);
+            sourceReference,
+            recurrence);
 
     private static string StrictUtf8(ReadOnlySpan<byte> bytes)
     {

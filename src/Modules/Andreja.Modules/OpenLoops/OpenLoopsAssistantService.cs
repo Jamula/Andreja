@@ -58,6 +58,11 @@ public sealed class OpenLoopsAssistantService(
             {
                 if (update.IsFinal)
                 {
+                    if (!string.IsNullOrEmpty(update.ContentDelta))
+                    {
+                        yield return new(update.ContentDelta, null, false, null);
+                    }
+
                     final = update;
                 }
                 else
@@ -86,7 +91,7 @@ public sealed class OpenLoopsAssistantService(
             yield break;
         }
 
-        var call = final.ToolCalls.SingleOrDefault(tool =>
+        var call = final.ToolCalls.FirstOrDefault(tool =>
             string.Equals(
                 tool.ToolName,
                 OpenLoopsSkill.ProposeTaskTool,
@@ -203,7 +208,7 @@ public sealed class OpenLoopsAssistantService(
                         : "provider-failed");
             }
 
-            var call = response.ToolCalls.SingleOrDefault(tool =>
+            var call = response.ToolCalls.FirstOrDefault(tool =>
                 string.Equals(tool.ToolName, OpenLoopsSkill.ProposeTaskTool, StringComparison.Ordinal));
             if (call is null || response.ToolCalls.Count != 1)
             {

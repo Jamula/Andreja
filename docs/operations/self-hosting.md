@@ -425,9 +425,17 @@ pwsh -NoProfile -File scripts\operations\New-EncryptedRecoveryBundle.ps1 `
   -OutputDirectory backups\recovery
 ```
 
-The `.arb` bundle uses PBKDF2-HMAC-SHA-256 and AES-256-GCM, authenticates the
-format header, includes per-file SHA-256/length metadata, and emits a bundle
-checksum sidecar. It is not a backup service: copy it to approved offline
+The `.arb` bundle uses 600,000 PBKDF2-HMAC-SHA-256 iterations and bounded,
+1 MiB AES-256-GCM chunks, authenticates the format header and chunk identity,
+includes per-file SHA-256/length metadata, and emits a bundle checksum sidecar.
+The archive includes the renamed dump's `postgres.dump.sha256` so the normal
+restore command can verify it immediately after recovery. Creation and recovery
+workspaces are owner-only (Unix mode `0700`/`0600`, restricted current-user ACLs
+on Windows), and restored output retains that protection. The restore command
+continues to accept authenticated version-1 bundles with their valid 100,000 to
+1,000,000 iteration range; that legacy one-shot format requires correspondingly
+more memory during decryption. Version-2 creation and restore use bounded
+buffers. This is not a backup service: copy the bundle to approved offline
 custody, then remove plaintext staging material.
 
 On a clean host, verify/decrypt into an empty directory before any restore:
@@ -550,10 +558,12 @@ pwsh -NoProfile -File scripts\operations\New-SignedRevisionPairPlan.ps1 `
 Both bundles must independently pass offline keyless Sigstore verification,
 identify distinct full source revisions and image digests, and be bound to `v*`
 tag refs. The plan records the rollback/current and candidate identities plus
-the required recovery, readiness, migration, audit, and continuity receipts. It
-does not push a tag, publish transparency metadata, start/stop Compose, migrate a
-database, deploy, or authorize production startup. Run the non-mutating boundary
-check with `pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`.
+the required recovery, readiness, migration, audit, and continuity receipts. The
+receipt preserves each evidence manifest's `source.commit` as `sourceCommit`.
+It does not push a tag, publish transparency metadata, start/stop Compose, migrate
+a database, deploy, or authorize production startup. Run the non-mutating boundary
+and distinct-commit checks with
+`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`.
 
 If schemas are compatible, restore the prior app digest and restart. Otherwise stop
 the new revision and restore the complete pre-update database **and keys/config**

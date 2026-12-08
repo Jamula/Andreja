@@ -16,8 +16,98 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$magic = [Text.Encoding]::ASCII.GetBytes('ANDREJA-RECOVERY-1')
-$iterations = 210000
+
+function Set-OwnerOnlyDirectory {
+    param(
+        [Parameter(Mandatory)][string] $Path,
+        [switch] $Recursive
+    )
+
+    if ([OperatingSystem]::IsWindows()) {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $Path '/inheritance:r' '/grant:r' "${identity}:(OI)(CI)F" |
+            Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to restrict directory permissions for '$Path'."
+        }
+        if ($Recursive) {
+            Get-ChildItem -LiteralPath $Path -Force -Recurse | ForEach-Object {
+                if ($_.Attributes -band [IO.FileAttributes]::Directory) {
+                    & icacls.exe $_.FullName `
+                        '/inheritance:r' `
+                        '/grant:r' `
+                        "${identity}:(OI)(CI)F" |
+                        Out-Null
+                }
+                else {
+                    & icacls.exe $_.FullName `
+                        '/inheritance:r' `
+                        '/grant:r' `
+                        "${identity}:F" |
+                        Out-Null
+                }
+                if ($LASTEXITCODE -ne 0) {
+                    throw "Unable to restrict permissions for '$($_.FullName)'."
+                }
+            }
+        }
+        return
+    }
+
+    $directoryMode = [IO.UnixFileMode]::UserRead -bor
+        [IO.UnixFileMode]::UserWrite -bor
+        [IO.UnixFileMode]::UserExecute
+    $fileMode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    [IO.File]::SetUnixFileMode($Path, $directoryMode)
+    if ($Recursive) {
+        Get-ChildItem -LiteralPath $Path -Force -Recurse | ForEach-Object {
+            $mode = if ($_.Attributes -band [IO.FileAttributes]::Directory) {
+                $directoryMode
+            }
+            else {
+                $fileMode
+            }
+            [IO.File]::SetUnixFileMode($_.FullName, $mode)
+        }
+    }
+}
+
+function Set-OwnerOnlyFile {
+    param([Parameter(Mandatory)][string] $Path)
+
+    if ([OperatingSystem]::IsWindows()) {
+        $identity = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        & icacls.exe $Path '/inheritance:r' '/grant:r' "${identity}:F" | Out-Null
+        if ($LASTEXITCODE -ne 0) {
+            throw "Unable to restrict file permissions for '$Path'."
+        }
+        return
+    }
+
+    $mode = [IO.UnixFileMode]::UserRead -bor [IO.UnixFileMode]::UserWrite
+    [IO.File]::SetUnixFileMode($Path, $mode)
+}
+
+function Read-IntoBuffer {
+    param(
+        [Parameter(Mandatory)][IO.Stream] $Stream,
+        [Parameter(Mandatory)][byte[]] $Buffer,
+        [Parameter(Mandatory)][int] $Count
+    )
+
+    $offset = 0
+    while ($offset -lt $Count) {
+        $read = $Stream.Read($Buffer, $offset, $Count - $offset)
+        if ($read -eq 0) {
+            throw 'The recovery archive changed while it was being encrypted.'
+        }
+        $offset += $read
+    }
+}
+
+$magic = [Text.Encoding]::ASCII.GetBytes('ANDREJA-RECOVERY-2')
+$iterations = 600000
+$chunkSize = 1048576
 $keyDirectoryName = 'data-protection-keys'
 $resolvedDump = (Resolve-Path -LiteralPath $DumpPath).Path
 $resolvedKeys = (Resolve-Path -LiteralPath $DataProtectionKeysPath).Path
@@ -58,10 +148,16 @@ $temporaryBundlePath = "$bundlePath.tmp"
 
 $key = $null
 try {
+    [IO.Directory]::CreateDirectory($workRoot) | Out-Null
+    Set-OwnerOnlyDirectory -Path $workRoot
     [IO.Directory]::CreateDirectory($keyTarget) | Out-Null
     Copy-Item -LiteralPath $resolvedDump -Destination (Join-Path $archiveRoot 'postgres.dump')
+    "$actualDumpHash  postgres.dump" |
+        Set-Content -LiteralPath (Join-Path $archiveRoot 'postgres.dump.sha256') `
+            -Encoding ascii
     $keyEntries | Copy-Item -Destination $keyTarget -Recurse -Force
 
+    Set-OwnerOnlyDirectory -Path $workRoot -Recursive
     $files = @(Get-ChildItem -LiteralPath $archiveRoot -File -Recurse |
         Sort-Object FullName | ForEach-Object {
             [ordered]@{
@@ -89,43 +185,109 @@ try {
         $archivePath,
         [IO.Compression.CompressionLevel]::Optimal,
         $false)
-    $plaintext = [IO.File]::ReadAllBytes($archivePath)
+    Set-OwnerOnlyFile -Path $archivePath
+
     $salt = [Security.Cryptography.RandomNumberGenerator]::GetBytes(16)
-    $nonce = [Security.Cryptography.RandomNumberGenerator]::GetBytes(12)
-    $tag = [byte[]]::new(16)
-    $ciphertext = [byte[]]::new($plaintext.Length)
+    $noncePrefix = [Security.Cryptography.RandomNumberGenerator]::GetBytes(8)
+    $iterationBytes = [BitConverter]::GetBytes($iterations)
+    $chunkSizeBytes = [BitConverter]::GetBytes($chunkSize)
+    $plaintextLength = (Get-Item -LiteralPath $archivePath).Length
+    $plaintextLengthBytes = [BitConverter]::GetBytes([long] $plaintextLength)
+    $headerLength = $magic.Length + $iterationBytes.Length +
+        $salt.Length + $noncePrefix.Length +
+        $chunkSizeBytes.Length + $plaintextLengthBytes.Length
+    $header = [byte[]]::new($headerLength)
+    $headerOffset = 0
+    [Array]::Copy($magic, 0, $header, $headerOffset, $magic.Length)
+    $headerOffset += $magic.Length
+    [Array]::Copy(
+        $iterationBytes, 0, $header, $headerOffset, $iterationBytes.Length)
+    $headerOffset += $iterationBytes.Length
+    [Array]::Copy($salt, 0, $header, $headerOffset, $salt.Length)
+    $headerOffset += $salt.Length
+    [Array]::Copy(
+        $noncePrefix, 0, $header, $headerOffset, $noncePrefix.Length)
+    $headerOffset += $noncePrefix.Length
+    [Array]::Copy(
+        $chunkSizeBytes, 0, $header, $headerOffset, $chunkSizeBytes.Length)
+    $headerOffset += $chunkSizeBytes.Length
+    [Array]::Copy(
+        $plaintextLengthBytes,
+        0,
+        $header,
+        $headerOffset,
+        $plaintextLengthBytes.Length)
+
     $key = [Security.Cryptography.Rfc2898DeriveBytes]::Pbkdf2(
         $passphraseBytes,
         $salt,
         $iterations,
         [Security.Cryptography.HashAlgorithmName]::SHA256,
         32)
-    $aes = [Security.Cryptography.AesGcm]::new($key, 16)
-    try {
-        $aes.Encrypt($nonce, $plaintext, $ciphertext, $tag, $magic)
-    }
-    finally {
-        $aes.Dispose()
-    }
-
     $output = [IO.File]::Open(
         $temporaryBundlePath,
         [IO.FileMode]::CreateNew,
         [IO.FileAccess]::Write,
         [IO.FileShare]::None)
     try {
-        $output.Write($magic)
-        $output.Write([BitConverter]::GetBytes($iterations))
-        $output.Write($salt)
-        $output.Write($nonce)
-        $output.Write($tag)
-        $output.Write([BitConverter]::GetBytes([long] $ciphertext.LongLength))
-        $output.Write($ciphertext)
+        Set-OwnerOnlyFile -Path $temporaryBundlePath
+        $output.Write($header)
+        $plaintextStream = [IO.File]::OpenRead($archivePath)
+        $aes = [Security.Cryptography.AesGcm]::new($key, 16)
+        try {
+            [long] $remaining = $plaintextLength
+            [uint32] $chunkIndex = 0
+            while ($remaining -gt 0) {
+                $count = [Math]::Min([long] $chunkSize, $remaining)
+                $plaintextChunk = [byte[]]::new([int] $count)
+                Read-IntoBuffer -Stream $plaintextStream `
+                    -Buffer $plaintextChunk -Count $plaintextChunk.Length
+                $ciphertextChunk = [byte[]]::new($plaintextChunk.Length)
+                $tag = [byte[]]::new(16)
+                $nonce = [byte[]]::new(12)
+                [Array]::Copy($noncePrefix, $nonce, $noncePrefix.Length)
+                [Array]::Copy(
+                    [BitConverter]::GetBytes($chunkIndex),
+                    0,
+                    $nonce,
+                    $noncePrefix.Length,
+                    4)
+                $aad = [byte[]]::new($header.Length + 4)
+                [Array]::Copy($header, $aad, $header.Length)
+                [Array]::Copy(
+                    [BitConverter]::GetBytes($chunkIndex),
+                    0,
+                    $aad,
+                    $header.Length,
+                    4)
+                try {
+                    $aes.Encrypt(
+                        $nonce,
+                        $plaintextChunk,
+                        $ciphertextChunk,
+                        $tag,
+                        $aad)
+                    $output.Write($ciphertextChunk)
+                    $output.Write($tag)
+                }
+                finally {
+                    [Security.Cryptography.CryptographicOperations]::ZeroMemory(
+                        $plaintextChunk)
+                }
+                $remaining -= $count
+                $chunkIndex++
+            }
+        }
+        finally {
+            $aes.Dispose()
+            $plaintextStream.Dispose()
+        }
         $output.Flush($true)
     }
     finally {
         $output.Dispose()
     }
+
     [IO.File]::Move($temporaryBundlePath, $bundlePath, $false)
     $bundleHash = (Get-FileHash -LiteralPath $bundlePath -Algorithm SHA256)
     $bundleHash = $bundleHash.Hash.ToLowerInvariant()

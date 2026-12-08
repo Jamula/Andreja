@@ -87,7 +87,7 @@ public static class DatabaseMigrationCommand
 
             await output.WriteLineAsync(
                 $"Applied {pending.Count} approved database migration(s).".AsMemory(),
-                cancellationToken);
+                CancellationToken.None);
             return 0;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)

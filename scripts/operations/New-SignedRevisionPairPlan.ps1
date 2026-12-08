@@ -42,15 +42,15 @@ $current = Get-Content -LiteralPath (Join-Path $currentRoot 'evidence.json') -Ra
     ConvertFrom-Json -Depth 100
 $candidate = Get-Content -LiteralPath (Join-Path $candidateRoot 'evidence.json') -Raw |
     ConvertFrom-Json -Depth 100
-if ($current.source.revision -eq $candidate.source.revision -or
+if ($current.source.commit -eq $candidate.source.commit -or
     $current.image.digest -eq $candidate.image.digest) {
-    throw 'Upgrade and rollback require two distinct verified source revisions and image digests.'
+    throw 'Upgrade and rollback require two distinct verified source commits and image digests.'
 }
 foreach ($evidence in @($current, $candidate)) {
     if ($evidence.source.ref -notmatch '^refs/tags/v[0-9]') {
         throw 'A signed revision is not bound to an authorized v* tag ref.'
     }
-    if ($evidence.source.revision -notmatch '^[0-9a-f]{40,64}$' -or
+    if ($evidence.source.commit -notmatch '^[0-9a-f]{40,64}$' -or
         $evidence.image.digest -notmatch '^sha256:[0-9a-f]{64}$' -or
         [string]::IsNullOrWhiteSpace($evidence.image.immutableReference)) {
         throw 'A signed revision has incomplete immutable identity metadata.'
@@ -72,7 +72,7 @@ if (Test-Path -LiteralPath $resolvedOutput) {
     authorization = 'preflight-only; no tag push, publication, or Compose switch performed'
     rollback = [ordered]@{
         sourceRef = $current.source.ref
-        sourceRevision = $current.source.revision
+        sourceCommit = $current.source.commit
         imageDigest = $current.image.digest
         immutableReference = $current.image.immutableReference
         evidenceSha256 = (Get-FileHash -LiteralPath (
@@ -80,7 +80,7 @@ if (Test-Path -LiteralPath $resolvedOutput) {
     }
     candidate = [ordered]@{
         sourceRef = $candidate.source.ref
-        sourceRevision = $candidate.source.revision
+        sourceCommit = $candidate.source.commit
         imageDigest = $candidate.image.digest
         immutableReference = $candidate.image.immutableReference
         evidenceSha256 = (Get-FileHash -LiteralPath (

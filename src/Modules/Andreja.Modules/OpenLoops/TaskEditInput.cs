@@ -5,4 +5,5 @@ public sealed record TaskEditInput(
     string? Details,
     DateTimeOffset? DueAt,
     IReadOnlyList<string>? Tags,
-    string? RecurrenceRule);
+    string? RecurrenceRule,
+    TaskRecurrenceSnapshot? Recurrence = null);

@@ -35,26 +35,39 @@ public static class OpenLoopsEndpoints
         {
             var capabilities = await provider.GetCapabilitiesAsync(cancellationToken);
             var deterministic = options.Value.AssistantProvider == "deterministic";
+            var extensionsAi = options.Value.AssistantProvider == "microsoft-extensions-ai";
             var compatible = options.Value.OpenAiCompatible;
+            var configuredEndpointText = extensionsAi
+                ? options.Value.ExtensionsAi.Endpoint
+                : compatible.Endpoint;
             var configuredEndpoint = Uri.TryCreate(
-                compatible.Endpoint,
-                UriKind.Absolute,
-                out var endpoint)
+                    configuredEndpointText,
+                    UriKind.Absolute,
+                    out var endpoint)
                 ? endpoint
                 : null;
             var ready = deterministic
-                || (configuredEndpoint is not null
+                || extensionsAi
+                    && configuredEndpoint is not null
+                    && !string.IsNullOrWhiteSpace(options.Value.ExtensionsAi.Model)
+                    && (configuredEndpoint.IsLoopback
+                        || HasInitialExternalBudget(options.Value.ExtensionsAi))
+                || !extensionsAi
+                    && configuredEndpoint is not null
                     && File.Exists(compatible.CredentialFile)
                     && (configuredEndpoint.IsLoopback
-                        || HasInitialExternalBudget(compatible)));
+                        || HasInitialExternalBudget(compatible));
+            var disclosure = deterministic
+                ? "Local deterministic test provider; no content leaves this process."
+                : extensionsAi
+                    ? $"{options.Value.ExtensionsAi.ProviderDisclosure} Retention: {options.Value.ExtensionsAi.RetentionDisclosure}"
+                    : $"{compatible.ProviderDisclosure} Retention: {compatible.RetentionDisclosure}";
             return Results.Ok(new AssistantProviderDto(
                 capabilities.Provider,
                 capabilities.Model,
                 options.Value.AssistantProvider,
                 ready,
-                deterministic
-                    ? "Local deterministic test provider; no content leaves this process."
-                    : $"{compatible.ProviderDisclosure} Retention: {compatible.RetentionDisclosure}"));
+                disclosure));
         });
 
         group.MapGet("/tasks", async (
@@ -73,7 +86,7 @@ public static class OpenLoopsEndpoints
             OpenLoopsAssistantService assistant,
             CancellationToken cancellationToken) =>
         {
-            var validation = ValidateMessage(request.Message);
+            var validation = ValidateAssistantRequest(request);
             if (validation is not null)
             {
                 return Results.BadRequest(validation);
@@ -98,7 +111,7 @@ public static class OpenLoopsEndpoints
             OpenLoopsAssistantService assistant,
             CancellationToken cancellationToken) =>
         {
-            var validation = ValidateMessage(request.Message);
+            var validation = ValidateAssistantRequest(request);
             if (validation is not null)
             {
                 return Results.BadRequest(validation);
@@ -476,10 +489,30 @@ public static class OpenLoopsEndpoints
         };
     }
 
-    private static ApiErrorDto? ValidateMessage(string? message) =>
-        string.IsNullOrWhiteSpace(message) || message.Trim().Length > 500
-            ? new("invalid-request", "Enter a task request between 1 and 500 characters.")
-            : null;
+    private static ApiErrorDto? ValidateAssistantRequest(AssistantTaskRequest request)
+    {
+        if (string.IsNullOrWhiteSpace(request.Message)
+            || request.Message.Trim().Length > 500)
+        {
+            return new(
+                "invalid-request",
+                "Enter a task request between 1 and 500 characters.");
+        }
+
+        if (request.History.Count > 20
+            || request.History.Any(turn =>
+                string.IsNullOrWhiteSpace(turn.Role)
+                || turn.Role is not ("user" or "assistant" or "system")
+                || string.IsNullOrWhiteSpace(turn.Content)
+                || turn.Content.Length > 2000))
+        {
+            return new(
+                "invalid-request",
+                "History must contain at most 20 user, assistant, or system turns of 2,000 characters.");
+        }
+
+        return null;
+    }
 
     private static AssistantMessage[] MapHistory(
         IReadOnlyList<AssistantTurnDto> history) =>
@@ -544,6 +577,20 @@ public static class OpenLoopsEndpoints
 
     private static bool HasInitialExternalBudget(
         OpenAiCompatibleProviderOptions options)
+    {
+        try
+        {
+            return options.ApprovedExternalTotalUnits >= checked(
+                options.MaximumInputUnits + options.MaximumOutputUnits);
+        }
+        catch (OverflowException)
+        {
+            return false;
+        }
+    }
+
+    private static bool HasInitialExternalBudget(
+        ExtensionsAiProviderOptions options)
     {
         try
         {

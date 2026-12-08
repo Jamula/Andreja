@@ -1,4 +1,5 @@
 using Andreja.Modules.Identity;
+using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 
@@ -6,9 +7,12 @@ namespace Andreja.Modules.OpenLoops;
 
 public sealed class OpenLoopTask
 {
-    private const string MetadataPrefix = "[andreja-task:";
+    private const string LegacyMetadataPrefix = "[andreja-task:";
+    private const string MetadataPrefix = "[andreja-task.v2:";
+    private const string MetadataFormat = "andreja-task.v2";
     private static readonly JsonSerializerOptions MetadataJson =
         new(JsonSerializerDefaults.Web);
+    private const long CanonicalTimestampResolutionTicks = TimeSpan.TicksPerMicrosecond;
 
     private OpenLoopTask()
     {
@@ -77,6 +81,8 @@ public sealed class OpenLoopTask
 
     public string? RecurrenceRule => ReadMetadata(Details).RecurrenceRule;
 
+    public TaskRecurrenceSnapshot? Recurrence => ReadMetadata(Details).Recurrence;
+
     public void Complete(DateTimeOffset occurredAt)
     {
         if (Status is not (OpenLoopTaskStatus.Open or OpenLoopTaskStatus.WaitingFor))
@@ -118,18 +124,22 @@ public sealed class OpenLoopTask
 
     public void Update(TaskEditInput input)
     {
-        ArgumentNullException.ThrowIfNull(input);
         if (Status == OpenLoopTaskStatus.Completed)
         {
             throw new InvalidOperationException("A completed task must be reopened before editing.");
         }
 
-        Title = NormalizeRequired(input.Title, nameof(input.Title), 200);
-        Details = EncodeDetails(
-            input.Details,
-            input.Tags,
-            input.RecurrenceRule);
-        DueAt = input.DueAt;
+        var canonicalInput = CanonicalizeEditInput(input);
+        var title = NormalizeRequired(canonicalInput.Title, nameof(input.Title), 200);
+        var details = EncodeDetails(
+            canonicalInput.Details,
+            canonicalInput.Tags,
+            canonicalInput.RecurrenceRule,
+            canonicalInput.Recurrence);
+
+        Title = title;
+        Details = details;
+        DueAt = canonicalInput.DueAt;
         Version++;
     }
 
@@ -158,7 +168,8 @@ public sealed class OpenLoopTask
     public static string? EncodeDetails(
         string? details,
         IReadOnlyList<string>? tags,
-        string? recurrenceRule)
+        string? recurrenceRule,
+        TaskRecurrenceSnapshot? recurrence = null)
     {
         var normalizedDetails = NormalizeOptional(details, nameof(details), 3600);
         var normalizedTags = NormalizeTags(tags);
@@ -173,23 +184,116 @@ public sealed class OpenLoopTask
                 "Recurrence metadata cannot exceed 512 characters.");
         }
 
-        if (normalizedTags.Length == 0 && normalizedRecurrence is null)
+        if (normalizedDetails is null
+            && normalizedTags.Length == 0
+            && normalizedRecurrence is null
+            && recurrence is null)
         {
-            return normalizedDetails;
+            return null;
         }
 
         var metadata = Convert.ToBase64String(
             Encoding.UTF8.GetBytes(JsonSerializer.Serialize(
-                new TaskMetadata(normalizedTags, normalizedRecurrence),
+                new TaskMetadataEnvelope(
+                    MetadataFormat,
+                    normalizedDetails,
+                    normalizedTags,
+                    normalizedRecurrence,
+                    recurrence),
                 MetadataJson)));
-        var encoded = string.IsNullOrEmpty(normalizedDetails)
-            ? $"{MetadataPrefix}{metadata}]"
-            : $"{normalizedDetails}\n{MetadataPrefix}{metadata}]";
+        var encoded = $"{MetadataPrefix}{metadata}]";
         return encoded.Length <= 4000
             ? encoded
             : throw new ArgumentOutOfRangeException(
                 nameof(details),
                 "Task details and metadata exceed the maximum length.");
+    }
+
+    public static TaskEditInput CanonicalizeEditInput(TaskEditInput input)
+    {
+        ArgumentNullException.ThrowIfNull(input);
+        return new(
+            NormalizeRequired(input.Title, nameof(input.Title), 200),
+            NormalizeOptional(input.Details, nameof(input.Details), 3600),
+            input.DueAt is { } dueAt ? CanonicalizeTimestamp(dueAt) : null,
+            NormalizeTags(input.Tags),
+            NormalizeRecurrenceRule(input.RecurrenceRule));
+    }
+
+    public static string GetEditPayloadDigest(TaskEditInput input)
+    {
+        var canonical = CanonicalizeEditInput(input);
+        return Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(canonical, MetadataJson))));
+    }
+
+    public static string GetCreatePayloadDigest(OpenLoopTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        var payload = new TaskCreatePayload(
+            task.Id,
+            task.Title,
+            task.Details,
+            task.DueAt,
+            task.SourceKind,
+            task.SourceReference);
+        return Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(
+                JsonSerializer.Serialize(payload, MetadataJson))));
+    }
+
+    public static bool HasSameCreationContent(OpenLoopTask left, OpenLoopTask right)
+    {
+        ArgumentNullException.ThrowIfNull(left);
+        ArgumentNullException.ThrowIfNull(right);
+        return left.Id == right.Id
+            && left.TenantId == right.TenantId
+            && left.OwnerPrincipalId == right.OwnerPrincipalId
+            && string.Equals(left.Title, right.Title, StringComparison.Ordinal)
+            && string.Equals(left.Details, right.Details, StringComparison.Ordinal)
+            && left.DueAt == right.DueAt
+            && string.Equals(left.SourceKind, right.SourceKind, StringComparison.Ordinal)
+            && string.Equals(
+                left.SourceReference,
+                right.SourceReference,
+                StringComparison.Ordinal);
+    }
+
+    public OpenLoopTaskSnapshot Snapshot() =>
+        new(
+            Id,
+            Version,
+            TenantId,
+            OwnerPrincipalId,
+            Title,
+            Details,
+            DueAt,
+            Status,
+            SourceKind,
+            SourceReference,
+            CreatedAt,
+            CompletedAt);
+
+    public static OpenLoopTask FromSnapshot(OpenLoopTaskSnapshot snapshot)
+    {
+        ArgumentNullException.ThrowIfNull(snapshot);
+        var task = new OpenLoopTask(
+            snapshot.Id,
+            snapshot.TenantId,
+            snapshot.OwnerPrincipalId,
+            snapshot.Title,
+            snapshot.Details,
+            snapshot.DueAt,
+            snapshot.SourceKind,
+            snapshot.SourceReference,
+            snapshot.CreatedAt)
+        {
+            Version = snapshot.Version,
+            Status = snapshot.Status,
+            CompletedAt = snapshot.CompletedAt,
+        };
+        return task;
     }
 
     private static TaskMetadata ReadMetadata(string? details)
@@ -199,49 +303,181 @@ public sealed class OpenLoopTask
             return TaskMetadata.Empty;
         }
 
+        var marker = details.Trim();
+        if (TryReadEnvelope(marker, out var envelope))
+        {
+            return envelope;
+        }
+
         var finalLine = details.Split('\n').Last().Trim();
-        if (!finalLine.StartsWith(MetadataPrefix, StringComparison.Ordinal)
+        if (!finalLine.StartsWith(
+                LegacyMetadataPrefix,
+                StringComparison.Ordinal)
             || !finalLine.EndsWith(']'))
         {
-            return TaskMetadata.Empty;
+            return new([], null, null, details, false);
         }
 
         try
         {
-            var bytes = Convert.FromBase64String(finalLine[MetadataPrefix.Length..^1]);
+            var bytes = Convert.FromBase64String(
+                finalLine[LegacyMetadataPrefix.Length..^1]);
             using var document = JsonDocument.Parse(bytes);
             var root = document.RootElement;
-            var tags = root.TryGetProperty("tags", out var tagsElement)
-                ? tagsElement.EnumerateArray()
-                    .Select(element => element.GetString())
-                    .OfType<string>()
-                    .ToArray()
-                : [];
-            var recurrenceRule = root.TryGetProperty(
-                    "recurrenceRule",
-                    out var recurrenceElement)
-                && recurrenceElement.ValueKind == JsonValueKind.String
-                    ? recurrenceElement.GetString()
-                    : null;
-            return new(tags, recurrenceRule);
+            if (root.ValueKind != JsonValueKind.Object
+                || !TryReadTags(root, out var tags)
+                || !TryReadNullableString(root, "recurrenceRule", out var recurrenceRule))
+            {
+                return new([], null, null, details, false);
+            }
+
+            var markerIndex = details.LastIndexOf('\n');
+            var visible = markerIndex < 0 ? null : details[..markerIndex].TrimEnd();
+            return new(tags, recurrenceRule, null, visible, true);
         }
         catch (Exception exception) when (
-            exception is FormatException or JsonException or DecoderFallbackException)
+            exception is FormatException
+                or JsonException
+                or DecoderFallbackException
+                or InvalidOperationException)
         {
-            return TaskMetadata.Empty;
+            return new([], null, null, details, false);
         }
     }
 
-    private static string? ReadVisibleDetails(string? details)
+    private static bool TryReadEnvelope(
+        string details,
+        out TaskMetadata metadata)
     {
-        var metadata = ReadMetadata(details);
-        if (metadata.Tags.Count == 0 && metadata.RecurrenceRule is null)
+        metadata = TaskMetadata.Empty;
+        if (!details.StartsWith(MetadataPrefix, StringComparison.Ordinal)
+            || !details.EndsWith(']'))
         {
-            return details;
+            return false;
         }
 
-        var markerIndex = details!.LastIndexOf('\n');
-        return markerIndex < 0 ? null : details[..markerIndex].TrimEnd();
+        try
+        {
+            var bytes = Convert.FromBase64String(
+                details[MetadataPrefix.Length..^1]);
+            using var document = JsonDocument.Parse(bytes);
+            var root = document.RootElement;
+            if (root.ValueKind != JsonValueKind.Object
+                || !root.TryGetProperty("format", out var format)
+                || format.ValueKind != JsonValueKind.String
+                || !string.Equals(
+                    format.GetString(),
+                    MetadataFormat,
+                    StringComparison.Ordinal)
+                || !TryReadNullableString(root, "details", out var visibleDetails)
+                || !TryReadTags(root, out var tags)
+                || !TryReadNullableString(
+                    root,
+                    "recurrenceRule",
+                    out var recurrenceRule)
+                || !TryReadRecurrence(root, out var recurrence))
+            {
+                return false;
+            }
+
+            metadata = new(
+                tags,
+                recurrenceRule,
+                recurrence,
+                visibleDetails,
+                true);
+            return true;
+        }
+        catch (Exception exception) when (
+            exception is FormatException
+                or JsonException
+                or DecoderFallbackException
+                or InvalidOperationException)
+        {
+            return false;
+        }
+    }
+
+    private static string? ReadVisibleDetails(string? details) =>
+        ReadMetadata(details).VisibleDetails;
+
+    private static bool TryReadTags(
+        JsonElement root,
+        out IReadOnlyList<string> tags)
+    {
+        tags = [];
+        if (!root.TryGetProperty("tags", out var tagsElement)
+            || tagsElement.ValueKind != JsonValueKind.Array)
+        {
+            return false;
+        }
+
+        var values = new List<string>();
+        foreach (var element in tagsElement.EnumerateArray())
+        {
+            if (element.ValueKind != JsonValueKind.String
+                || element.GetString() is not { } value)
+            {
+                return false;
+            }
+
+            values.Add(value);
+        }
+
+        tags = values.ToArray();
+        return true;
+    }
+
+    private static bool TryReadNullableString(
+        JsonElement root,
+        string propertyName,
+        out string? value)
+    {
+        value = null;
+        if (!root.TryGetProperty(propertyName, out var element))
+        {
+            return propertyName is "recurrenceRule" or "details";
+        }
+
+        if (element.ValueKind == JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.String)
+        {
+            return false;
+        }
+
+        value = element.GetString();
+        return true;
+    }
+
+    private static bool TryReadRecurrence(
+        JsonElement root,
+        out TaskRecurrenceSnapshot? recurrence)
+    {
+        recurrence = null;
+        if (!root.TryGetProperty("recurrence", out var element)
+            || element.ValueKind == JsonValueKind.Null)
+        {
+            return true;
+        }
+
+        if (element.ValueKind != JsonValueKind.Object)
+        {
+            return false;
+        }
+
+        try
+        {
+            recurrence = element.Deserialize<TaskRecurrenceSnapshot>(MetadataJson);
+            return recurrence is not null;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
     }
 
     private static string[] NormalizeTags(IEnumerable<string>? tags)
@@ -272,6 +508,21 @@ public sealed class OpenLoopTask
             : normalized;
     }
 
+    private static string? NormalizeRecurrenceRule(string? recurrenceRule)
+    {
+        if (string.IsNullOrWhiteSpace(recurrenceRule))
+        {
+            return null;
+        }
+
+        var normalized = recurrenceRule.Trim();
+        return normalized.Length > 512
+            ? throw new ArgumentOutOfRangeException(
+                nameof(recurrenceRule),
+                "Recurrence metadata cannot exceed 512 characters.")
+            : normalized;
+    }
+
     private static string? NormalizeOptional(string? value, string name, int maximumLength)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -285,10 +536,58 @@ public sealed class OpenLoopTask
             : normalized;
     }
 
+    private static DateTimeOffset CanonicalizeTimestamp(DateTimeOffset value)
+    {
+        var utc = value.ToUniversalTime();
+        return new(
+            utc.Ticks - (utc.Ticks % CanonicalTimestampResolutionTicks),
+            TimeSpan.Zero);
+    }
+
+    private sealed record TaskMetadataEnvelope(
+        string Format,
+        string? Details,
+        IReadOnlyList<string> Tags,
+        string? RecurrenceRule,
+        TaskRecurrenceSnapshot? Recurrence);
+
     private sealed record TaskMetadata(
         IReadOnlyList<string> Tags,
-        string? RecurrenceRule)
+        string? RecurrenceRule,
+        TaskRecurrenceSnapshot? Recurrence,
+        string? VisibleDetails,
+        bool IsEnvelope)
     {
-        public static TaskMetadata Empty { get; } = new([], null);
+        public static TaskMetadata Empty { get; } = new([], null, null, null, false);
     }
 }
+
+public sealed record TaskRecurrenceSnapshot(
+    string SeriesId,
+    DateTimeOffset OriginalDtStart,
+    string TimeZoneId,
+    string RecurrenceRule,
+    string? OccurrenceId,
+    int? OccurrenceNumber);
+
+public sealed record OpenLoopTaskSnapshot(
+    Guid Id,
+    long Version,
+    TenantId TenantId,
+    PrincipalId OwnerPrincipalId,
+    string Title,
+    string? Details,
+    DateTimeOffset? DueAt,
+    OpenLoopTaskStatus Status,
+    string SourceKind,
+    string SourceReference,
+    DateTimeOffset CreatedAt,
+    DateTimeOffset? CompletedAt);
+
+public sealed record TaskCreatePayload(
+    Guid Id,
+    string Title,
+    string? Details,
+    DateTimeOffset? DueAt,
+    string SourceKind,
+    string SourceReference);

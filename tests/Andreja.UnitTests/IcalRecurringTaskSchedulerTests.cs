@@ -1,0 +1,90 @@
+using Andreja.Adapters.OpenLoops;
+using Andreja.Platform.Contracts.OpenLoops;
+
+namespace Andreja.UnitTests;
+
+[TestClass]
+public sealed class IcalRecurringTaskSchedulerTests
+{
+    private readonly IcalRecurringTaskScheduler scheduler = new();
+
+    [TestMethod]
+    public void CountIsAnchoredToSeriesStartAndExhausts()
+    {
+        var series = new RecurringTaskSchedule(
+            "FREQ=MONTHLY;COUNT=2",
+            new DateTimeOffset(2026, 8, 24, 4, 30, 0, TimeSpan.Zero));
+
+        var second = scheduler.PlanNextOccurrence(
+            series,
+            series.SeriesStartAt);
+        var exhausted = scheduler.PlanNextOccurrence(
+            series,
+            second!.NextDueAt);
+
+        Assert.IsNotNull(second);
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 9, 24, 4, 30, 0, TimeSpan.Zero),
+            second.NextDueAt);
+        Assert.AreSame(series, second.Schedule);
+        Assert.IsNull(exhausted);
+    }
+
+    [TestMethod]
+    public void SourceTimezoneIsUsedAcrossDaylightSavingTransition()
+    {
+        var series = new RecurringTaskSchedule(
+            "FREQ=WEEKLY;COUNT=2",
+            new DateTimeOffset(2026, 3, 1, 17, 0, 0, TimeSpan.Zero),
+            "America/Los_Angeles");
+
+        var next = scheduler.PlanNextOccurrence(
+            series,
+            series.SeriesStartAt);
+
+        Assert.IsNotNull(next);
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 3, 8, 16, 0, 0, TimeSpan.Zero),
+            next.NextDueAt);
+        Assert.AreEqual(TimeSpan.Zero, next.NextDueAt.Offset);
+    }
+
+    [TestMethod]
+    public void ValidationRejectsInvalidRulesAndTimezones()
+    {
+        var invalidRule = new RecurringTaskSchedule(
+            "FREQ=NEVER",
+            DateTimeOffset.UtcNow);
+        var invalidZone = new RecurringTaskSchedule(
+            "FREQ=DAILY;COUNT=2",
+            DateTimeOffset.UtcNow,
+            "Not/A_Real_Zone");
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.ValidateRecurrence(invalidRule));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.ValidateRecurrence(invalidZone));
+    }
+
+    [TestMethod]
+    public void RecurrenceRejectsGeneratedAmbiguousAndSkippedLocalTimes()
+    {
+        var ambiguous = new RecurringTaskSchedule(
+            "FREQ=DAILY;COUNT=2",
+            new DateTimeOffset(2026, 10, 31, 8, 30, 0, TimeSpan.Zero),
+            "America/Los_Angeles");
+        var skipped = new RecurringTaskSchedule(
+            "FREQ=DAILY;COUNT=2",
+            new DateTimeOffset(2026, 3, 7, 10, 30, 0, TimeSpan.Zero),
+            "America/Los_Angeles");
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.PlanNextOccurrence(
+                ambiguous,
+                ambiguous.SeriesStartAt));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.PlanNextOccurrence(
+                skipped,
+                skipped.SeriesStartAt));
+    }
+}

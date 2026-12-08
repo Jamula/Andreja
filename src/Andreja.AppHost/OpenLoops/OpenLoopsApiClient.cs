@@ -314,7 +314,10 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             request.Headers.TryAddWithoutValidation("Cookie", antiforgeryCookie);
         }
 
-        var response = await httpClient.SendAsync(request, cancellationToken);
+        var response = await httpClient.SendAsync(
+            request,
+            HttpCompletionOption.ResponseHeadersRead,
+            cancellationToken);
         if (response.Headers.TryGetValues("Set-Cookie", out var values))
         {
             var cookie = values
@@ -368,7 +371,11 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
                 "A request verification token could not be created.");
     }
 
-    private static void HandleAuthenticationStateChanged(
-        Task<AuthenticationState> authenticationState) =>
+    private void HandleAuthenticationStateChanged(
+        Task<AuthenticationState> authenticationState)
+    {
         _ = authenticationState;
+        antiforgeryToken = null;
+        antiforgeryCookie = null;
+    }
 }

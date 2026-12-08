@@ -29,37 +29,37 @@ public static class PostgreSqlTestDatabase
         var dockerEndpoint = SelectDockerEndpoint(
             Environment.GetEnvironmentVariable("DOCKER_HOST"),
             OperatingSystem.IsWindows());
-        container = new PostgreSqlBuilder(ApprovedImage)
-            .WithDockerEndpoint(dockerEndpoint)
-            .WithDatabase($"andreja_test_{suffix}")
-            .WithUsername("andreja_test")
-            .WithPassword(password)
-            .WithPortBinding(
-                PostgreSqlBuilder.PostgreSqlPort,
-                assignRandomHostPort: true)
-            .WithCreateParameterModifier(parameters =>
-            {
-                var publishedPort = $"{PostgreSqlBuilder.PostgreSqlPort}/tcp";
-                if (parameters.HostConfig?.PortBindings is null
-                    || !parameters.HostConfig.PortBindings.TryGetValue(
-                        publishedPort,
-                        out var bindings)
-                    || bindings is null
-                    || bindings.Count == 0)
-                {
-                    throw new InvalidOperationException(
-                        "BLOCKED: Testcontainers did not configure the PostgreSQL " +
-                        "published port binding.");
-                }
-
-                foreach (var binding in bindings)
-                {
-                    binding.HostIP = "127.0.0.1";
-                }
-            })
-            .Build();
         try
         {
+            container = new PostgreSqlBuilder(ApprovedImage)
+                .WithDockerEndpoint(dockerEndpoint)
+                .WithDatabase($"andreja_test_{suffix}")
+                .WithUsername("andreja_test")
+                .WithPassword(password)
+                .WithPortBinding(
+                    PostgreSqlBuilder.PostgreSqlPort,
+                    assignRandomHostPort: true)
+                .WithCreateParameterModifier(parameters =>
+                {
+                    var publishedPort = $"{PostgreSqlBuilder.PostgreSqlPort}/tcp";
+                    if (parameters.HostConfig?.PortBindings is null
+                        || !parameters.HostConfig.PortBindings.TryGetValue(
+                            publishedPort,
+                            out var bindings)
+                        || bindings is null
+                        || bindings.Count == 0)
+                    {
+                        throw new InvalidOperationException(
+                            "BLOCKED: Testcontainers did not configure the PostgreSQL " +
+                            "published port binding.");
+                    }
+
+                    foreach (var binding in bindings)
+                    {
+                        binding.HostIP = "127.0.0.1";
+                    }
+                })
+                .Build();
             await container.StartAsync();
             connectionString = ValidateConnectionString(container.GetConnectionString());
             injectedConnectionString = connectionString;
@@ -226,5 +226,50 @@ public sealed class PostgreSqlTestDatabaseSecurityTests
     {
         Assert.ThrowsExactly<InvalidOperationException>(
             () => PostgreSqlTestDatabase.SelectDockerEndpoint(endpoint, isWindows));
+    }
+
+    [TestMethod]
+    [DataRow(null, true, "npipe://./pipe/docker_engine")]
+    [DataRow("npipe://./pipe/docker_engine", true, "npipe://./pipe/docker_engine")]
+    [DataRow(null, false, "unix:///var/run/docker.sock")]
+    [DataRow("unix:///var/run/docker.sock", false, "unix:///var/run/docker.sock")]
+    [DataRow("unix:///run/user/1000/docker.sock", false, "unix:///run/user/1000/docker.sock")]
+    public void SelectDockerEndpointAcceptsOnlyApprovedLocalEndpoints(
+        string? endpoint,
+        bool isWindows,
+        string expected)
+    {
+        Assert.AreEqual(
+            expected,
+            PostgreSqlTestDatabase.SelectDockerEndpoint(endpoint, isWindows));
+    }
+
+    [TestMethod]
+    [DataRow("Host=localhost;Database=andreja_test_local;Username=test")]
+    [DataRow("Host=127.0.0.1;Database=andreja_test_local;Username=test")]
+    [DataRow("Host=::1;Database=andreja_test_local;Username=test")]
+    public void ValidateConnectionStringAcceptsLoopbackDisposableDatabase(string connectionString)
+    {
+        var validated = PostgreSqlTestDatabase.ValidateConnectionString(connectionString);
+
+        var parsed = new NpgsqlConnectionStringBuilder(validated);
+        Assert.IsTrue(
+            parsed.Host == "localhost"
+            || System.Net.IPAddress.TryParse(parsed.Host, out var address)
+                && System.Net.IPAddress.IsLoopback(address));
+        Assert.AreEqual("andreja_test_local", parsed.Database);
+        Assert.IsFalse(parsed.IncludeErrorDetail);
+    }
+
+    [TestMethod]
+    [DataRow("Host=database.example.test;Database=andreja_test_local;Username=test")]
+    [DataRow("Host=127.0.0.1,10.0.0.2;Database=andreja_test_local;Username=test")]
+    [DataRow("Host=127.0.0.1;Database=andreja;Username=test")]
+    [DataRow("Host=127.0.0.1;Database=andreja_test_UPPER;Username=test")]
+    public void ValidateConnectionStringRejectsUnsafeOrNonDisposableTarget(
+        string connectionString)
+    {
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => PostgreSqlTestDatabase.ValidateConnectionString(connectionString));
     }
 }

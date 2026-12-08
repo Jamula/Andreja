@@ -6,12 +6,14 @@ using OpenAI;
 using System.ClientModel;
 using System.ClientModel.Primitives;
 using System.Diagnostics;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 using OpenAIChatClient = OpenAI.Chat.ChatClient;
 
 namespace Andreja.Adapters.Assistant.ExtensionsAi;
 
-public sealed class ExtensionsAiAssistantAdapter(
+public sealed partial class ExtensionsAiAssistantAdapter(
     AssistantProviderProfile profile,
     IChatClient client,
     long approvedExternalTotalUnits = 0) : IAdapterBoundary, IAssistantProvider
@@ -113,6 +115,9 @@ public sealed class ExtensionsAiAssistantAdapter(
         AssistantProviderProfile profile) =>
         OpenAiCompatible.OpenAiCompatibleAssistantAdapter.Validate(profile);
 
+    internal static string ProviderToolName(string toolName) =>
+        Session.ProviderToolName(toolName);
+
     private sealed class Session(
         AssistantProviderProfile profile,
         AssistantSessionRequest sessionRequest,
@@ -136,15 +141,19 @@ public sealed class ExtensionsAiAssistantAdapter(
             }
 
             var tools = ResolveTools(sessionRequest, request);
-            var options = new ChatOptions
+            var options = CreateChatOptions(profile, tools);
+            var messages = BuildMessages(request);
+            var estimatedInputUnits = EstimateInputUnits(messages, tools);
+            if (profile.MaximumInputUnits is { } maximumInputUnits
+                && estimatedInputUnits > maximumInputUnits)
             {
-                ModelId = profile.Model,
-                Tools = tools.Select(CreateToolDeclaration).Cast<AITool>().ToList(),
-            };
-            if (profile.MaximumOutputUnits is { } maximumOutputUnits
-                && maximumOutputUnits <= int.MaxValue)
-            {
-                options.MaxOutputTokens = (int)maximumOutputUnits;
+                return Failure(
+                    request.RequestId,
+                    "input-limit-exceeded",
+                    "The assistant request exceeds the configured input limit.",
+                    false,
+                    profile,
+                    estimatedInputUnits);
             }
 
             using var reservation = profile.Endpoint.IsLoopback
@@ -168,8 +177,9 @@ public sealed class ExtensionsAiAssistantAdapter(
             var stopwatch = Stopwatch.StartNew();
             try
             {
+                reservation.MarkRequestStarted();
                 var response = await client.GetResponseAsync(
-                    BuildMessages(request),
+                    messages,
                     options,
                     linked.Token).ConfigureAwait(false);
                 stopwatch.Stop();
@@ -229,12 +239,13 @@ public sealed class ExtensionsAiAssistantAdapter(
                     .SelectMany(message => message.Contents)
                     .OfType<FunctionCallContent>()
                     .ToArray();
-                var toolCallsNotAllowed = functionCalls
-                    .Any(call => !tools.Any(tool =>
-                        string.Equals(tool.Name, call.Name, StringComparison.Ordinal)));
-                if (toolCallsNotAllowed)
+                if (!TryMapToolCalls(tools, functionCalls, out var toolCalls))
                 {
-                    var deniedUsage = Usage("tool-call-not-authorized", stopwatch.Elapsed);
+                    var deniedUsage = Usage(
+                        "tool-call-not-authorized",
+                        stopwatch.Elapsed,
+                        inputUnits,
+                        outputUnits);
                     OpenAiCompatible.OpenAiCompatibleMetrics.Record(deniedUsage);
                     return new(
                         request.RequestId,
@@ -259,14 +270,6 @@ public sealed class ExtensionsAiAssistantAdapter(
                     0,
                     functionCalls.Length);
                 OpenAiCompatible.OpenAiCompatibleMetrics.Record(completedUsage);
-                var toolCalls = functionCalls
-                    .Select(call => new AssistantToolCall(
-                        call.Name,
-                        (call.Arguments ?? new Dictionary<string, object?>()).ToDictionary(
-                            pair => pair.Key,
-                            pair => JsonSerializer.SerializeToElement(pair.Value),
-                            StringComparer.Ordinal)))
-                    .ToArray();
                 return new(
                     request.RequestId,
                     AssistantResponseStatus.Completed,
@@ -302,6 +305,22 @@ public sealed class ExtensionsAiAssistantAdapter(
                     usage,
                     null);
             }
+            catch (Exception exception) when (
+                exception is HttpRequestException or IOException)
+            {
+                var usage = Usage("provider-unavailable", stopwatch.Elapsed);
+                OpenAiCompatible.OpenAiCompatibleMetrics.Record(usage);
+                return new(
+                    request.RequestId,
+                    AssistantResponseStatus.Failed,
+                    null,
+                    [],
+                    usage,
+                    new(
+                        "provider-unavailable",
+                        "The assistant provider could not be reached.",
+                        true));
+            }
         }
 
         public async IAsyncEnumerable<AssistantStreamUpdate> CompleteStreamingAsync(
@@ -319,6 +338,28 @@ public sealed class ExtensionsAiAssistantAdapter(
 
             var tools = ResolveTools(sessionRequest, request);
             var options = CreateChatOptions(profile, tools);
+            var messages = BuildMessages(request);
+            var estimatedInputUnits = EstimateInputUnits(messages, tools);
+            if (profile.MaximumInputUnits is { } maximumInputUnits
+                && estimatedInputUnits > maximumInputUnits)
+            {
+                var failure = Failure(
+                    request.RequestId,
+                    "input-limit-exceeded",
+                    "The assistant request exceeds the configured input limit.",
+                    false,
+                    profile,
+                    estimatedInputUnits);
+                yield return new(
+                    failure.RequestId,
+                    null,
+                    [],
+                    true,
+                    failure.Status,
+                    failure.Usage,
+                    failure.Failure);
+                yield break;
+            }
             using var timeout = new CancellationTokenSource(profile.Timeout);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -350,11 +391,66 @@ public sealed class ExtensionsAiAssistantAdapter(
             var toolCalls = new List<AssistantToolCall>();
             long? inputUnits = null;
             long? outputUnits = null;
-            await foreach (var update in client.GetStreamingResponseAsync(
-                BuildMessages(request),
+            reservation.MarkRequestStarted();
+            await foreach (var item in GetProviderStreamingUpdatesAsync(
+                messages,
                 options,
-                linked.Token).WithCancellation(linked.Token).ConfigureAwait(false))
+                linked.Token).ConfigureAwait(false))
             {
+                if (item.Error is not null)
+                {
+                    stopwatch.Stop();
+                    if (item.Error is OperationCanceledException)
+                    {
+                        var timedOut = timeout.IsCancellationRequested
+                            && !cancellationToken.IsCancellationRequested
+                            && !sessionCancellation.IsCancellationRequested;
+                        var usage = Usage(
+                            timedOut ? "provider-timeout" : "cancelled",
+                            stopwatch.Elapsed);
+                        OpenAiCompatible.OpenAiCompatibleMetrics.Record(usage);
+                        yield return new(
+                            request.RequestId,
+                            null,
+                            [],
+                            true,
+                            timedOut
+                                ? AssistantResponseStatus.Failed
+                                : AssistantResponseStatus.Cancelled,
+                            usage,
+                            timedOut
+                                ? new(
+                                    "provider-timeout",
+                                    "The assistant provider timed out.",
+                                    true)
+                                : null);
+                        yield break;
+                    }
+
+                    if (item.Error is HttpRequestException or IOException)
+                    {
+                        var usage = Usage("provider-unavailable", stopwatch.Elapsed);
+                        OpenAiCompatible.OpenAiCompatibleMetrics.Record(usage);
+                        yield return new(
+                            request.RequestId,
+                            null,
+                            [],
+                            true,
+                            AssistantResponseStatus.Failed,
+                            usage,
+                            new(
+                                "provider-unavailable",
+                                "The assistant provider could not be reached.",
+                                true));
+                        yield break;
+                    }
+
+                    throw new UnreachableException();
+                }
+
+                var update = item.Update
+                    ?? throw new InvalidOperationException(
+                        "The provider stream returned an empty update.");
                 foreach (var usage in update.Contents.OfType<UsageContent>())
                 {
                     inputUnits = usage.Details.InputTokenCount;
@@ -362,8 +458,7 @@ public sealed class ExtensionsAiAssistantAdapter(
                 }
 
                 var functionCalls = update.Contents.OfType<FunctionCallContent>().ToArray();
-                if (functionCalls.Any(call => !tools.Any(tool =>
-                        string.Equals(tool.Name, call.Name, StringComparison.Ordinal))))
+                if (!TryMapToolCalls(tools, functionCalls, out var updateCalls))
                 {
                     var denied = Failure(
                         request.RequestId,
@@ -382,7 +477,6 @@ public sealed class ExtensionsAiAssistantAdapter(
                     yield break;
                 }
 
-                var updateCalls = functionCalls.Select(ToAssistantToolCall).ToArray();
                 toolCalls.AddRange(updateCalls);
                 if (!string.IsNullOrEmpty(update.Text) || updateCalls.Length > 0)
                 {
@@ -457,6 +551,80 @@ public sealed class ExtensionsAiAssistantAdapter(
                 finalUsage,
                 null);
         }
+
+        private async IAsyncEnumerable<ProviderStreamItem> GetProviderStreamingUpdatesAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions options,
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            IAsyncEnumerator<ChatResponseUpdate>? enumerator = null;
+            Exception? startError = null;
+            try
+            {
+                enumerator = client.GetStreamingResponseAsync(
+                        messages,
+                        options,
+                        cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
+            }
+            catch (Exception exception) when (
+                exception is OperationCanceledException
+                    or HttpRequestException
+                    or IOException)
+            {
+                startError = exception;
+            }
+
+            if (startError is not null)
+            {
+                yield return new(null, startError);
+                yield break;
+            }
+
+            var activeEnumerator = enumerator!;
+            try
+            {
+                while (true)
+                {
+                    var hasUpdate = false;
+                    Exception? moveError = null;
+                    try
+                    {
+                        hasUpdate = await activeEnumerator.MoveNextAsync()
+                            .ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (
+                        exception is OperationCanceledException
+                            or HttpRequestException
+                            or IOException)
+                    {
+                        moveError = exception;
+                    }
+
+                    if (moveError is not null)
+                    {
+                        yield return new(null, moveError);
+                        yield break;
+                    }
+
+                    if (!hasUpdate)
+                    {
+                        yield break;
+                    }
+
+                    yield return new(activeEnumerator.Current, null);
+                }
+            }
+            finally
+            {
+                await activeEnumerator.DisposeAsync().ConfigureAwait(false);
+            }
+        }
+
+        private sealed record ProviderStreamItem(
+            ChatResponseUpdate? Update,
+            Exception? Error);
 
         public ValueTask CancelAsync(CancellationToken cancellationToken)
         {
@@ -535,7 +703,10 @@ public sealed class ExtensionsAiAssistantAdapter(
                     .ToArray(),
                 ["additionalProperties"] = false,
             });
-            return AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, schema);
+            return AIFunctionFactory.CreateDeclaration(
+                ProviderToolName(tool.Name),
+                tool.Description,
+                schema);
         }
 
         private static ChatOptions CreateChatOptions(
@@ -546,8 +717,8 @@ public sealed class ExtensionsAiAssistantAdapter(
                 ModelId = profile.Model,
                 Tools = tools.Select(CreateToolDeclaration).Cast<AITool>().ToList(),
                 MaxOutputTokens =
-                    profile.MaximumOutputUnits is { } units && units <= int.MaxValue
-                        ? (int)units
+                    profile.MaximumOutputUnits is { } units
+                        ? (int)Math.Min(units, int.MaxValue)
                         : null,
             };
 
@@ -571,15 +742,116 @@ public sealed class ExtensionsAiAssistantAdapter(
             return messages;
         }
 
-        private static AssistantToolCall ToAssistantToolCall(
-            FunctionCallContent call) =>
-            new(
-                call.Name,
-                (call.Arguments ?? new Dictionary<string, object?>())
+        private static bool TryMapToolCalls(
+            IReadOnlyList<ToolDefinition> tools,
+            IEnumerable<FunctionCallContent> calls,
+            out AssistantToolCall[] mapped)
+        {
+            var byName = tools.ToDictionary(
+                tool => ProviderToolName(tool.Name),
+                tool => tool,
+                StringComparer.Ordinal);
+            var result = new List<AssistantToolCall>();
+            foreach (var call in calls)
+            {
+                if (!byName.TryGetValue(call.Name, out var tool))
+                {
+                    mapped = [];
+                    return false;
+                }
+
+                var arguments = (call.Arguments ?? new Dictionary<string, object?>())
                     .ToDictionary(
                         pair => pair.Key,
                         pair => JsonSerializer.SerializeToElement(pair.Value),
-                        StringComparer.Ordinal));
+                        StringComparer.Ordinal);
+                if (!ValidateArguments(tool, arguments))
+                {
+                    mapped = [];
+                    return false;
+                }
+
+                result.Add(new(tool.Name, arguments));
+            }
+
+            mapped = result.ToArray();
+            return true;
+        }
+
+        internal static string ProviderToolName(string toolName)
+        {
+            ArgumentException.ThrowIfNullOrWhiteSpace(toolName);
+            var digest = Convert.ToHexStringLower(
+                SHA256.HashData(Encoding.UTF8.GetBytes(toolName)));
+            return $"a_{digest[..62]}";
+        }
+
+        private static bool ValidateArguments(
+            ToolDefinition tool,
+            IReadOnlyDictionary<string, JsonElement> arguments)
+        {
+            if (arguments.Keys.Any(name =>
+                    !tool.InputSchema.Any(field =>
+                        string.Equals(field.Name, name, StringComparison.Ordinal))))
+            {
+                return false;
+            }
+
+            foreach (var field in tool.InputSchema)
+            {
+                if (!arguments.TryGetValue(field.Name, out var value))
+                {
+                    if (field.Required)
+                    {
+                        return false;
+                    }
+
+                    continue;
+                }
+
+                var matches = field.Kind switch
+                {
+                    ToolValueKind.Text => value.ValueKind == JsonValueKind.String,
+                    ToolValueKind.Numeric => value.ValueKind == JsonValueKind.Number,
+                    ToolValueKind.Logical =>
+                        value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+                    ToolValueKind.Structured => value.ValueKind == JsonValueKind.Object,
+                    ToolValueKind.Sequence => value.ValueKind == JsonValueKind.Array,
+                    _ => false,
+                };
+                if (!matches)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        private static long EstimateInputUnits(
+            IEnumerable<ChatMessage> messages,
+            IReadOnlyList<ToolDefinition> tools)
+        {
+            var serializedMessages = JsonSerializer.Serialize(
+                messages.Select(message => new
+                {
+                    role = message.Role.ToString(),
+                    content = message.Text,
+                }));
+            var serializedTools = JsonSerializer.Serialize(
+                tools.Select(tool =>
+                    new
+                    {
+                        Name = ProviderToolName(tool.Name),
+                        tool.Description,
+                        tool.InputSchema,
+                    }));
+            var bytes = Encoding.UTF8.GetByteCount(serializedTools)
+                + Encoding.UTF8.GetByteCount(serializedMessages)
+                + 1024L;
+            return Math.Max(1, (bytes + 3L) / 4L);
+        }
+
     }
 
     private static long ValidateApprovedExternalTotalUnits(long units) =>
@@ -605,9 +877,16 @@ public sealed class ExtensionsAiAssistantAdapter(
     private static bool InputOrOutputLimitExceeded(
         AssistantProviderProfile profile,
         long? inputUnits,
-        long? outputUnits) =>
-        inputUnits > profile.MaximumInputUnits
-        || outputUnits > profile.MaximumOutputUnits;
+        long? outputUnits)
+    {
+        if (inputUnits is < 0 || outputUnits is < 0)
+        {
+            return true;
+        }
+
+        return inputUnits > profile.MaximumInputUnits
+            || outputUnits > profile.MaximumOutputUnits;
+    }
 
     private static long SumUnits(long? inputUnits, long? outputUnits) =>
         checked((inputUnits ?? 0) + (outputUnits ?? 0));
@@ -617,12 +896,13 @@ public sealed class ExtensionsAiAssistantAdapter(
         string code,
         string message,
         bool isTransient,
-        AssistantProviderProfile profile)
+        AssistantProviderProfile profile,
+        long? inputUnits = null)
     {
         var usage = new AssistantUsage(
             "microsoft-extensions-ai",
             profile.Model,
-            null,
+            inputUnits,
             null,
             TimeSpan.Zero,
             code,

@@ -23,6 +23,15 @@ public interface IOpenLoopsTaskStore
         DateTimeOffset occurredAt,
         CancellationToken cancellationToken = default);
 
+    Task<TaskMutationResult> CompleteWithSuccessorAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        OpenLoopTask? successor,
+        CancellationToken cancellationToken = default);
+
     Task<TaskMutationResult> UpdateAsync(
         TenantPrincipalContext context,
         Guid taskId,

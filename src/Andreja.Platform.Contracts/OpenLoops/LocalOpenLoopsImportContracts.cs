@@ -12,7 +12,8 @@ public sealed record LocalOpenLoopsImportItem(
     IReadOnlyList<string> Tags,
     string? RecurrenceRule,
     string SourceKind,
-    string SourceReference);
+    string SourceReference,
+    RecurringTaskSchedule? Recurrence = null);
 
 public interface ILocalOpenLoopsImportParser
 {

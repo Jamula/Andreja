@@ -2,6 +2,7 @@ using Andreja.Platform.Contracts.OpenLoops;
 using Ical.Net.CalendarComponents;
 using Ical.Net.DataTypes;
 using Ical.Net.Evaluation;
+using NodaTime;
 
 namespace Andreja.Adapters.OpenLoops;
 
@@ -10,15 +11,101 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
     public DateTimeOffset? GetNextOccurrence(
         string recurrenceRule,
         DateTimeOffset dueAt,
+        CancellationToken cancellationToken = default) =>
+        PlanNextOccurrence(
+            new(recurrenceRule, dueAt),
+            dueAt,
+            cancellationToken)?.NextDueAt;
+
+    public RecurringTaskPlan? PlanNextOccurrence(
+        RecurringTaskSchedule schedule,
+        DateTimeOffset completedDueAt,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(recurrenceRule);
+        ArgumentNullException.ThrowIfNull(schedule);
         cancellationToken.ThrowIfCancellationRequested();
+        var rule = ParseRecurrenceRule(schedule.RecurrenceRule);
+        var zone = ResolveTimeZone(schedule.TimeZoneId);
+        var start = ToCalendarDateTime(schedule.SeriesStartAt, zone);
+        var after = ToCalendarDateTime(
+            completedDueAt.ToUniversalTime().AddTicks(1),
+            zone);
 
-        RecurrencePattern rule;
+        if (rule.Count is null && rule.Until is null)
+        {
+            rule.Until = new(
+                completedDueAt.ToUniversalTime().UtcDateTime.AddYears(10),
+                true);
+        }
+
+        var calendarEvent = new CalendarEvent
+        {
+            DtStart = start,
+            RecurrenceRule = rule,
+        };
+        var options = new EvaluationOptions
+        {
+            MaxUnmatchedIncrementsLimit = 5000,
+        };
+        var completedUtc = completedDueAt.ToUniversalTime().UtcDateTime;
+        var expectedLocalTimeTicks = zone is null
+            ? (long?)null
+            : Instant.FromDateTimeOffset(schedule.SeriesStartAt)
+                .InZone(zone)
+                .LocalDateTime
+                .TimeOfDay
+                .TickOfDay;
+        var preservesSourceWallTime =
+            zone is not null
+            && rule.ByHour.Count == 0
+            && rule.ByMinute.Count == 0
+            && rule.BySecond.Count == 0;
+        foreach (var occurrence in calendarEvent.GetOccurrences(after, options))
+        {
+            if (preservesSourceWallTime
+                && occurrence.Period.StartTime.Value.TimeOfDay.Ticks
+                    != expectedLocalTimeTicks)
+            {
+                throw new ArgumentException(
+                    "The recurrence produces a nonexistent or shifted local time.");
+            }
+
+            var candidate = ConvertOccurrence(
+                occurrence.Period.StartTime,
+                zone);
+            if (candidate.UtcDateTime > completedUtc)
+            {
+                return new(candidate, schedule);
+            }
+        }
+
+        return null;
+    }
+
+    public void ValidateRecurrence(
+        RecurringTaskSchedule schedule,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(schedule);
+        cancellationToken.ThrowIfCancellationRequested();
+        _ = ParseRecurrenceRule(schedule.RecurrenceRule);
+        var zone = ResolveTimeZone(schedule.TimeZoneId);
+        _ = ToCalendarDateTime(schedule.SeriesStartAt, zone);
+    }
+
+    internal static RecurrencePattern ParseRecurrenceRule(string recurrenceRule)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(recurrenceRule);
+        if (recurrenceRule.Trim().Length > 512)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(recurrenceRule),
+                "The recurrence rule cannot exceed 512 characters.");
+        }
+
         try
         {
-            rule = new(recurrenceRule.Trim());
+            return new(recurrenceRule.Trim());
         }
         catch (Exception exception) when (
             exception is ArgumentException or FormatException)
@@ -28,29 +115,57 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
                 nameof(recurrenceRule),
                 exception);
         }
+    }
 
-        var utcDue = dueAt.ToUniversalTime();
-        if (rule.Count is null && rule.Until is null)
+    private static DateTimeZone? ResolveTimeZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
         {
-            rule.Until = new(utcDue.UtcDateTime.AddYears(10), true);
+            return null;
         }
 
-        var calendarEvent = new CalendarEvent
+        return DateTimeZoneProviders.Tzdb.GetZoneOrNull(timeZoneId.Trim())
+            ?? throw new ArgumentException(
+                "The task recurrence timezone must be a known IANA timezone.",
+                nameof(timeZoneId));
+    }
+
+    private static CalDateTime ToCalendarDateTime(
+        DateTimeOffset instant,
+        DateTimeZone? zone)
+    {
+        var utc = instant.ToUniversalTime();
+        if (zone is null)
         {
-            DtStart = new(utcDue.UtcDateTime, true),
-            RecurrenceRule = rule,
-        };
-        var afterDue = new CalDateTime(utcDue.UtcDateTime.AddTicks(1), true);
-        var options = new EvaluationOptions
+            return new(utc.UtcDateTime, true);
+        }
+
+        var local = Instant.FromDateTimeOffset(utc).InZone(zone).LocalDateTime;
+        return new(local.ToDateTimeUnspecified(), zone.Id);
+    }
+
+    private static DateTimeOffset ConvertOccurrence(
+        CalDateTime occurrence,
+        DateTimeZone? zone)
+    {
+        if (zone is null)
         {
-            MaxUnmatchedIncrementsLimit = 5000,
-        };
-        var next = calendarEvent
-            .GetOccurrences(afterDue, options)
-            .Select(occurrence => occurrence.Period.StartTime.AsUtc)
-            .FirstOrDefault(candidate => candidate > utcDue.UtcDateTime);
-        return next == default
-            ? null
-            : new(next, TimeSpan.Zero);
+            return new(occurrence.AsUtc, TimeSpan.Zero);
+        }
+
+        try
+        {
+            return zone.AtStrictly(
+                    LocalDateTime.FromDateTime(occurrence.Value))
+                .ToDateTimeOffset()
+                .ToUniversalTime();
+        }
+        catch (Exception exception) when (
+            exception is SkippedTimeException or AmbiguousTimeException)
+        {
+            throw new ArgumentException(
+                "The recurrence produces an ambiguous or nonexistent local time.",
+                exception);
+        }
     }
 }
