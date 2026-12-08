@@ -743,6 +743,13 @@ public sealed class OpenLoopsApiIntegrationTests
             CancellationToken cancellationToken = default) =>
             inner.ProposeAsync(message, cancellationToken);
 
+        public Task<LocalImportResponse> ImportLocalAsync(
+            string fileName,
+            string contentType,
+            ReadOnlyMemory<byte> content,
+            CancellationToken cancellationToken = default) =>
+            inner.ImportLocalAsync(fileName, contentType, content, cancellationToken);
+
         public async Task<ProposalOutcomeDto> ConfirmAsync(
             Guid proposalId,
             long expectedVersion,
@@ -770,6 +777,31 @@ public sealed class OpenLoopsApiIntegrationTests
             string idempotencyKey,
             CancellationToken cancellationToken = default) =>
             inner.CompleteAsync(taskId, expectedVersion, idempotencyKey, cancellationToken);
+
+        public Task<TaskMutationOutcomeDto> CreateManualAsync(
+            ManualTaskRequest request,
+            CancellationToken cancellationToken = default) =>
+            inner.CreateManualAsync(request, cancellationToken);
+
+        public Task<TaskMutationOutcomeDto> UpdateAsync(
+            Guid taskId,
+            UpdateTaskRequest request,
+            CancellationToken cancellationToken = default) =>
+            inner.UpdateAsync(taskId, request, cancellationToken);
+
+        public Task<TaskMutationOutcomeDto> ReopenAsync(
+            Guid taskId,
+            long expectedVersion,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            inner.ReopenAsync(taskId, expectedVersion, idempotencyKey, cancellationToken);
+
+        public Task<TaskMutationOutcomeDto> WaitAsync(
+            Guid taskId,
+            long expectedVersion,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            inner.WaitAsync(taskId, expectedVersion, idempotencyKey, cancellationToken);
 
         public Task<TaskMutationOutcomeDto> DeleteAsync(
             Guid taskId,
@@ -888,6 +920,13 @@ public sealed class OpenLoopsWebApplicationFactory : WebApplicationFactory<Progr
             CancellationToken cancellationToken = default) =>
             throw new NotSupportedException();
 
+        public Task<LocalImportResponse> ImportLocalAsync(
+            string fileName,
+            string contentType,
+            ReadOnlyMemory<byte> content,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
         public Task<ProposalOutcomeDto> ConfirmAsync(
             Guid proposalId,
             long expectedVersion,
@@ -896,6 +935,31 @@ public sealed class OpenLoopsWebApplicationFactory : WebApplicationFactory<Progr
             throw new NotSupportedException();
 
         public Task<TaskMutationOutcomeDto> CompleteAsync(
+            Guid taskId,
+            long expectedVersion,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<TaskMutationOutcomeDto> CreateManualAsync(
+            ManualTaskRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<TaskMutationOutcomeDto> UpdateAsync(
+            Guid taskId,
+            UpdateTaskRequest request,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<TaskMutationOutcomeDto> ReopenAsync(
+            Guid taskId,
+            long expectedVersion,
+            string idempotencyKey,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public Task<TaskMutationOutcomeDto> WaitAsync(
             Guid taskId,
             long expectedVersion,
             string idempotencyKey,

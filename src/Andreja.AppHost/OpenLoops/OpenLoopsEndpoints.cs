@@ -91,6 +91,117 @@ public static class OpenLoopsEndpoints
                 : SafeFailure(result.ErrorCode);
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
+        group.MapPost("/imports/local", async (
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            if (!httpContext.Request.HasFormContentType
+                || httpContext.Request.ContentLength > 2 * 1024 * 1024)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-import",
+                    "Submit one .md, .markdown, .ics, or .eml file up to 1 MiB."));
+            }
+
+            var form = await httpContext.Request.ReadFormAsync(cancellationToken);
+            if (form.Files.Count != 1
+                || form.Files[0].Length is <= 0 or > 1024 * 1024)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-import",
+                    "Submit exactly one local file up to 1 MiB."));
+            }
+
+            var file = form.Files[0];
+            await using var content = new MemoryStream();
+            await file.CopyToAsync(content, cancellationToken);
+            try
+            {
+                var proposals = await application.ImportLocalAsync(
+                    TaskRequestContext.Require(httpContext),
+                    new(
+                        file.FileName,
+                        file.ContentType,
+                        content.ToArray()),
+                    cancellationToken);
+                return Results.Ok(new LocalImportResponse(
+                    proposals.Select(ToDto).ToArray(),
+                    "Imported proposals require individual confirmation. Nothing was saved."));
+            }
+            catch (InvalidDataException exception)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-import",
+                    exception.Message));
+            }
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/tasks/manual", async (
+            ManualTaskRequest request,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var validation = ValidateTaskInput(
+                request.TaskId,
+                request.IdempotencyKey,
+                request.Title,
+                request.Tags,
+                request.RecurrenceRule);
+            if (validation is not null)
+            {
+                return Results.BadRequest(validation);
+            }
+
+            var result = await application.CreateManualAsync(
+                TaskRequestContext.Require(httpContext),
+                request.TaskId,
+                new(
+                    request.Title,
+                    request.Details,
+                    request.DueAt,
+                    request.Tags,
+                    request.RecurrenceRule),
+                request.IdempotencyKey,
+                cancellationToken);
+            return MutationResult(result);
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPut("/tasks/{taskId:guid}", async (
+            Guid taskId,
+            UpdateTaskRequest request,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var validation = ValidateTaskInput(
+                taskId,
+                request.IdempotencyKey,
+                request.Title,
+                request.Tags,
+                request.RecurrenceRule);
+            if (validation is not null || request.ExpectedVersion < 1)
+            {
+                return Results.BadRequest(validation
+                    ?? new ApiErrorDto("invalid-request", "A valid version is required."));
+            }
+
+            var result = await application.UpdateAsync(
+                TaskRequestContext.Require(httpContext),
+                taskId,
+                request.ExpectedVersion,
+                new(
+                    request.Title,
+                    request.Details,
+                    request.DueAt,
+                    request.Tags,
+                    request.RecurrenceRule),
+                request.IdempotencyKey,
+                cancellationToken);
+            return MutationResult(result);
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
         group.MapGet("/proposals/{proposalId:guid}", async (
             Guid proposalId,
             HttpContext httpContext,
@@ -152,6 +263,50 @@ public static class OpenLoopsEndpoints
             }
 
             var result = await application.CompleteAsync(
+                TaskRequestContext.Require(httpContext),
+                taskId,
+                request.ExpectedVersion,
+                request.IdempotencyKey,
+                cancellationToken);
+            return MutationResult(result);
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/tasks/{taskId:guid}/reopen", async (
+            Guid taskId,
+            CompleteTaskRequest request,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var validation = ValidateMutation(request.ExpectedVersion, request.IdempotencyKey);
+            if (validation is not null)
+            {
+                return Results.BadRequest(validation);
+            }
+
+            var result = await application.ReopenAsync(
+                TaskRequestContext.Require(httpContext),
+                taskId,
+                request.ExpectedVersion,
+                request.IdempotencyKey,
+                cancellationToken);
+            return MutationResult(result);
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/tasks/{taskId:guid}/wait", async (
+            Guid taskId,
+            CompleteTaskRequest request,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var validation = ValidateMutation(request.ExpectedVersion, request.IdempotencyKey);
+            if (validation is not null)
+            {
+                return Results.BadRequest(validation);
+            }
+
+            var result = await application.WaitAsync(
                 TaskRequestContext.Require(httpContext),
                 taskId,
                 request.ExpectedVersion,
@@ -227,13 +382,28 @@ public static class OpenLoopsEndpoints
             task.Id,
             task.Version,
             task.Title,
-            task.Details,
+            task.DisplayDetails,
             task.DueAt,
-            task.Status == OpenLoopTaskStatus.Open ? TaskStatusDto.Open : TaskStatusDto.Completed,
+            task.Status switch
+            {
+                OpenLoopTaskStatus.Open => TaskStatusDto.Open,
+                OpenLoopTaskStatus.WaitingFor => TaskStatusDto.WaitingFor,
+                _ => TaskStatusDto.Completed,
+            },
             task.SourceKind,
             task.SourceReference,
             task.CreatedAt,
-            task.CompletedAt);
+            task.CompletedAt,
+            task.Tags,
+            task.RecurrenceRule,
+            task.GetHorizon(DateTimeOffset.UtcNow) switch
+            {
+                OpenLoopTaskHorizon.Today => TaskHorizonDto.Today,
+                OpenLoopTaskHorizon.Upcoming => TaskHorizonDto.Upcoming,
+                OpenLoopTaskHorizon.WaitingFor => TaskHorizonDto.WaitingFor,
+                OpenLoopTaskHorizon.Completed => TaskHorizonDto.Completed,
+                _ => TaskHorizonDto.Inbox,
+            });
 
     public static TaskProposalDto ToDto(Proposal proposal) =>
         new(
@@ -278,6 +448,31 @@ public static class OpenLoopsEndpoints
         version < 1 || string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length is < 8 or > 128
             ? new("invalid-request", "Version and a valid idempotency key are required.")
             : null;
+
+    private static ApiErrorDto? ValidateTaskInput(
+        Guid taskId,
+        string? idempotencyKey,
+        string? title,
+        string[] tags,
+        string? recurrenceRule)
+    {
+        if (taskId == Guid.Empty
+            || string.IsNullOrWhiteSpace(idempotencyKey)
+            || idempotencyKey.Length is < 8 or > 128
+            || string.IsNullOrWhiteSpace(title)
+            || title.Trim().Length > 200
+            || tags.Length > 12
+            || tags.Any(tag => string.IsNullOrWhiteSpace(tag)
+                || tag.Length > 32)
+            || recurrenceRule?.Length > 512)
+        {
+            return new(
+                "invalid-request",
+                "Task ID, title, idempotency key, tags, and recurrence must be valid.");
+        }
+
+        return null;
+    }
 
     private static IResult SafeFailure(string code)
     {

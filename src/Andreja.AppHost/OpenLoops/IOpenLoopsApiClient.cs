@@ -12,6 +12,12 @@ public interface IOpenLoopsApiClient
         string message,
         CancellationToken cancellationToken = default);
 
+    Task<LocalImportResponse> ImportLocalAsync(
+        string fileName,
+        string contentType,
+        ReadOnlyMemory<byte> content,
+        CancellationToken cancellationToken = default);
+
     Task<ProposalOutcomeDto> ConfirmAsync(
         Guid proposalId,
         long expectedVersion,
@@ -19,6 +25,27 @@ public interface IOpenLoopsApiClient
         CancellationToken cancellationToken = default);
 
     Task<TaskMutationOutcomeDto> CompleteAsync(
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationOutcomeDto> CreateManualAsync(
+        ManualTaskRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationOutcomeDto> UpdateAsync(
+        Guid taskId,
+        UpdateTaskRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationOutcomeDto> ReopenAsync(
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default);
+
+    Task<TaskMutationOutcomeDto> WaitAsync(
         Guid taskId,
         long expectedVersion,
         string idempotencyKey,

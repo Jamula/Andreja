@@ -57,6 +57,47 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             new AssistantTaskRequest { Message = message },
             cancellationToken);
 
+    public async Task<LocalImportResponse> ImportLocalAsync(
+        string fileName,
+        string contentType,
+        ReadOnlyMemory<byte> content,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(fileName)
+            || string.IsNullOrWhiteSpace(contentType)
+            || content.IsEmpty
+            || content.Length > 1024 * 1024)
+        {
+            throw new OpenLoopsApiException(
+                "invalid-import",
+                "Select one supported local file up to 1 MiB.");
+        }
+
+        antiforgeryToken ??= await GetAntiforgeryTokenAsync(cancellationToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/imports/local");
+        request.Headers.Add(OpenLoopsApi.AntiforgeryHeader, antiforgeryToken);
+        using var form = new MultipartFormDataContent();
+        using var file = new ByteArrayContent(content.ToArray());
+        file.Headers.ContentType = new(contentType);
+        form.Add(file, "file", Path.GetFileName(fileName));
+        request.Content = form;
+
+        using var response = await SendAuthenticatedAsync(request, cancellationToken);
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            antiforgeryToken = null;
+        }
+
+        await EnsureSuccessAsync(response, cancellationToken);
+        return await response.Content.ReadFromJsonAsync<LocalImportResponse>(
+                cancellationToken: cancellationToken)
+            ?? throw new OpenLoopsApiException(
+                "invalid-response",
+                "The local import response was empty.");
+    }
+
     public Task<ProposalOutcomeDto> ConfirmAsync(
         Guid proposalId,
         long expectedVersion,
@@ -80,6 +121,55 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         SendAsync<TaskMutationOutcomeDto>(
             HttpMethod.Post,
             $"{OpenLoopsApi.RoutePrefix}/tasks/{taskId:D}/complete",
+            new CompleteTaskRequest
+            {
+                ExpectedVersion = expectedVersion,
+                IdempotencyKey = idempotencyKey,
+            },
+            cancellationToken);
+
+    public Task<TaskMutationOutcomeDto> CreateManualAsync(
+        ManualTaskRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<TaskMutationOutcomeDto>(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/manual",
+            request,
+            cancellationToken);
+
+    public Task<TaskMutationOutcomeDto> UpdateAsync(
+        Guid taskId,
+        UpdateTaskRequest request,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<TaskMutationOutcomeDto>(
+            HttpMethod.Put,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{taskId:D}",
+            request,
+            cancellationToken);
+
+    public Task<TaskMutationOutcomeDto> ReopenAsync(
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<TaskMutationOutcomeDto>(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{taskId:D}/reopen",
+            new CompleteTaskRequest
+            {
+                ExpectedVersion = expectedVersion,
+                IdempotencyKey = idempotencyKey,
+            },
+            cancellationToken);
+
+    public Task<TaskMutationOutcomeDto> WaitAsync(
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default) =>
+        SendAsync<TaskMutationOutcomeDto>(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{taskId:D}/wait",
             new CompleteTaskRequest
             {
                 ExpectedVersion = expectedVersion,

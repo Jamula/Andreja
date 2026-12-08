@@ -37,10 +37,70 @@ public sealed record CompleteTaskRequest
     public required string IdempotencyKey { get; init; }
 }
 
+public sealed record ManualTaskRequest
+{
+    public required Guid TaskId { get; init; }
+
+    [Required]
+    [StringLength(200, MinimumLength = 1)]
+    public required string Title { get; init; }
+
+    [StringLength(3600)]
+    public string? Details { get; init; }
+
+    public DateTimeOffset? DueAt { get; init; }
+
+    [MaxLength(12)]
+    public string[] Tags { get; init; } = [];
+
+    [StringLength(512)]
+    public string? RecurrenceRule { get; init; }
+
+    [Required]
+    [StringLength(128, MinimumLength = 8)]
+    public required string IdempotencyKey { get; init; }
+}
+
+public sealed record UpdateTaskRequest
+{
+    [Range(1, long.MaxValue)]
+    public required long ExpectedVersion { get; init; }
+
+    [Required]
+    [StringLength(200, MinimumLength = 1)]
+    public required string Title { get; init; }
+
+    [StringLength(3600)]
+    public string? Details { get; init; }
+
+    public DateTimeOffset? DueAt { get; init; }
+
+    [MaxLength(12)]
+    public string[] Tags { get; init; } = [];
+
+    [StringLength(512)]
+    public string? RecurrenceRule { get; init; }
+
+    [Required]
+    [StringLength(128, MinimumLength = 8)]
+    public required string IdempotencyKey { get; init; }
+}
+
 [JsonConverter(typeof(JsonStringEnumConverter<TaskStatusDto>))]
 public enum TaskStatusDto
 {
     Open,
+    Completed,
+    WaitingFor,
+}
+
+[JsonConverter(typeof(JsonStringEnumConverter<TaskHorizonDto>))]
+public enum TaskHorizonDto
+{
+    Inbox,
+    Today,
+    Upcoming,
+    WaitingFor,
     Completed,
 }
 
@@ -54,7 +114,10 @@ public sealed record TaskDto(
     string SourceKind,
     string SourceReference,
     DateTimeOffset CreatedAt,
-    DateTimeOffset? CompletedAt);
+    DateTimeOffset? CompletedAt,
+    IReadOnlyList<string> Tags,
+    string? RecurrenceRule,
+    TaskHorizonDto Horizon);
 
 public sealed record ProposalPolicyDto(
     string Purpose,
@@ -80,6 +143,10 @@ public sealed record AssistantTaskResponse(
     TaskProposalDto? Proposal,
     string? Message,
     string? ErrorCode);
+
+public sealed record LocalImportResponse(
+    IReadOnlyList<TaskProposalDto> Proposals,
+    string Message);
 
 public sealed record AssistantProviderDto(
     string Provider,

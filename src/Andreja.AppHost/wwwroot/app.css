@@ -150,6 +150,37 @@ button:focus-visible, input:focus-visible, textarea:focus-visible, a:focus-visib
     padding: 0 0.85rem;
 }
 
+.field-grid {
+    display: grid;
+    gap: 0 1rem;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+
+.task-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem;
+    margin: 1rem 0;
+}
+
+.batch-proposals {
+    background: #f7f8f6;
+    border-radius: 0.75rem;
+    margin-top: 1rem;
+    padding: 1rem;
+}
+
+.filter-button[aria-pressed="true"] {
+    background: var(--accent);
+    border-color: var(--accent);
+    color: white;
+}
+
+.task-search {
+    align-items: end;
+    margin-bottom: 1rem;
+}
+
 .account-shell {
     max-width: 46rem;
 }
@@ -346,6 +377,21 @@ dd {
     margin-bottom: 0.5rem;
 }
 
+.tag-list {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin: 0.5rem 0;
+}
+
+.tag {
+    background: #f0ede4;
+    border-radius: 999px;
+    color: var(--ink);
+    font-size: 0.82rem;
+    padding: 0.2rem 0.55rem;
+}
+
 .empty-state {
     border: 2px dashed var(--border);
     border-radius: 0.75rem;
@@ -398,6 +444,10 @@ dd {
 }
 
 @media (max-width: 48rem) {
+    .field-grid {
+        grid-template-columns: 1fr;
+    }
+
     .proposal-facts {
         grid-template-columns: 1fr;
     }
