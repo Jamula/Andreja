@@ -2,19 +2,26 @@ using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Composition;
 using Andreja.Platform.Contracts.Skills;
 using Microsoft.Extensions.AI;
+using OpenAI;
+using System.ClientModel;
+using System.ClientModel.Primitives;
 using System.Diagnostics;
 using System.Text.Json;
+using OpenAIChatClient = OpenAI.Chat.ChatClient;
 
 namespace Andreja.Adapters.Assistant.ExtensionsAi;
 
 public sealed class ExtensionsAiAssistantAdapter(
     AssistantProviderProfile profile,
-    IChatClient client) : IAdapterBoundary, IAssistantProvider
+    IChatClient client,
+    long approvedExternalTotalUnits = 0) : IAdapterBoundary, IAssistantProvider
 {
     private readonly AssistantProviderProfile profile =
         OpenAiCompatible.OpenAiCompatibleAssistantAdapter.Validate(profile);
     private readonly IChatClient client =
         client ?? throw new ArgumentNullException(nameof(client));
+    private readonly OpenAiCompatible.AssistantUsageBudget externalUsageBudget =
+        new(ValidateApprovedExternalTotalUnits(approvedExternalTotalUnits));
 
     public ValueTask<AssistantProviderCapabilities> GetCapabilitiesAsync(
         CancellationToken cancellationToken)
@@ -40,14 +47,76 @@ public sealed class ExtensionsAiAssistantAdapter(
             throw new ArgumentException("A session ID is required.", nameof(request));
         }
 
-        IAssistantSession session = new Session(profile, request, client);
+        IAssistantSession session = new Session(
+            profile,
+            request,
+            client,
+            externalUsageBudget);
         return ValueTask.FromResult(session);
     }
+
+    public HttpClientHandler CreateNoRedirectHandler()
+    {
+        OpenAiCompatible.OpenAiCompatibleAssistantAdapter.Validate(profile);
+        return new()
+        {
+            AllowAutoRedirect = false,
+            UseCookies = false,
+            UseDefaultCredentials = false,
+        };
+    }
+
+    public static HttpClientHandler CreateNoRedirectHandler(
+        AssistantProviderProfile profile) =>
+        new ExtensionsAiAssistantAdapter(profile, new DisabledChatClient())
+            .CreateNoRedirectHandler();
+
+    public static IChatClient CreateLocalChatClient(
+        AssistantProviderProfile profile)
+    {
+        OpenAiCompatible.OpenAiCompatibleAssistantAdapter.Validate(profile);
+        if (!profile.Endpoint.IsLoopback
+            || profile.Endpoint.Scheme != Uri.UriSchemeHttp)
+        {
+            throw new ArgumentException(
+                "The concrete local profile requires a loopback HTTP endpoint.",
+                nameof(profile));
+        }
+
+        var httpClient = new HttpClient(CreateNoRedirectHandler(profile))
+        {
+            Timeout = profile.Timeout,
+        };
+        try
+        {
+            var options = new OpenAIClientOptions
+            {
+                Endpoint = profile.Endpoint,
+                Transport = new HttpClientPipelineTransport(httpClient),
+            };
+            var chatClient = new OpenAIChatClient(
+                profile.Model,
+                new ApiKeyCredential("local-loopback-only"),
+                options).AsIChatClient();
+            return new OwnedChatClient(chatClient, httpClient);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or InvalidOperationException)
+        {
+            httpClient.Dispose();
+            throw;
+        }
+    }
+
+    public static AssistantProviderProfile ValidateProfile(
+        AssistantProviderProfile profile) =>
+        OpenAiCompatible.OpenAiCompatibleAssistantAdapter.Validate(profile);
 
     private sealed class Session(
         AssistantProviderProfile profile,
         AssistantSessionRequest sessionRequest,
-        IChatClient client) : IAssistantSession
+        IChatClient client,
+        OpenAiCompatible.AssistantUsageBudget externalUsageBudget) : IAssistantSession
     {
         private readonly CancellationTokenSource sessionCancellation = new();
         private bool disposed;
@@ -71,6 +140,25 @@ public sealed class ExtensionsAiAssistantAdapter(
                 ModelId = profile.Model,
                 Tools = tools.Select(CreateToolDeclaration).Cast<AITool>().ToList(),
             };
+            if (profile.MaximumOutputUnits is { } maximumOutputUnits
+                && maximumOutputUnits <= int.MaxValue)
+            {
+                options.MaxOutputTokens = (int)maximumOutputUnits;
+            }
+
+            using var reservation = profile.Endpoint.IsLoopback
+                ? OpenAiCompatible.AssistantUsageReservation.Unmetered
+                : externalUsageBudget.TryReserve(MaximumReservedUnits(profile));
+            if (reservation is null)
+            {
+                return Failure(
+                    request.RequestId,
+                    "external-usage-budget-exhausted",
+                    "The approved external assistant budget has no remaining capacity.",
+                    false,
+                    profile);
+            }
+
             using var timeout = new CancellationTokenSource(profile.Timeout);
             using var linked = CancellationTokenSource.CreateLinkedTokenSource(
                 cancellationToken,
@@ -85,20 +173,92 @@ public sealed class ExtensionsAiAssistantAdapter(
                     linked.Token).ConfigureAwait(false);
                 stopwatch.Stop();
 
-                var usage = new AssistantUsage(
+                var inputUnits = response.Usage?.InputTokenCount;
+                var outputUnits = response.Usage?.OutputTokenCount;
+                if (!profile.Endpoint.IsLoopback
+                    && (inputUnits is null || outputUnits is null))
+                {
+                    var missingUsage = new AssistantUsage(
+                        "microsoft-extensions-ai",
+                        response.ModelId ?? profile.Model,
+                        inputUnits,
+                        outputUnits,
+                        stopwatch.Elapsed,
+                        "usage-unavailable",
+                        0,
+                        0);
+                    OpenAiCompatible.OpenAiCompatibleMetrics.Record(missingUsage);
+                    return new(
+                        request.RequestId,
+                        AssistantResponseStatus.Failed,
+                        null,
+                        [],
+                        missingUsage,
+                        new(
+                            "usage-unavailable",
+                            "The external assistant did not report reconcilable usage.",
+                            false));
+                }
+
+                if (InputOrOutputLimitExceeded(profile, inputUnits, outputUnits))
+                {
+                    var exceededUsage = new AssistantUsage(
+                        "microsoft-extensions-ai",
+                        response.ModelId ?? profile.Model,
+                        inputUnits,
+                        outputUnits,
+                        stopwatch.Elapsed,
+                        "usage-limit-exceeded",
+                        0,
+                        0);
+                    OpenAiCompatible.OpenAiCompatibleMetrics.Record(exceededUsage);
+                    return new(
+                        request.RequestId,
+                        AssistantResponseStatus.Failed,
+                        null,
+                        [],
+                        exceededUsage,
+                        new(
+                            "usage-limit-exceeded",
+                            "The assistant response exceeded the configured input or output limit.",
+                            false));
+                }
+
+                var functionCalls = response.Messages
+                    .SelectMany(message => message.Contents)
+                    .OfType<FunctionCallContent>()
+                    .ToArray();
+                var toolCallsNotAllowed = functionCalls
+                    .Any(call => !tools.Any(tool =>
+                        string.Equals(tool.Name, call.Name, StringComparison.Ordinal)));
+                if (toolCallsNotAllowed)
+                {
+                    var deniedUsage = Usage("tool-call-not-authorized", stopwatch.Elapsed);
+                    OpenAiCompatible.OpenAiCompatibleMetrics.Record(deniedUsage);
+                    return new(
+                        request.RequestId,
+                        AssistantResponseStatus.Failed,
+                        null,
+                        [],
+                        deniedUsage,
+                        new(
+                            "tool-call-not-authorized",
+                            "The assistant returned a tool call outside the request allowlist.",
+                            false));
+                }
+
+                reservation.Commit(SumUnits(inputUnits, outputUnits));
+                var completedUsage = new AssistantUsage(
                     "microsoft-extensions-ai",
                     response.ModelId ?? profile.Model,
-                    response.Usage?.InputTokenCount,
-                    response.Usage?.OutputTokenCount,
+                    inputUnits,
+                    outputUnits,
                     stopwatch.Elapsed,
                     "completed",
                     0,
-                    response.Messages.SelectMany(message => message.Contents)
-                        .Count(content => content is FunctionCallContent));
-                OpenAiCompatible.OpenAiCompatibleMetrics.Record(usage);
-                var toolCalls = response.Messages
-                    .SelectMany(message => message.Contents)
-                    .OfType<FunctionCallContent>()
+                    functionCalls.Length);
+                OpenAiCompatible.OpenAiCompatibleMetrics.Record(completedUsage);
+                var toolCalls = functionCalls
                     .Select(call => new AssistantToolCall(
                         call.Name,
                         (call.Arguments ?? new Dictionary<string, object?>()).ToDictionary(
@@ -111,7 +271,7 @@ public sealed class ExtensionsAiAssistantAdapter(
                     AssistantResponseStatus.Completed,
                     response.Text,
                     toolCalls,
-                    usage,
+                    completedUsage,
                     null);
             }
             catch (OperationCanceledException) when (
@@ -216,6 +376,114 @@ public sealed class ExtensionsAiAssistantAdapter(
                 ["additionalProperties"] = false,
             });
             return AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, schema);
+        }
+    }
+
+    private static long ValidateApprovedExternalTotalUnits(long units) =>
+        units >= 0
+            ? units
+            : throw new ArgumentOutOfRangeException(
+                nameof(units),
+                "Approved external units cannot be negative.");
+
+    private static long MaximumReservedUnits(AssistantProviderProfile profile)
+    {
+        if (profile.MaximumInputUnits is not { } input
+            || profile.MaximumOutputUnits is not { } output
+            || input <= 0
+            || output <= 0)
+        {
+            return 0;
+        }
+
+        return checked(input + output);
+    }
+
+    private static bool InputOrOutputLimitExceeded(
+        AssistantProviderProfile profile,
+        long? inputUnits,
+        long? outputUnits) =>
+        inputUnits > profile.MaximumInputUnits
+        || outputUnits > profile.MaximumOutputUnits;
+
+    private static long SumUnits(long? inputUnits, long? outputUnits) =>
+        checked((inputUnits ?? 0) + (outputUnits ?? 0));
+
+    private static AssistantResponse Failure(
+        Guid requestId,
+        string code,
+        string message,
+        bool isTransient,
+        AssistantProviderProfile profile)
+    {
+        var usage = new AssistantUsage(
+            "microsoft-extensions-ai",
+            profile.Model,
+            null,
+            null,
+            TimeSpan.Zero,
+            code,
+            0,
+            0);
+        OpenAiCompatible.OpenAiCompatibleMetrics.Record(usage);
+        return new(
+            requestId,
+            AssistantResponseStatus.Failed,
+            null,
+            [],
+            usage,
+            new(code, message, isTransient));
+    }
+
+    private sealed class DisabledChatClient : IChatClient
+    {
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            throw new NotSupportedException();
+
+        public object? GetService(Type serviceType, object? serviceKey = null) => null;
+
+        public void Dispose()
+        {
+        }
+    }
+
+    private sealed class OwnedChatClient(
+        IChatClient inner,
+        HttpClient httpClient) : IChatClient
+    {
+        private int disposed;
+
+        public Task<ChatResponse> GetResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            inner.GetResponseAsync(messages, options, cancellationToken);
+
+        public IAsyncEnumerable<ChatResponseUpdate> GetStreamingResponseAsync(
+            IEnumerable<ChatMessage> messages,
+            ChatOptions? options = null,
+            CancellationToken cancellationToken = default) =>
+            inner.GetStreamingResponseAsync(messages, options, cancellationToken);
+
+        public object? GetService(Type serviceType, object? serviceKey = null) =>
+            inner.GetService(serviceType, serviceKey);
+
+        public void Dispose()
+        {
+            if (Interlocked.Exchange(ref disposed, 1) == 0)
+            {
+                inner.Dispose();
+                httpClient.Dispose();
+            }
         }
     }
 }

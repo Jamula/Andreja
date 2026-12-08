@@ -1,4 +1,5 @@
 using Andreja.Adapters.Identity.AspNetCore;
+using Andreja.Adapters.Assistant.ExtensionsAi;
 using Andreja.Adapters.Assistant.OpenAiCompatible;
 using Andreja.Adapters.PostgreSql;
 using Andreja.AppHost.Hosting;
@@ -13,6 +14,7 @@ using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.Authentication;
 using Microsoft.AspNetCore.Identity;
+using Microsoft.Extensions.AI;
 using System.Net;
 
 namespace Andreja.AppHost.OpenLoops;
@@ -41,12 +43,17 @@ public static class OpenLoopsServiceCollectionExtensions
                     && origin.Scheme is "http" or "https",
                 "The Open Loops public origin must be an absolute HTTP(S) URI.")
             .Validate(
-                options => options.AssistantProvider is "deterministic" or "openai-compatible",
-                "The assistant provider must be deterministic or openai-compatible.")
+                options => options.AssistantProvider is
+                    "deterministic" or "openai-compatible" or "microsoft-extensions-ai",
+                "The assistant provider must be deterministic, openai-compatible, or microsoft-extensions-ai.")
             .Validate(
                 options => options.AssistantProvider != "openai-compatible"
                     || IsValidOpenAiConfiguration(options.OpenAiCompatible),
                 OpenAiValidationMessage)
+            .Validate(
+                options => options.AssistantProvider != "microsoft-extensions-ai"
+                    || IsValidExtensionsAiConfiguration(options.ExtensionsAi),
+                "The Microsoft.Extensions.AI provider requires a loopback or approved HTTPS endpoint, model, disclosures, and bounded unit policy.")
             .ValidateOnStart();
 
         services.AddCascadingAuthenticationState();
@@ -159,6 +166,27 @@ public static class OpenLoopsServiceCollectionExtensions
                     CreateProfile(GetValidatedOpenAiOptions(provider)),
                     provider.GetRequiredService<OpenAiCompatibleTransport>()));
         }
+        else if (openLoops.AssistantProvider == "microsoft-extensions-ai")
+        {
+            services.TryAddSingleton<IChatClient>(provider =>
+            {
+                var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
+                    .Value
+                    .ExtensionsAi;
+                var profile = CreateExtensionsAiProfile(extensionsAi);
+                return ExtensionsAiAssistantAdapter.CreateLocalChatClient(profile);
+            });
+            services.AddSingleton<IAssistantProvider>(provider =>
+            {
+                var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
+                    .Value
+                    .ExtensionsAi;
+                return new ExtensionsAiAssistantAdapter(
+                    CreateExtensionsAiProfile(extensionsAi),
+                    provider.GetRequiredService<IChatClient>(),
+                    extensionsAi.ApprovedExternalTotalUnits);
+            });
+        }
         else
         {
             services.AddSingleton<IAssistantProvider>(
@@ -219,6 +247,19 @@ public static class OpenLoopsServiceCollectionExtensions
             options.MaximumRetries,
             TimeSpan.FromMilliseconds(options.RetryBaseDelayMilliseconds),
             options.ApprovedExternalTotalUnits);
+
+    internal static AssistantProviderProfile CreateExtensionsAiProfile(
+        ExtensionsAiProviderOptions options) =>
+        ExtensionsAiAssistantAdapter.ValidateProfile(
+            new(
+                new Uri(options.Endpoint, UriKind.Absolute),
+                options.Model,
+                "credential://assistant/microsoft-extensions-ai",
+                TimeSpan.FromSeconds(options.TimeoutSeconds),
+                options.ProviderDisclosure,
+                options.RetentionDisclosure,
+                options.MaximumInputUnits,
+                options.MaximumOutputUnits));
 
     internal static SocketsHttpHandler CreateOpenAiHandler(
         AssistantProviderProfile profile) =>
@@ -288,6 +329,36 @@ public static class OpenLoopsServiceCollectionExtensions
         }
         catch (Exception exception) when (
             exception is ArgumentException or OverflowException)
+        {
+            return false;
+        }
+    }
+
+    internal static bool IsValidExtensionsAiConfiguration(
+        ExtensionsAiProviderOptions options)
+    {
+        if (options is null
+            || string.IsNullOrWhiteSpace(options.Endpoint)
+            || !Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint)
+            || string.IsNullOrWhiteSpace(options.Model)
+            || options.TimeoutSeconds is < 1 or > 300
+            || options.MaximumInputUnits <= 0
+            || options.MaximumOutputUnits <= 0
+            || options.ApprovedExternalTotalUnits < 0)
+        {
+            return false;
+        }
+
+        try
+        {
+            var profile = CreateExtensionsAiProfile(options);
+            var reservation = checked(
+                options.MaximumInputUnits + options.MaximumOutputUnits);
+            return profile.Endpoint.IsLoopback
+                || options.ApprovedExternalTotalUnits >= reservation;
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or UriFormatException or OverflowException)
         {
             return false;
         }

@@ -296,7 +296,22 @@ cookies, and authorization headers must never be logged, exported, or copied int
 support evidence.
 
 `ANDREJA_ASSISTANT_PROVIDER` selects `deterministic`, the local offline and CI
-default. To opt into BYOK, use the separate override:
+default. The `microsoft-extensions-ai` profile uses the official
+`Microsoft.Extensions.AI.OpenAI` `IChatClient` against the configured OpenAI-compatible
+loopback endpoint (`http://127.0.0.1:11434/v1` by default). Set a model and run the
+Ollama/Foundry Local-compatible service in the same network namespace. It sends a
+non-secret `local-loopback-only` key marker because the standard OpenAI client
+expects an authorization value; that marker is not a provider credential. The
+handler has cookies/default credentials and automatic redirects disabled.
+
+This local profile keeps `ApprovedExternalTotalUnits` at `0`, rejects non-loopback
+HTTP, enforces per-request input/output limits, emits only usage/result-class
+telemetry, and returns tool calls as proposals without executing them. Operators
+who supply an HTTPS `IChatClient` must register that client explicitly before
+Andreja's composition step and separately approve a numeric external-unit envelope.
+No custom client registration or paid endpoint is active by default.
+
+To opt into the existing BYOK transport, use the separate override:
 
 ```powershell
 New-Item -ItemType Directory -Force deploy\secrets | Out-Null
@@ -442,6 +457,7 @@ $approvedMigrations = @(
   '20260824102012_DurableRecentAuthenticationGrants'
   '20260824154149_DurableProposalConfirmation'
   '20260825004005_ApplicationPortability'
+  '20261207040625_SplitPersistenceSchemas'
 )
 & scripts\operations\migrate-database.ps1 `
   -BackupDumpPath backups\postgres\andreja-<timestamp>.dump `

@@ -55,6 +55,8 @@ public sealed class DependencyDirectionTests
     [DataRow("Microsoft.AspNetCore")]
     [DataRow("Microsoft.EntityFrameworkCore")]
     [DataRow("Npgsql")]
+    [DataRow("Microsoft.Extensions.AI.Abstractions")]
+    [DataRow("ModelContextProtocol.Core")]
     [DataRow("Azure.AI.OpenAI")]
     [DataRow("Future.ProviderSdk")]
     public void ModuleReferenceAllowlistRejectsNonApprovedAssemblies(string assemblyName)

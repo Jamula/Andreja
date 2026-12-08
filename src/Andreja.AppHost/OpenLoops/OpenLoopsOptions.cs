@@ -15,4 +15,6 @@ public sealed class OpenLoopsOptions
     public string AssistantProvider { get; init; } = "deterministic";
 
     public OpenAiCompatibleProviderOptions OpenAiCompatible { get; init; } = new();
+
+    public ExtensionsAiProviderOptions ExtensionsAi { get; init; } = new();
 }

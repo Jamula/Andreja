@@ -1,8 +1,12 @@
 using Andreja.Adapters.Assistant.ExtensionsAi;
+using Andreja.Adapters.Assistant.OpenAiCompatible;
+using Andreja.Adapters.OpenTelemetry;
+using Andreja.AppHost.OpenLoops;
 using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
 using Microsoft.Extensions.AI;
+using System.Diagnostics.Metrics;
 
 namespace Andreja.UnitTests;
 
@@ -33,7 +37,7 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.IsNotNull(tools);
         Assert.HasCount(1, tools);
         Assert.AreEqual("open-loops.propose-task", tools[0].Name);
-        Assert.AreEqual(0, client.Executions);
+        Assert.AreEqual(1, client.ProviderCalls);
     }
 
     [TestMethod]
@@ -77,6 +81,201 @@ public sealed class ExtensionsAiAssistantAdapterTests
                 CancellationToken.None));
     }
 
+    [TestMethod]
+    public async Task ExternalProviderIsHardStoppedBeforeCallWhenBudgetIsExhausted()
+    {
+        using var client = new RecordingChatClient();
+        var profile = Profile() with
+        {
+            Endpoint = new("https://assistant.example.test/v1"),
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            profile,
+            client,
+            approvedExternalTotalUnits: 16);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(Request(), CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual(
+            "external-usage-budget-exhausted",
+            response.Failure!.Code);
+        Assert.AreEqual(0, client.ProviderCalls);
+    }
+
+    [TestMethod]
+    public async Task ExternalProviderMustReturnUsageBeforeTheReservationCanComplete()
+    {
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "complete"))));
+        var profile = Profile() with
+        {
+            Endpoint = new("https://assistant.example.test/v1"),
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            profile,
+            client,
+            approvedExternalTotalUnits: 10_000);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(Request(), CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("usage-unavailable", response.Failure!.Code);
+    }
+
+    [TestMethod]
+    public async Task ResponseUsageCannotExceedConfiguredLimits()
+    {
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, "too-large"))
+            {
+                Usage = new()
+                {
+                    InputTokenCount = 5000,
+                    OutputTokenCount = 1,
+                },
+            }));
+        var adapter = new ExtensionsAiAssistantAdapter(Profile(), client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(Request(), CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("usage-limit-exceeded", response.Failure!.Code);
+        Assert.IsNull(response.Content);
+    }
+
+    [TestMethod]
+    public async Task ProviderCannotReturnAFunctionCallOutsideTheSessionAllowlist()
+    {
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(
+                ChatRole.Assistant,
+                [new FunctionCallContent(
+                    "call-1",
+                    "unapproved-tool",
+                    new Dictionary<string, object?>())]))));
+        var adapter = new ExtensionsAiAssistantAdapter(Profile(), client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(Request(), CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("tool-call-not-authorized", response.Failure!.Code);
+        Assert.IsEmpty(response.ToolCalls);
+    }
+
+    [TestMethod]
+    public void LocalTransportHandlerRejectsRedirectsAndCredentialDefaults()
+    {
+        using var handler = ExtensionsAiAssistantAdapter.CreateNoRedirectHandler(Profile());
+
+        Assert.IsFalse(handler.AllowAutoRedirect);
+        Assert.IsFalse(handler.UseCookies);
+        Assert.IsFalse(handler.UseDefaultCredentials);
+    }
+
+    [TestMethod]
+    public void LocalInferenceProfilePreservesZeroExternalBudgetWhileExternalNeedsApproval()
+    {
+        var local = new ExtensionsAiProviderOptions
+        {
+            Model = "local-model",
+            ApprovedExternalTotalUnits = 0,
+        };
+        var external = new ExtensionsAiProviderOptions
+        {
+            Endpoint = "https://assistant.example.test/v1",
+            Model = "local-model",
+            ApprovedExternalTotalUnits = 0,
+        };
+
+        Assert.IsTrue(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(local));
+        Assert.IsFalse(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(external));
+        Assert.IsTrue(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(
+                new()
+                {
+                    Endpoint = external.Endpoint,
+                    Model = external.Model,
+                    ApprovedExternalTotalUnits =
+                        external.MaximumInputUnits + external.MaximumOutputUnits,
+                }));
+    }
+
+    [TestMethod]
+    public void ConcreteLocalClientFactoryAllowsOnlyLoopbackHttp()
+    {
+        using var client = ExtensionsAiAssistantAdapter.CreateLocalChatClient(Profile());
+        Assert.IsNotNull(client);
+
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            ExtensionsAiAssistantAdapter.CreateLocalChatClient(
+                Profile() with { Endpoint = new("https://assistant.example.test/v1") }));
+    }
+
+    [TestMethod]
+    public async Task TelemetryEmitsUsageWithoutPromptOrCompletionContent()
+    {
+        const string prompt = "private prompt must not enter telemetry";
+        const string completion = "private completion must not enter telemetry";
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(ChatRole.Assistant, completion))
+            {
+                ModelId = "local-model",
+                Usage = new()
+                {
+                    InputTokenCount = 3,
+                    OutputTokenCount = 4,
+                },
+            }));
+        var tagValues = new List<string>();
+        using var listener = new MeterListener
+        {
+            InstrumentPublished = (instrument, meterListener) =>
+            {
+                if (instrument.Meter.Name is
+                    OpenAiCompatibleMetrics.MeterName or AndrejaTelemetry.GenAiMeterName)
+                {
+                    meterListener.EnableMeasurementEvents(instrument);
+                }
+            },
+        };
+        listener.SetMeasurementEventCallback<long>((_, _, tags, _) =>
+            CaptureTagValues(tags, tagValues));
+        listener.SetMeasurementEventCallback<double>((_, _, tags, _) =>
+            CaptureTagValues(tags, tagValues));
+        listener.Start();
+        var adapter = new ExtensionsAiAssistantAdapter(Profile(), client);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(
+            Request() with { Content = prompt },
+            CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Completed, response.Status);
+        Assert.IsNotEmpty(tagValues);
+        Assert.IsFalse(tagValues.Any(value =>
+            value.Contains(prompt, StringComparison.Ordinal)
+            || value.Contains(completion, StringComparison.Ordinal)));
+        Assert.IsFalse(tagValues.Any(value =>
+            value.Contains("content", StringComparison.OrdinalIgnoreCase)));
+    }
+
     private static AssistantSessionRequest SessionRequest() =>
         new(
             Guid.CreateVersion7(),
@@ -99,6 +298,19 @@ public sealed class ExtensionsAiAssistantAdapterTests
     private static AssistantRequest Request() =>
         new(Guid.CreateVersion7(), "Create a task.", ["open-loops.propose-task"]);
 
+    private static void CaptureTagValues(
+        ReadOnlySpan<KeyValuePair<string, object?>> tags,
+        List<string> values)
+    {
+        foreach (var tag in tags)
+        {
+            if (tag.Value is not null)
+            {
+                values.Add($"{tag.Key}={tag.Value}");
+            }
+        }
+    }
+
     private static AssistantProviderProfile Profile() =>
         new(
             new("http://127.0.0.1:11434/v1"),
@@ -115,7 +327,7 @@ public sealed class ExtensionsAiAssistantAdapterTests
     {
         public ChatMessage[]? Messages { get; private set; }
         public ChatOptions? Options { get; private set; }
-        public int Executions { get; private set; }
+        public int ProviderCalls { get; private set; }
 
         public async Task<ChatResponse> GetResponseAsync(
             IEnumerable<ChatMessage> messages,
@@ -124,6 +336,7 @@ public sealed class ExtensionsAiAssistantAdapterTests
         {
             Messages = messages.ToArray();
             Options = options;
+            ProviderCalls++;
             if (responseFactory is not null)
             {
                 return await responseFactory(cancellationToken);
