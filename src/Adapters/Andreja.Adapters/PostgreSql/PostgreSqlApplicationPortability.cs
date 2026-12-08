@@ -4,7 +4,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 using Andreja.Modules.Identity;
+using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Portability;
 using Npgsql;
 
@@ -422,7 +424,10 @@ public static class PostgreSqlApplicationPortability
                             throw new InvalidDataException("An artifact exceeds the record-count limit.");
                         }
 
-                        var canonical = Canonicalize(Encoding.UTF8.GetBytes(reader.GetString(0)));
+                        var exportJson = item.Type == "task"
+                            ? CreatePortableTaskJson(reader.GetString(0))
+                            : reader.GetString(0);
+                        var canonical = Canonicalize(Encoding.UTF8.GetBytes(exportJson));
                         if (output.Length + canonical.Length + 1 > MaximumArtifactBytes)
                         {
                             throw new InvalidDataException("An artifact exceeds the expanded-size limit.");
@@ -442,6 +447,17 @@ public static class PostgreSqlApplicationPortability
         }
 
         return (output.ToArray(), count);
+    }
+
+    private static string CreatePortableTaskJson(string record)
+    {
+        var root = JsonNode.Parse(record)?.AsObject()
+            ?? throw new InvalidDataException("The task export row is invalid.");
+        var value = root["value"]?.AsObject()
+            ?? throw new InvalidDataException("The task export value is invalid.");
+        var encoded = value["Details"]?.GetValue<string?>();
+        value["Details"] = OpenLoopTask.GetVisibleDetails(encoded);
+        return root.ToJsonString();
     }
 
     internal static byte[] CreateZip(IReadOnlyDictionary<string, byte[]> files)

@@ -81,16 +81,17 @@ public sealed class McpToolGateway(
         ArgumentNullException.ThrowIfNull(request.RequiredCapabilities);
         cancellationToken.ThrowIfCancellationRequested();
 
-        var tools = await ListToolsAsync(
+        var tools = await catalog.ListToolsAsync(
             request.ServerId,
             cancellationToken).ConfigureAwait(false);
-        var tool = tools.FirstOrDefault(candidate =>
+        var toolDefinition = tools.FirstOrDefault(candidate =>
             string.Equals(candidate.Name, request.ToolName, StringComparison.Ordinal));
-        if (tool is null)
+        if (toolDefinition is null)
         {
             return new(false, "mcp-tool-not-found", null);
         }
 
+        var tool = ValidateTool(toolDefinition);
         var validation = McpToolSchema.Validate(tool, request.Arguments);
         if (validation is not null)
         {
@@ -295,36 +296,103 @@ internal static class McpToolSchema
         return null;
     }
 
-    internal static string? ValidateSchema(JsonElement schema)
+    internal static string? ValidateSchema(JsonElement schema) =>
+        schema.TryGetProperty("type", out var rootType)
+            && rootType.ValueKind == JsonValueKind.String
+            && rootType.GetString() == "object"
+            && IsSupportedSchema(schema, depth: 0)
+            ? null
+            : "mcp-schema-invalid";
+
+    private static bool IsSupportedSchema(
+        JsonElement schema,
+        int depth)
     {
+        if (depth > 64)
+        {
+            return false;
+        }
+
         if (schema.ValueKind != JsonValueKind.Object
             || !schema.TryGetProperty("type", out var type)
             || type.ValueKind != JsonValueKind.String
-            || !string.Equals(type.GetString(), "object", StringComparison.Ordinal)
-            || !schema.TryGetProperty("properties", out var properties)
-            || properties.ValueKind != JsonValueKind.Object)
+            || !IsSupportedType(type.GetString()))
         {
-            return "mcp-schema-invalid";
+            return false;
         }
 
-        if (schema.TryGetProperty("required", out var required)
-            && (required.ValueKind != JsonValueKind.Array
-                || required.EnumerateArray().Any(item =>
-                    item.ValueKind != JsonValueKind.String
-                    || string.IsNullOrWhiteSpace(item.GetString()))))
+        foreach (var property in schema.EnumerateObject())
         {
-            return "mcp-schema-invalid";
-        }
-
-        foreach (var property in properties.EnumerateObject())
-        {
-            if (!IsSupportedSchema(property.Value))
+            if (property.Name is not (
+                    "type"
+                    or "properties"
+                    or "required"
+                    or "items"
+                    or "additionalProperties"
+                    or "enum"
+                    or "minimum"
+                    or "maximum"
+                    or "exclusiveMinimum"
+                    or "exclusiveMaximum"
+                    or "minLength"
+                    or "maxLength"
+                    or "minItems"
+                    or "maxItems"))
             {
-                return "mcp-schema-invalid";
+                return false;
             }
         }
 
-        return null;
+        var schemaType = type.GetString();
+        if (schemaType == "object")
+        {
+            if (!schema.TryGetProperty("properties", out var properties)
+                || properties.ValueKind != JsonValueKind.Object)
+            {
+                return false;
+            }
+
+            foreach (var property in properties.EnumerateObject())
+            {
+                if (IsCredentialField(property.Name)
+                    || !IsSupportedSchema(property.Value, depth + 1))
+                {
+                    return false;
+                }
+            }
+
+            if (schema.TryGetProperty("required", out var required)
+                && (required.ValueKind != JsonValueKind.Array
+                    || required.EnumerateArray().Any(item =>
+                        item.ValueKind != JsonValueKind.String
+                        || string.IsNullOrWhiteSpace(item.GetString())
+                        || !properties.TryGetProperty(
+                            item.GetString() ?? string.Empty,
+                            out _))))
+            {
+                return false;
+            }
+
+            if (schema.TryGetProperty("additionalProperties", out var additional)
+                && additional.ValueKind is not (
+                    JsonValueKind.True
+                    or JsonValueKind.False)
+                && !IsSupportedSchema(additional, depth + 1))
+            {
+                return false;
+            }
+        }
+
+        if (schemaType == "array"
+            && schema.TryGetProperty("items", out var items)
+            && !IsSupportedSchema(items, depth + 1))
+        {
+            return false;
+        }
+
+        return !schema.TryGetProperty("enum", out var enumValues)
+            || enumValues.ValueKind == JsonValueKind.Array
+                && enumValues.EnumerateArray().Any();
     }
 
     private static bool IsSupportedType(string? type) =>
@@ -372,89 +440,6 @@ internal static class McpToolSchema
         || name.Contains("token", StringComparison.OrdinalIgnoreCase)
         || name.Contains("api_key", StringComparison.OrdinalIgnoreCase)
         || name.Contains("apikey", StringComparison.OrdinalIgnoreCase);
-
-    private static bool IsSupportedSchema(JsonElement schema)
-    {
-        if (schema.ValueKind != JsonValueKind.Object
-            || !schema.TryGetProperty("type", out var typeElement)
-            || typeElement.ValueKind != JsonValueKind.String
-            || !IsSupportedType(typeElement.GetString()))
-        {
-            return false;
-        }
-
-        foreach (var property in schema.EnumerateObject())
-        {
-            if (property.Name is not (
-                    "type"
-                    or "properties"
-                    or "required"
-                    or "items"
-                    or "additionalProperties"
-                    or "enum"
-                    or "minimum"
-                    or "maximum"
-                    or "exclusiveMinimum"
-                    or "exclusiveMaximum"
-                    or "minLength"
-                    or "maxLength"
-                    or "minItems"
-                    or "maxItems"))
-            {
-                return false;
-            }
-        }
-
-        var type = typeElement.GetString();
-        if (type == "object"
-            && schema.TryGetProperty("properties", out var properties))
-        {
-            if (properties.ValueKind != JsonValueKind.Object
-                || properties.EnumerateObject().Any(property =>
-                    !IsSupportedSchema(property.Value)))
-            {
-                return false;
-            }
-
-            if (schema.TryGetProperty("required", out var required))
-            {
-                if (required.ValueKind != JsonValueKind.Array
-                    || required.EnumerateArray().Any(item =>
-                        item.ValueKind != JsonValueKind.String
-                        || !properties.TryGetProperty(
-                            item.GetString() ?? string.Empty,
-                            out _)))
-                {
-                    return false;
-                }
-            }
-
-            if (schema.TryGetProperty("additionalProperties", out var additional)
-                && additional.ValueKind is not (
-                    JsonValueKind.True
-                    or JsonValueKind.False)
-                && !IsSupportedSchema(additional))
-            {
-                return false;
-            }
-        }
-
-        if (type == "array"
-            && schema.TryGetProperty("items", out var items)
-            && !IsSupportedSchema(items))
-        {
-            return false;
-        }
-
-        if (schema.TryGetProperty("enum", out var enumValues)
-            && (enumValues.ValueKind != JsonValueKind.Array
-                || !enumValues.EnumerateArray().Any()))
-        {
-            return false;
-        }
-
-        return true;
-    }
 
     private static bool ValueMatchesSchema(
         JsonElement value,

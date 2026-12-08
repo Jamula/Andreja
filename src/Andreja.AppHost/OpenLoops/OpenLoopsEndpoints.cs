@@ -51,7 +51,8 @@ public static class OpenLoopsEndpoints
                     && configuredEndpoint is not null
                     && !string.IsNullOrWhiteSpace(options.Value.ExtensionsAi.Model)
                     && (configuredEndpoint.IsLoopback
-                        || HasInitialExternalBudget(options.Value.ExtensionsAi))
+                        || HasInitialExternalBudget(options.Value.ExtensionsAi)
+                            && HasExternalDisclosures(options.Value.ExtensionsAi))
                 || !extensionsAi
                     && configuredEndpoint is not null
                     && File.Exists(compatible.CredentialFile)
@@ -73,11 +74,12 @@ public static class OpenLoopsEndpoints
         group.MapGet("/tasks", async (
             HttpContext httpContext,
             OpenLoopsTaskApplication application,
+            string? timeZoneId,
             CancellationToken cancellationToken) =>
         {
             var context = TaskRequestContext.Require(httpContext);
             var tasks = await application.ListAsync(context, cancellationToken);
-            return Results.Ok(tasks.Select(ToDto));
+            return Results.Ok(tasks.Select(task => ToDto(task, timeZoneId)));
         });
 
         group.MapPost("/assistant/proposals", async (
@@ -198,24 +200,32 @@ public static class OpenLoopsEndpoints
                 request.IdempotencyKey,
                 request.Title,
                 request.Tags,
-                request.RecurrenceRule);
+                request.RecurrenceRule,
+                request.DueAt);
             if (validation is not null)
             {
                 return Results.BadRequest(validation);
             }
 
-            var result = await application.CreateManualAsync(
-                TaskRequestContext.Require(httpContext),
-                request.TaskId,
-                new(
-                    request.Title,
-                    request.Details,
-                    request.DueAt,
-                    request.Tags,
-                    request.RecurrenceRule),
-                request.IdempotencyKey,
-                cancellationToken);
-            return MutationResult(result);
+            try
+            {
+                var result = await application.CreateManualAsync(
+                    TaskRequestContext.Require(httpContext),
+                    request.TaskId,
+                    new(
+                        request.Title,
+                        request.Details,
+                        request.DueAt,
+                        request.Tags,
+                        request.RecurrenceRule),
+                    request.IdempotencyKey,
+                    cancellationToken);
+                return MutationResult(result);
+            }
+            catch (Exception exception) when (IsTaskInputException(exception))
+            {
+                return Results.BadRequest(InvalidTaskInput());
+            }
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPut("/tasks/{taskId:guid}", async (
@@ -230,26 +240,34 @@ public static class OpenLoopsEndpoints
                 request.IdempotencyKey,
                 request.Title,
                 request.Tags,
-                request.RecurrenceRule);
+                request.RecurrenceRule,
+                request.DueAt);
             if (validation is not null || request.ExpectedVersion < 1)
             {
                 return Results.BadRequest(validation
                     ?? new ApiErrorDto("invalid-request", "A valid version is required."));
             }
 
-            var result = await application.UpdateAsync(
-                TaskRequestContext.Require(httpContext),
-                taskId,
-                request.ExpectedVersion,
-                new(
-                    request.Title,
-                    request.Details,
-                    request.DueAt,
-                    request.Tags,
-                    request.RecurrenceRule),
-                request.IdempotencyKey,
-                cancellationToken);
-            return MutationResult(result);
+            try
+            {
+                var result = await application.UpdateAsync(
+                    TaskRequestContext.Require(httpContext),
+                    taskId,
+                    request.ExpectedVersion,
+                    new(
+                        request.Title,
+                        request.Details,
+                        request.DueAt,
+                        request.Tags,
+                        request.RecurrenceRule),
+                    request.IdempotencyKey,
+                    cancellationToken);
+                return MutationResult(result);
+            }
+            catch (Exception exception) when (IsTaskInputException(exception))
+            {
+                return Results.BadRequest(InvalidTaskInput());
+            }
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapGet("/proposals/{proposalId:guid}", async (
@@ -312,13 +330,20 @@ public static class OpenLoopsEndpoints
                 return Results.BadRequest(validation);
             }
 
-            var result = await application.CompleteAsync(
-                TaskRequestContext.Require(httpContext),
-                taskId,
-                request.ExpectedVersion,
-                request.IdempotencyKey,
-                cancellationToken);
-            return MutationResult(result);
+            try
+            {
+                var result = await application.CompleteAsync(
+                    TaskRequestContext.Require(httpContext),
+                    taskId,
+                    request.ExpectedVersion,
+                    request.IdempotencyKey,
+                    cancellationToken);
+                return MutationResult(result);
+            }
+            catch (Exception exception) when (IsTaskInputException(exception))
+            {
+                return Results.BadRequest(InvalidTaskInput());
+            }
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPost("/tasks/{taskId:guid}/reopen", async (
@@ -399,7 +424,7 @@ public static class OpenLoopsEndpoints
             return Results.Ok(new TaskExportDto(
                 export.SchemaVersion,
                 export.CreatedAtUtc,
-                export.Tasks.Select(ToDto).ToArray(),
+                export.Tasks.Select(task => ToDto(task)).ToArray(),
                 export.Exclusions));
         });
 
@@ -427,7 +452,9 @@ public static class OpenLoopsEndpoints
         }
     }
 
-    public static TaskDto ToDto(OpenLoopTask task) =>
+    public static TaskDto ToDto(
+        OpenLoopTask task,
+        string? timeZoneId = null) =>
         new(
             task.Id,
             task.Version,
@@ -446,7 +473,9 @@ public static class OpenLoopsEndpoints
             task.CompletedAt,
             task.Tags,
             task.RecurrenceRule,
-            task.GetHorizon(DateTimeOffset.UtcNow) switch
+            task.GetHorizon(
+                DateTimeOffset.UtcNow,
+                ResolveTimeZone(timeZoneId)) switch
             {
                 OpenLoopTaskHorizon.Today => TaskHorizonDto.Today,
                 OpenLoopTaskHorizon.Upcoming => TaskHorizonDto.Upcoming,
@@ -454,6 +483,28 @@ public static class OpenLoopsEndpoints
                 OpenLoopTaskHorizon.Completed => TaskHorizonDto.Completed,
                 _ => TaskHorizonDto.Inbox,
             });
+
+    private static TimeZoneInfo ResolveTimeZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId)
+            || timeZoneId.Length > 128)
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (TimeZoneNotFoundException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+        catch (InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+    }
 
     public static TaskProposalDto ToDto(Proposal proposal) =>
         new(
@@ -502,13 +553,13 @@ public static class OpenLoopsEndpoints
         if (request.History.Count > 20
             || request.History.Any(turn =>
                 string.IsNullOrWhiteSpace(turn.Role)
-                || turn.Role is not ("user" or "assistant" or "system")
+                || turn.Role is not ("user" or "assistant")
                 || string.IsNullOrWhiteSpace(turn.Content)
                 || turn.Content.Length > 2000))
         {
             return new(
                 "invalid-request",
-                "History must contain at most 20 user, assistant, or system turns of 2,000 characters.");
+                "History must contain at most 20 user or assistant turns of 2,000 characters.");
         }
 
         return null;
@@ -519,9 +570,7 @@ public static class OpenLoopsEndpoints
         history.Select(turn => new AssistantMessage(
             string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase)
                 ? AssistantMessageRole.Assistant
-                : string.Equals(turn.Role, "system", StringComparison.OrdinalIgnoreCase)
-                    ? AssistantMessageRole.System
-                    : AssistantMessageRole.User,
+                : AssistantMessageRole.User,
             turn.Content)).ToArray();
 
     private static ApiErrorDto? ValidateMutation(long version, string? idempotencyKey) =>
@@ -534,7 +583,8 @@ public static class OpenLoopsEndpoints
         string? idempotencyKey,
         string? title,
         string[] tags,
-        string? recurrenceRule)
+        string? recurrenceRule,
+        DateTimeOffset? dueAt)
     {
         if (taskId == Guid.Empty
             || string.IsNullOrWhiteSpace(idempotencyKey)
@@ -542,17 +592,29 @@ public static class OpenLoopsEndpoints
             || string.IsNullOrWhiteSpace(title)
             || title.Trim().Length > 200
             || tags.Length > 12
-            || tags.Any(tag => string.IsNullOrWhiteSpace(tag)
-                || tag.Length > 32)
-            || recurrenceRule?.Length > 512)
+            || tags.Any(tag =>
+                string.IsNullOrWhiteSpace(tag)
+                || tag.Trim().TrimStart('#').Length is < 1 or > 32
+                || tag.Trim().TrimStart('#').Any(character =>
+                    !char.IsAsciiLetterOrDigit(character)
+                    && character is not ('-' or '_')))
+            || recurrenceRule?.Length > 512
+            || !string.IsNullOrWhiteSpace(recurrenceRule) && dueAt is null)
         {
             return new(
                 "invalid-request",
-                "Task ID, title, idempotency key, tags, and recurrence must be valid.");
+                "Task ID, title, idempotency key, tags, and recurrence must be valid. "
+                + "Tags use 1-32 ASCII letters, digits, hyphens, or underscores.");
         }
 
         return null;
     }
+
+    private static bool IsTaskInputException(Exception exception) =>
+        exception is ArgumentException or FormatException or InvalidOperationException;
+
+    private static ApiErrorDto InvalidTaskInput() =>
+        new("invalid-request", "The task details or recurrence rule are invalid.");
 
     private static IResult SafeFailure(string code)
     {
@@ -602,4 +664,12 @@ public static class OpenLoopsEndpoints
             return false;
         }
     }
+
+    private static bool HasExternalDisclosures(
+        ExtensionsAiProviderOptions options) =>
+        !string.IsNullOrWhiteSpace(options.ProviderDisclosure)
+        && !string.IsNullOrWhiteSpace(options.RetentionDisclosure)
+        && !OpenLoopsServiceCollectionExtensions.IsLoopbackOnlyDisclosure(
+            options.ProviderDisclosure,
+            options.RetentionDisclosure);
 }

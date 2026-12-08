@@ -59,15 +59,25 @@ public sealed class IcalRecurringTaskSchedulerTests
             "FREQ=DAILY;COUNT=2",
             DateTimeOffset.UtcNow,
             "Not/A_Real_Zone");
+        var missingCount = new RecurringTaskSchedule(
+            "FREQ=DAILY",
+            DateTimeOffset.UtcNow);
+        var oversizedCount = new RecurringTaskSchedule(
+            "FREQ=DAILY;COUNT=5001",
+            DateTimeOffset.UtcNow);
 
         Assert.ThrowsExactly<ArgumentException>(
             () => scheduler.ValidateRecurrence(invalidRule));
         Assert.ThrowsExactly<ArgumentException>(
             () => scheduler.ValidateRecurrence(invalidZone));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.ValidateRecurrence(missingCount));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => scheduler.ValidateRecurrence(oversizedCount));
     }
 
     [TestMethod]
-    public void RecurrenceRejectsGeneratedAmbiguousAndSkippedLocalTimes()
+    public void ValidationRejectsGeneratedAmbiguousAndSkippedLocalTimes()
     {
         var ambiguous = new RecurringTaskSchedule(
             "FREQ=DAILY;COUNT=2",
@@ -79,12 +89,31 @@ public sealed class IcalRecurringTaskSchedulerTests
             "America/Los_Angeles");
 
         Assert.ThrowsExactly<ArgumentException>(
-            () => scheduler.PlanNextOccurrence(
+            () => scheduler.ValidateRecurrence(
                 ambiguous,
-                ambiguous.SeriesStartAt));
+                CancellationToken.None));
         Assert.ThrowsExactly<ArgumentException>(
-            () => scheduler.PlanNextOccurrence(
+            () => scheduler.ValidateRecurrence(
                 skipped,
-                skipped.SeriesStartAt));
+                CancellationToken.None));
+    }
+
+    [TestMethod]
+    [DataRow("HOURLY")]
+    [DataRow("MINUTELY")]
+    [DataRow("SECONDLY")]
+    public void SubdailyRecurrencesMayChangeTimeOfDay(string frequency)
+    {
+        var series = new RecurringTaskSchedule(
+            $"FREQ={frequency};COUNT=2",
+            new DateTimeOffset(2026, 3, 1, 17, 30, 0, TimeSpan.Zero),
+            "America/Los_Angeles");
+
+        scheduler.ValidateRecurrence(series);
+        var next = scheduler.PlanNextOccurrence(
+            series,
+            series.SeriesStartAt);
+
+        Assert.IsNotNull(next);
     }
 }

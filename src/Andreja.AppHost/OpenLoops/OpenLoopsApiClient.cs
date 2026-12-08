@@ -39,6 +39,13 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             $"{OpenLoopsApi.RoutePrefix}/tasks",
             cancellationToken) ?? [];
 
+    public async Task<IReadOnlyList<TaskDto>> ListAsync(
+        string timeZoneId,
+        CancellationToken cancellationToken = default) =>
+        await GetAsync<TaskDto[]>(
+            $"{OpenLoopsApi.RoutePrefix}/tasks?timeZoneId={Uri.EscapeDataString(timeZoneId)}",
+            cancellationToken) ?? [];
+
     public async Task<AssistantProviderDto> GetProviderAsync(
         CancellationToken cancellationToken = default) =>
         await GetAsync<AssistantProviderDto>(
@@ -74,6 +81,13 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         CancellationToken cancellationToken = default)
     {
         antiforgeryToken ??= await GetAntiforgeryTokenAsync(cancellationToken);
+        using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
+            cancellationToken);
+        if (httpClient.Timeout != Timeout.InfiniteTimeSpan)
+        {
+            deadline.CancelAfter(httpClient.Timeout);
+        }
+
         using var request = new HttpRequestMessage(
             HttpMethod.Post,
             $"{OpenLoopsApi.RoutePrefix}/assistant/proposals/stream")
@@ -87,19 +101,20 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         request.Headers.Add(OpenLoopsApi.AntiforgeryHeader, antiforgeryToken);
         using var response = await SendAuthenticatedAsync(
             request,
-            cancellationToken).ConfigureAwait(false);
+            HttpCompletionOption.ResponseHeadersRead,
+            deadline.Token).ConfigureAwait(false);
         if (response.StatusCode == HttpStatusCode.BadRequest)
         {
             antiforgeryToken = null;
         }
 
-        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        await EnsureSuccessAsync(response, deadline.Token).ConfigureAwait(false);
         await using var stream = await response.Content
-            .ReadAsStreamAsync(cancellationToken)
+            .ReadAsStreamAsync(deadline.Token)
             .ConfigureAwait(false);
         using var reader = new StreamReader(stream);
         string? line;
-        while ((line = await reader.ReadLineAsync(cancellationToken)
+        while ((line = await reader.ReadLineAsync(deadline.Token)
             .ConfigureAwait(false)) is not null)
         {
             if (!line.StartsWith("data: ", StringComparison.Ordinal))
@@ -113,8 +128,16 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             if (update is not null)
             {
                 yield return update;
+                if (update.IsFinal)
+                {
+                    yield break;
+                }
             }
         }
+
+        throw new OpenLoopsApiException(
+            "invalid-response",
+            "The assistant stream ended before its terminal result.");
     }
 
     public async Task<LocalImportResponse> ImportLocalAsync(
@@ -144,7 +167,10 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         form.Add(file, "file", Path.GetFileName(fileName));
         request.Content = form;
 
-        using var response = await SendAuthenticatedAsync(request, cancellationToken);
+        using var response = await SendAuthenticatedAsync(
+            request,
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken);
         if (response.StatusCode == HttpStatusCode.BadRequest)
         {
             antiforgeryToken = null;
@@ -269,7 +295,10 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             request.Content = JsonContent.Create(content);
         }
 
-        using var response = await SendAuthenticatedAsync(request, cancellationToken);
+        using var response = await SendAuthenticatedAsync(
+            request,
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken);
         if (response.StatusCode == HttpStatusCode.BadRequest)
         {
             antiforgeryToken = null;
@@ -285,7 +314,10 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         CancellationToken cancellationToken)
     {
         using var request = new HttpRequestMessage(HttpMethod.Get, route);
-        using var response = await SendAuthenticatedAsync(request, cancellationToken);
+        using var response = await SendAuthenticatedAsync(
+            request,
+            HttpCompletionOption.ResponseContentRead,
+            cancellationToken);
         await EnsureSuccessAsync(response, cancellationToken);
         return await response.Content.ReadFromJsonAsync<T>(
             cancellationToken: cancellationToken);
@@ -293,6 +325,7 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
 
     private async Task<HttpResponseMessage> SendAuthenticatedAsync(
         HttpRequestMessage request,
+        HttpCompletionOption completionOption,
         CancellationToken cancellationToken)
     {
         var authenticationState =
@@ -316,7 +349,7 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
 
         var response = await httpClient.SendAsync(
             request,
-            HttpCompletionOption.ResponseHeadersRead,
+            completionOption,
             cancellationToken);
         if (response.Headers.TryGetValues("Set-Cookie", out var values))
         {

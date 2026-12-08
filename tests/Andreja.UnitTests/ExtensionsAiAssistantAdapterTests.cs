@@ -249,12 +249,18 @@ public sealed class ExtensionsAiAssistantAdapterTests
         var local = new ExtensionsAiProviderOptions
         {
             Model = "local-model",
+            ProviderDisclosure = "Local loopback provider.",
+            RetentionDisclosure = "Content remains local.",
             ApprovedExternalTotalUnits = 0,
         };
         var external = new ExtensionsAiProviderOptions
         {
             Endpoint = "https://assistant.example.test/v1",
             Model = "local-model",
+            ProviderDisclosure =
+                "The configured external provider receives the submitted request.",
+            RetentionDisclosure =
+                "Review the configured provider retention policy before use.",
             ApprovedExternalTotalUnits = 0,
         };
 
@@ -268,6 +274,10 @@ public sealed class ExtensionsAiAssistantAdapterTests
                 {
                     Endpoint = external.Endpoint,
                     Model = external.Model,
+                    ProviderDisclosure =
+                        "The configured external provider receives the submitted request.",
+                    RetentionDisclosure =
+                        "Review the configured provider retention policy before use.",
                     ApprovedExternalTotalUnits =
                         external.MaximumInputUnits + external.MaximumOutputUnits,
                 }));

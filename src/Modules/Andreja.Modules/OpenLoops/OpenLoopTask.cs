@@ -143,7 +143,9 @@ public sealed class OpenLoopTask
         Version++;
     }
 
-    public OpenLoopTaskHorizon GetHorizon(DateTimeOffset now)
+    public OpenLoopTaskHorizon GetHorizon(
+        DateTimeOffset now,
+        TimeZoneInfo? timeZone = null)
     {
         if (Status == OpenLoopTaskStatus.Completed)
         {
@@ -160,7 +162,9 @@ public sealed class OpenLoopTask
             return OpenLoopTaskHorizon.Inbox;
         }
 
-        return DueAt.Value.ToUniversalTime().Date <= now.ToUniversalTime().Date
+        var selectedTimeZone = timeZone ?? TimeZoneInfo.Utc;
+        return TimeZoneInfo.ConvertTime(DueAt.Value, selectedTimeZone).Date
+                <= TimeZoneInfo.ConvertTime(now, selectedTimeZone).Date
             ? OpenLoopTaskHorizon.Today
             : OpenLoopTaskHorizon.Upcoming;
     }
@@ -260,6 +264,9 @@ public sealed class OpenLoopTask
                 right.SourceReference,
                 StringComparison.Ordinal);
     }
+
+    public static string? GetVisibleDetails(string? encodedDetails) =>
+        ReadVisibleDetails(encodedDetails);
 
     public OpenLoopTaskSnapshot Snapshot() =>
         new(

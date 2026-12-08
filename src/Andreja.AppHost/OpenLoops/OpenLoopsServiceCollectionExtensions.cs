@@ -172,14 +172,30 @@ public static class OpenLoopsServiceCollectionExtensions
         }
         else if (openLoops.AssistantProvider == "microsoft-extensions-ai")
         {
-            services.TryAddSingleton<IChatClient>(provider =>
+            var hasPreRegisteredClient = services.Any(
+                descriptor => descriptor.ServiceType == typeof(IChatClient));
+            var extensionsAiEndpoint = new Uri(
+                openLoops.ExtensionsAi.Endpoint,
+                UriKind.Absolute);
+            if (!extensionsAiEndpoint.IsLoopback && !hasPreRegisteredClient)
             {
-                var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
-                    .Value
-                    .ExtensionsAi;
-                var profile = CreateExtensionsAiProfile(extensionsAi);
-                return ExtensionsAiAssistantAdapter.CreateLocalChatClient(profile);
-            });
+                throw new InvalidOperationException(
+                    "An explicitly registered IChatClient is required for external Extensions.AI transports.");
+            }
+
+            if (extensionsAiEndpoint.IsLoopback)
+            {
+                services.RemoveAll<IChatClient>();
+                services.AddSingleton<IChatClient>(provider =>
+                {
+                    var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
+                        .Value
+                        .ExtensionsAi;
+                    var profile = CreateExtensionsAiProfile(extensionsAi);
+                    return ExtensionsAiAssistantAdapter.CreateLocalChatClient(profile);
+                });
+            }
+
             services.AddSingleton<IAssistantProvider>(provider =>
             {
                 var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
@@ -359,7 +375,10 @@ public static class OpenLoopsServiceCollectionExtensions
             var reservation = checked(
                 options.MaximumInputUnits + options.MaximumOutputUnits);
             return profile.Endpoint.IsLoopback
-                || options.ApprovedExternalTotalUnits >= reservation;
+                || options.ApprovedExternalTotalUnits >= reservation
+                    && !IsLoopbackOnlyDisclosure(
+                        options.ProviderDisclosure,
+                        options.RetentionDisclosure);
         }
         catch (Exception exception) when (
             exception is ArgumentException or UriFormatException or OverflowException)
@@ -384,4 +403,16 @@ public static class OpenLoopsServiceCollectionExtensions
             UriComponents.SchemeAndServer | UriComponents.Path,
             UriFormat.UriEscaped).TrimEnd('/');
     }
+
+    internal static bool IsLoopbackOnlyDisclosure(
+        string providerDisclosure,
+        string retentionDisclosure) =>
+        string.Equals(
+                providerDisclosure,
+                "An operator-managed local IChatClient receives the submitted task request.",
+                StringComparison.Ordinal)
+            || string.Equals(
+                retentionDisclosure,
+                "For the loopback profile, content remains on the operator-controlled host.",
+                StringComparison.Ordinal);
 }

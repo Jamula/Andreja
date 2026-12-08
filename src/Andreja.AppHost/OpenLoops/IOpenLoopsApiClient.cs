@@ -6,6 +6,11 @@ public interface IOpenLoopsApiClient
 {
     Task<IReadOnlyList<TaskDto>> ListAsync(CancellationToken cancellationToken = default);
 
+    Task<IReadOnlyList<TaskDto>> ListAsync(
+        string timeZoneId,
+        CancellationToken cancellationToken = default) =>
+        ListAsync(cancellationToken);
+
     Task<AssistantProviderDto> GetProviderAsync(CancellationToken cancellationToken = default);
 
     Task<AssistantTaskResponse> ProposeAsync(

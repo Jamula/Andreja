@@ -2,6 +2,7 @@
 @attribute [Authorize(Policy = "andreja-user")]
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @inject IOpenLoopsApiClient Api
+@inject IJSRuntime JavaScript
 
 <PageTitle>Open Loops | Andreja</PageTitle>
 
@@ -395,6 +396,8 @@
     private readonly ManualTaskForm Manual = new();
     private readonly List<AssistantTurnDto> AssistantHistory = [];
     private readonly List<TaskDto> Tasks = [];
+    private IJSObjectReference? openLoopsModule;
+    private string? BrowserTimeZoneId;
     private readonly List<TaskProposalDto> ImportedProposals = [];
     private ElementReference proposalHeading;
     private bool focusProposalHeadingOnNextRender;
@@ -563,9 +566,19 @@
             StatusMessage = result.Outcome == "IdempotentReplay"
                 ? "That completion was already applied."
                 : "Task completed.";
-            if (result.Task is not null)
+            if (result.Task is not null
+                && string.IsNullOrWhiteSpace(task.RecurrenceRule))
             {
                 UndoState = (result.Task.Id, result.Task.Version);
+            }
+            else
+            {
+                UndoState = null;
+                if (!string.IsNullOrWhiteSpace(task.RecurrenceRule))
+                {
+                    StatusMessage +=
+                        " Recurring successors are not automatically undone.";
+                }
             }
 
             await LoadAsync();
@@ -722,7 +735,24 @@
     private async Task LoadAsync()
     {
         Provider ??= await Api.GetProviderAsync();
-        var tasks = await Api.ListAsync();
+        if (JavaScript is not null)
+        {
+            try
+            {
+                openLoopsModule ??= await JavaScript.InvokeAsync<IJSObjectReference>(
+                    "import",
+                    "./open-loops.js");
+                BrowserTimeZoneId ??= await openLoopsModule.InvokeAsync<string>(
+                    "getTimeZone");
+            }
+            catch (JSException)
+            {
+                BrowserTimeZoneId = "UTC";
+            }
+        }
+        var tasks = string.IsNullOrWhiteSpace(BrowserTimeZoneId)
+            ? await Api.ListAsync()
+            : await Api.ListAsync(BrowserTimeZoneId);
         Tasks.Clear();
         Tasks.AddRange(tasks);
         Loaded = true;

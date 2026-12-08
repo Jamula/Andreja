@@ -2,6 +2,8 @@ using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
 using Microsoft.EntityFrameworkCore;
+using System.Security.Cryptography;
+using System.Text;
 
 namespace Andreja.Adapters.PostgreSql;
 
@@ -49,7 +51,7 @@ public sealed class PostgreSqlProposalStore
                 "The proposal actor is not an active tenant membership.");
         }
 
-        _ = OpenLoopsTaskApplication.MaterializeTask(context, proposal);
+        ValidateOperation(proposal, context);
         database.Proposals.Add(ProposalRecord.FromDomain(proposal, context.AppUserId));
         try
         {
@@ -69,6 +71,40 @@ public sealed class PostgreSqlProposalStore
 
             throw;
         }
+    }
+
+    private static void ValidateOperation(
+        Proposal proposal,
+        TenantPrincipalContext context)
+    {
+        if (string.Equals(
+                proposal.Operation.Operation,
+                "open-loops.create-task",
+                StringComparison.Ordinal))
+        {
+            _ = OpenLoopsTaskApplication.MaterializeTask(context, proposal);
+            return;
+        }
+
+        if (string.Equals(
+                proposal.Operation.Operation,
+                "mcp.call-tool",
+                StringComparison.Ordinal)
+            && string.Equals(
+                proposal.Operation.CanonicalPayload,
+                proposal.Diff.AfterCanonical,
+                StringComparison.Ordinal)
+            && CryptographicOperations.FixedTimeEquals(
+                Convert.FromHexString(proposal.Operation.PayloadDigest),
+                SHA256.HashData(
+                    Encoding.UTF8.GetBytes(proposal.Operation.CanonicalPayload))))
+        {
+            return;
+        }
+
+        throw new ArgumentException(
+            "The proposal operation is not supported by this durable store.",
+            nameof(proposal));
     }
 
     public async ValueTask<Proposal?> GetAsync(

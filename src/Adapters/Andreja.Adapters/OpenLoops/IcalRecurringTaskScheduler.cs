@@ -1,4 +1,5 @@
 using Andreja.Platform.Contracts.OpenLoops;
+using Ical.Net;
 using Ical.Net.CalendarComponents;
 using Ical.Net.DataTypes;
 using Ical.Net.Evaluation;
@@ -8,6 +9,8 @@ namespace Andreja.Adapters.OpenLoops;
 
 public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
 {
+    private const int MaximumOccurrenceCount = 5000;
+
     public DateTimeOffset? GetNextOccurrence(
         string recurrenceRule,
         DateTimeOffset dueAt,
@@ -50,6 +53,7 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
                 .TickOfDay;
         var preservesSourceWallTime =
             zone is not null
+            && rule.Frequency >= FrequencyType.Daily
             && rule.ByHour.Count == 0
             && rule.ByMinute.Count == 0
             && rule.BySecond.Count == 0;
@@ -81,9 +85,60 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
     {
         ArgumentNullException.ThrowIfNull(schedule);
         cancellationToken.ThrowIfCancellationRequested();
-        _ = ParseRecurrenceRule(schedule.RecurrenceRule);
+        var rule = ParseRecurrenceRule(schedule.RecurrenceRule);
         var zone = ResolveTimeZone(schedule.TimeZoneId);
-        _ = ToCalendarDateTime(schedule.SeriesStartAt, zone);
+        var start = ToCalendarDateTime(schedule.SeriesStartAt, zone);
+        if (zone is null || zone.Id == "UTC")
+        {
+            return;
+        }
+
+        var calendarEvent = new CalendarEvent
+        {
+            DtStart = start,
+            RecurrenceRule = rule,
+        };
+        var expectedLocalTimeTicks = zone is null
+            ? (long?)null
+            : Instant.FromDateTimeOffset(schedule.SeriesStartAt)
+                .InZone(zone)
+                .LocalDateTime
+                .TimeOfDay
+                .TickOfDay;
+        var preservesSourceWallTime =
+            zone is not null
+            && rule.Frequency >= FrequencyType.Daily
+            && rule.ByHour.Count == 0
+            && rule.ByMinute.Count == 0
+            && rule.BySecond.Count == 0;
+        foreach (var occurrence in calendarEvent.GetOccurrences(
+            start,
+            new() { MaxUnmatchedIncrementsLimit = MaximumOccurrenceCount }))
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (preservesSourceWallTime
+                && occurrence.Period.StartTime.Value.TimeOfDay.Ticks
+                    != expectedLocalTimeTicks)
+            {
+                throw new ArgumentException(
+                    "The recurrence produces a nonexistent or shifted local time; "
+                    + "choose a different start time or timezone.",
+                    nameof(schedule));
+            }
+
+            try
+            {
+                _ = ConvertOccurrence(occurrence.Period.StartTime, zone);
+            }
+            catch (ArgumentException exception)
+            {
+                throw new ArgumentException(
+                    "The recurrence produces an ambiguous or nonexistent local time; "
+                    + "choose a different start time or timezone.",
+                    nameof(schedule),
+                    exception);
+            }
+        }
     }
 
     internal static RecurrencePattern ParseRecurrenceRule(string recurrenceRule)
@@ -99,10 +154,14 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
         try
         {
             var parsed = new RecurrencePattern(recurrenceRule.Trim());
-            if (parsed.Count is null or <= 0 || parsed.Until is not null)
+            if (parsed.Count is null
+                || parsed.Count <= 0
+                || parsed.Count > MaximumOccurrenceCount
+                || parsed.Until is not null)
             {
                 throw new ArgumentException(
-                    "Recurring tasks require a finite positive COUNT and do not support UNTIL.");
+                    $"Recurring tasks require a COUNT from 1 to {MaximumOccurrenceCount} "
+                    + "and do not support UNTIL.");
             }
 
             return parsed;

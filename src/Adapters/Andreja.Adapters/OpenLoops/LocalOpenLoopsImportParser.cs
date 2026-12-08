@@ -148,6 +148,18 @@ public sealed partial class LocalOpenLoopsImportParser
                 }.OfType<string>());
             var calendarStart = ConvertCalendarStart(calendarEvent.DtStart);
             var recurrence = calendarEvent.RecurrenceRule?.ToString();
+            if (calendarEvent.Properties.Any(property =>
+                    property.Name.Equals("EXDATE", StringComparison.OrdinalIgnoreCase)
+                    || property.Name.Equals("RDATE", StringComparison.OrdinalIgnoreCase)
+                    || property.Name.Equals(
+                        "RECURRENCE-ID",
+                        StringComparison.OrdinalIgnoreCase)))
+            {
+                throw new InvalidDataException(
+                    "Recurring iCalendar events with EXDATE, RDATE, or RECURRENCE-ID "
+                    + "are not supported.");
+            }
+
             var recurrenceSchedule = recurrence is null
                 ? null
                 : CreateRecurrenceSchedule(
@@ -224,7 +236,7 @@ public sealed partial class LocalOpenLoopsImportParser
                 Item(
                     title ?? "Imported email",
                     details,
-                    message.Date == DateTimeOffset.MinValue ? null : message.Date,
+                    null,
                     ["email"],
                     null,
                     "email",

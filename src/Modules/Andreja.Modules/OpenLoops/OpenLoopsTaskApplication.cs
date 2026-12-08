@@ -90,13 +90,16 @@ public sealed class OpenLoopsTaskApplication(
         DateTimeOffset? dueAt = input.DueAt is DateTimeOffset suppliedDueAt
             ? CanonicalizeTimestamp(suppliedDueAt)
             : null;
+        var taskId = Guid.CreateVersion7();
         var recurrenceSnapshot = CreateRecurrenceSnapshot(
             input.RecurrenceRule,
             dueAt,
-            recurrence);
+            recurrence,
+            context.TenantId,
+            taskId);
         ValidateRecurrence(recurrenceSnapshot, dueAt, cancellationToken);
         var task = new OpenLoopTask(
-            Guid.CreateVersion7(),
+            taskId,
             context.TenantId,
             context.PrincipalId,
             input.Title,
@@ -112,11 +115,14 @@ public sealed class OpenLoopsTaskApplication(
         var payload = new ProposedTaskPayload(
             task.Id,
             task.Title,
-            task.Details,
+            task.DisplayDetails,
             task.DueAt,
             task.SourceKind,
             task.SourceReference,
-            task.CreatedAt);
+            task.CreatedAt,
+            task.Tags,
+            task.RecurrenceRule,
+            task.Recurrence);
         var canonical = JsonSerializer.Serialize(payload, CanonicalJson);
         var proposal = new Proposal(
             Guid.CreateVersion7(),
@@ -346,7 +352,9 @@ public sealed class OpenLoopsTaskApplication(
         var recurrence = CreateRecurrenceSnapshot(
             canonicalInput.RecurrenceRule,
             canonicalInput.DueAt,
-            null);
+            null,
+            context.TenantId,
+            taskId);
         ValidateRecurrence(recurrence, canonicalInput.DueAt, cancellationToken);
         var task = new OpenLoopTask(
             taskId,
@@ -370,7 +378,7 @@ public sealed class OpenLoopsTaskApplication(
             cancellationToken);
     }
 
-    public Task<TaskMutationResult> UpdateAsync(
+    public async Task<TaskMutationResult> UpdateAsync(
         TenantPrincipalContext context,
         Guid taskId,
         long expectedVersion,
@@ -384,21 +392,34 @@ public sealed class OpenLoopsTaskApplication(
         TaskRecurrenceSnapshot? recurrence = null;
         if (!string.IsNullOrWhiteSpace(canonicalInput.RecurrenceRule))
         {
-            recurrence = CreateRecurrenceSnapshot(
-                canonicalInput.RecurrenceRule,
-                canonicalInput.DueAt,
-                null);
+            var current = (await taskStore.ListAsync(context, cancellationToken)
+                    .ConfigureAwait(false))
+                .SingleOrDefault(task => task.Id == taskId);
+            recurrence = current is not null
+                    && current.Recurrence is not null
+                    && string.Equals(
+                        current.RecurrenceRule,
+                        canonicalInput.RecurrenceRule,
+                        StringComparison.Ordinal)
+                    && current.DueAt == canonicalInput.DueAt
+                ? current.Recurrence
+                : CreateRecurrenceSnapshot(
+                    canonicalInput.RecurrenceRule,
+                    canonicalInput.DueAt,
+                    null,
+                    context.TenantId,
+                    taskId);
             ValidateRecurrence(recurrence, canonicalInput.DueAt, cancellationToken);
         }
 
-        return taskStore.UpdateAsync(
+        return await taskStore.UpdateAsync(
             context,
             taskId,
             expectedVersion,
             canonicalInput with { Recurrence = recurrence },
             idempotencyKey,
             CanonicalizeTimestamp(timeProvider.GetUtcNow()),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
     }
 
     public Task<TaskMutationResult> ReopenAsync(
@@ -550,7 +571,11 @@ public sealed class OpenLoopsTaskApplication(
             context.TenantId,
             context.PrincipalId,
             payload.Title,
-            payload.Details,
+            OpenLoopTask.EncodeDetails(
+                payload.Details,
+                payload.Tags,
+                payload.RecurrenceRule,
+                payload.Recurrence),
             payload.DueAt,
             payload.SourceKind,
             payload.SourceReference,
@@ -600,7 +625,9 @@ public sealed class OpenLoopsTaskApplication(
     private static TaskRecurrenceSnapshot? CreateRecurrenceSnapshot(
         string? recurrenceRule,
         DateTimeOffset? dueAt,
-        RecurringTaskSchedule? importedSchedule)
+        RecurringTaskSchedule? importedSchedule,
+        TenantId tenantId,
+        Guid taskId)
     {
         var normalizedRule = string.IsNullOrWhiteSpace(recurrenceRule)
             ? importedSchedule?.RecurrenceRule
@@ -618,7 +645,9 @@ public sealed class OpenLoopsTaskApplication(
         var seriesStart = importedSchedule?.SeriesStartAt
             ?? CanonicalizeTimestamp(dueAt!.Value);
         return new(
-            StableGuid($"series:{normalizedRule}:{seriesStart.UtcTicks}").ToString("D"),
+            StableGuid(
+                $"series:{tenantId.Value:D}:{taskId:D}:{normalizedRule}:{seriesStart.UtcTicks}")
+                .ToString("D"),
             seriesStart,
             importedSchedule?.TimeZoneId ?? "UTC",
             normalizedRule,
@@ -660,5 +689,8 @@ public sealed class OpenLoopsTaskApplication(
         DateTimeOffset? DueAt,
         string SourceKind,
         string SourceReference,
-        DateTimeOffset CreatedAt);
+        DateTimeOffset CreatedAt,
+        IReadOnlyList<string>? Tags = null,
+        string? RecurrenceRule = null,
+        TaskRecurrenceSnapshot? Recurrence = null);
 }

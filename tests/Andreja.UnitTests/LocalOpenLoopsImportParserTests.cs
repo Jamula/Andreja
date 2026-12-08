@@ -107,6 +107,7 @@ public sealed class LocalOpenLoopsImportParserTests
         Assert.AreEqual(
             "Confirm the local restore rehearsal.",
             items[0].Details);
+        Assert.IsNull(items[0].DueAt);
 
         var attached = RequestEmail(
             "Attached email",
@@ -198,6 +199,24 @@ public sealed class LocalOpenLoopsImportParserTests
                     END:VCALENDAR
                     """),
                 CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await parser.ParseAsync(
+                Request(
+                    "exceptions.ics",
+                    """
+                    BEGIN:VCALENDAR
+                    VERSION:2.0
+                    PRODID:-//Andreja Tests//EN
+                    BEGIN:VEVENT
+                    UID:exceptions
+                    DTSTART:20260315T090000Z
+                    SUMMARY:Exceptions
+                    RRULE:FREQ=DAILY;COUNT=3
+                    EXDATE:20260316T090000Z
+                    END:VEVENT
+                    END:VCALENDAR
+                    """),
+                CancellationToken.None));
     }
 
     private static string CalendarWithUid(string uid) =>
@@ -253,6 +272,7 @@ public sealed class LocalOpenLoopsImportParserTests
             : $"""
                From: sender@example.test
                To: owner@example.test
+               Date: Sun, 8 Mar 2026 12:00:00 +0000
                Subject: {subject}
                MIME-Version: 1.0
                Content-Type: text/plain; charset=utf-8

@@ -12,12 +12,10 @@ public sealed class ExtensionsAiProviderOptions
     public int TimeoutSeconds { get; init; } = 30;
 
     [Required]
-    public string ProviderDisclosure { get; init; } =
-        "An operator-registered IChatClient receives the submitted task request.";
+    public string ProviderDisclosure { get; init; } = string.Empty;
 
     [Required]
-    public string RetentionDisclosure { get; init; } =
-        "For the local profile, content remains on the operator-controlled host.";
+    public string RetentionDisclosure { get; init; } = string.Empty;
 
     [Range(1, long.MaxValue)]
     public long MaximumInputUnits { get; init; } = 10_000;

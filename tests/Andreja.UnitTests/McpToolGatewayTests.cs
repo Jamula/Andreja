@@ -264,6 +264,76 @@ public sealed class McpToolGatewayTests
         Assert.AreEqual(0, evaluator.Calls);
     }
 
+    [TestMethod]
+    public async Task ProposalSelectsRequestedToolBeforeValidatingOtherDefinitions()
+    {
+        var malformed = ValidTool() with
+        {
+            Name = "unsupported",
+            InputSchema = JsonSerializer.SerializeToElement(new
+            {
+                type = "array",
+            }),
+        };
+        var gateway = new McpToolGateway(
+            new RecordingCatalog([malformed, ValidTool()]),
+            new RecordingEvaluator(),
+            new RecordingProposalStore(),
+            TimeProvider.System,
+            TrustedPolicies());
+
+        var result = await gateway.ProposeAsync(
+            Request("propose"),
+            CancellationToken.None);
+
+        Assert.IsTrue(result.Accepted);
+        Assert.IsNotNull(result.Proposal);
+    }
+
+    [TestMethod]
+    public async Task ToolSchemaRejectsNestedCredentialFields()
+    {
+        var tool = ValidTool() with
+        {
+            InputSchema = JsonSerializer.SerializeToElement(new
+            {
+                type = "object",
+                properties = new
+                {
+                    payload = new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            access_token = new { type = "string" },
+                        },
+                    },
+                },
+                additionalProperties = false,
+            }),
+        };
+        var gateway = new McpToolGateway(
+            new RecordingCatalog([tool]),
+            new RecordingEvaluator(),
+            new RecordingProposalStore(),
+            TimeProvider.System,
+            TrustedPolicies());
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            gateway.ProposeAsync(
+                Request("propose") with
+                {
+                    Arguments = new Dictionary<string, JsonElement>
+                    {
+                        ["payload"] = JsonSerializer.SerializeToElement(new
+                        {
+                            access_token = "not-allowed",
+                        }),
+                    },
+                },
+                CancellationToken.None).AsTask());
+    }
+
     private static Dictionary<string, McpToolPolicy> TrustedPolicies(
         string operation = ExecutionContractFixture.Operation) =>
         new Dictionary<string, McpToolPolicy>(StringComparer.Ordinal)
