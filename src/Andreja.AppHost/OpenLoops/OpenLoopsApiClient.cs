@@ -67,6 +67,56 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
             },
             cancellationToken);
 
+    public async IAsyncEnumerable<AssistantTaskStreamDto> ProposeStreamingAsync(
+        string message,
+        IReadOnlyList<AssistantTurnDto> history,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken = default)
+    {
+        antiforgeryToken ??= await GetAntiforgeryTokenAsync(cancellationToken);
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/assistant/proposals/stream")
+        {
+            Content = JsonContent.Create(new AssistantTaskRequest
+            {
+                Message = message,
+                History = history,
+            }),
+        };
+        request.Headers.Add(OpenLoopsApi.AntiforgeryHeader, antiforgeryToken);
+        using var response = await SendAuthenticatedAsync(
+            request,
+            cancellationToken).ConfigureAwait(false);
+        if (response.StatusCode == HttpStatusCode.BadRequest)
+        {
+            antiforgeryToken = null;
+        }
+
+        await EnsureSuccessAsync(response, cancellationToken).ConfigureAwait(false);
+        await using var stream = await response.Content
+            .ReadAsStreamAsync(cancellationToken)
+            .ConfigureAwait(false);
+        using var reader = new StreamReader(stream);
+        string? line;
+        while ((line = await reader.ReadLineAsync(cancellationToken)
+            .ConfigureAwait(false)) is not null)
+        {
+            if (!line.StartsWith("data: ", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            var update = System.Text.Json.JsonSerializer.Deserialize<AssistantTaskStreamDto>(
+                line[6..],
+                System.Text.Json.JsonSerializerOptions.Web);
+            if (update is not null)
+            {
+                yield return update;
+            }
+        }
+    }
+
     public async Task<LocalImportResponse> ImportLocalAsync(
         string fileName,
         string contentType,

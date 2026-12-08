@@ -119,7 +119,7 @@ public static class OpenLoopsEndpoints
                     update.IsFinal,
                     update.ErrorCode);
                 await httpContext.Response.WriteAsync(
-                    $"data: {System.Text.Json.JsonSerializer.Serialize(dto)}\n\n",
+                    $"data: {System.Text.Json.JsonSerializer.Serialize(dto, System.Text.Json.JsonSerializerOptions.Web)}\n\n",
                     cancellationToken).ConfigureAwait(false);
                 await httpContext.Response.Body.FlushAsync(
                     cancellationToken).ConfigureAwait(false);

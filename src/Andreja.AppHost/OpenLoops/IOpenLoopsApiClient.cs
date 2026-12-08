@@ -18,6 +18,23 @@ public interface IOpenLoopsApiClient
         CancellationToken cancellationToken = default) =>
         ProposeAsync(message, cancellationToken);
 
+    async IAsyncEnumerable<AssistantTaskStreamDto> ProposeStreamingAsync(
+        string message,
+        IReadOnlyList<AssistantTurnDto> history,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken = default)
+    {
+        var response = await ProposeAsync(
+            message,
+            history,
+            cancellationToken).ConfigureAwait(false);
+        yield return new(
+            response.Message,
+            response.Proposal,
+            true,
+            response.ErrorCode);
+    }
+
     Task<LocalImportResponse> ImportLocalAsync(
         string fileName,
         string contentType,

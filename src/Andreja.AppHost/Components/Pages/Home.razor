@@ -449,22 +449,44 @@
         await RunAsync(async () =>
         {
             var submitted = Request.Message.Trim();
-            var response = await Api.ProposeAsync(submitted, AssistantHistory);
+            var message = new System.Text.StringBuilder();
+            TaskProposalDto? proposal = null;
+            string? errorCode = null;
+            await foreach (var update in Api.ProposeStreamingAsync(
+                submitted,
+                AssistantHistory))
+            {
+                if (!string.IsNullOrEmpty(update.ContentDelta))
+                {
+                    message.Append(update.ContentDelta);
+                    StatusMessage = message.ToString();
+                    await InvokeAsync(StateHasChanged);
+                }
+
+                if (update.Proposal is not null)
+                {
+                    proposal = update.Proposal;
+                }
+
+                errorCode = update.ErrorCode ?? errorCode;
+            }
+
             AssistantHistory.Add(new("user", submitted));
             AssistantHistory.Add(new(
                 "assistant",
-                response.Message
-                    ?? (response.Proposal is null
-                        ? "No proposal was produced."
-                        : "Prepared a proposal for review.")));
+                errorCode is null
+                    ? "Prepared a proposal for review."
+                    : errorCode));
             if (AssistantHistory.Count > 20)
             {
                 AssistantHistory.RemoveRange(0, AssistantHistory.Count - 20);
             }
 
-            Proposal = response.Proposal;
+            Proposal = proposal;
             ResetConfirmationKey();
-            StatusMessage = response.Message ?? "Proposal ready for review.";
+            StatusMessage = errorCode is null
+                ? "Proposal ready for review."
+                : $"The assistant could not prepare a task ({errorCode}).";
             if (Proposal is not null)
             {
                 focusProposalHeadingOnNextRender = true;
