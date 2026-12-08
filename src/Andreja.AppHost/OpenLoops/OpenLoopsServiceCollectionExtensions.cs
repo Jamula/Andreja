@@ -1,6 +1,7 @@
 using Andreja.Adapters.Identity.AspNetCore;
 using Andreja.Adapters.Assistant.ExtensionsAi;
 using Andreja.Adapters.Assistant.OpenAiCompatible;
+using Andreja.Adapters.OpenLoops;
 using Andreja.Adapters.PostgreSql;
 using Andreja.AppHost.Hosting;
 using Andreja.Modules.Identity;
@@ -8,6 +9,7 @@ using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Observability;
+using Andreja.Platform.Contracts.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.Skills;
 using Microsoft.Extensions.DependencyInjection.Extensions;
@@ -135,6 +137,7 @@ public static class OpenLoopsServiceCollectionExtensions
         }
 
         services.TryAddSingleton<IControlPlaneTelemetry>(NullControlPlaneTelemetry.Instance);
+        services.TryAddSingleton<ILocalOpenLoopsImportParser, LocalOpenLoopsImportParser>();
         services.AddScoped<OpenLoopsTaskApplication>();
         services.AddScoped<ISkillHost>(
             provider => OpenLoopsSkill.CreateHost(
