@@ -10,7 +10,11 @@ param(
 
     [Parameter(Mandatory)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
-    [string] $TrustedPolicyPath,
+    [string] $CurrentTrustedPolicyPath,
+
+    [Parameter(Mandatory)]
+    [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
+    [string] $CandidateTrustedPolicyPath,
 
     [Parameter(Mandatory)]
     [ValidateScript({ Test-Path -LiteralPath $_ -PathType Leaf })]
@@ -26,10 +30,18 @@ $verifyScript = Join-Path $repositoryRoot 'scripts\supply-chain\Test-OciEvidence
 $currentRoot = (Resolve-Path -LiteralPath $CurrentBundleDirectory).Path
 $candidateRoot = (Resolve-Path -LiteralPath $CandidateBundleDirectory).Path
 
-foreach ($bundleRoot in @($currentRoot, $candidateRoot)) {
+foreach ($bundle in @(
+        [pscustomobject]@{
+            Root = $currentRoot
+            PolicyPath = $CurrentTrustedPolicyPath
+        },
+        [pscustomobject]@{
+            Root = $candidateRoot
+            PolicyPath = $CandidateTrustedPolicyPath
+        })) {
     & $verifyScript `
-        -BundleDirectory $bundleRoot `
-        -TrustedPolicyPath $TrustedPolicyPath `
+        -BundleDirectory $bundle.Root `
+        -TrustedPolicyPath $bundle.PolicyPath `
         -TrustedRootPath $TrustedRootPath `
         -ExpectedSigningMode keyless-sigstore |
         Out-Host
@@ -75,6 +87,8 @@ if (Test-Path -LiteralPath $resolvedOutput) {
         sourceCommit = $current.source.commit
         imageDigest = $current.image.digest
         immutableReference = $current.image.immutableReference
+        trustedPolicySha256 = (Get-FileHash -LiteralPath (
+            $CurrentTrustedPolicyPath) -Algorithm SHA256).Hash.ToLowerInvariant()
         evidenceSha256 = (Get-FileHash -LiteralPath (
             Join-Path $currentRoot 'evidence.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     }
@@ -83,6 +97,8 @@ if (Test-Path -LiteralPath $resolvedOutput) {
         sourceCommit = $candidate.source.commit
         imageDigest = $candidate.image.digest
         immutableReference = $candidate.image.immutableReference
+        trustedPolicySha256 = (Get-FileHash -LiteralPath (
+            $CandidateTrustedPolicyPath) -Algorithm SHA256).Hash.ToLowerInvariant()
         evidenceSha256 = (Get-FileHash -LiteralPath (
             Join-Path $candidateRoot 'evidence.json') -Algorithm SHA256).Hash.ToLowerInvariant()
     }

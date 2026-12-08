@@ -67,7 +67,7 @@ if ($restoreText.IndexOf(
     throw 'Recovery restore must restrict its working directory before decryption.'
 }
 
-$workspace = Join-Path ([IO.Path]::GetTempPath()) `
+$workspace = Join-Path $PSScriptRoot `
     "andreja-recovery-test-$([guid]::NewGuid().ToString('N'))"
 try {
     [IO.Directory]::CreateDirectory($workspace) | Out-Null

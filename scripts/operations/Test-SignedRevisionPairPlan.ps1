@@ -26,7 +26,7 @@ foreach ($forbidden in @(
     }
 }
 
-$workspace = Join-Path ([IO.Path]::GetTempPath()) `
+$workspace = Join-Path $PSScriptRoot `
     "andreja-revision-pair-test-$([guid]::NewGuid().ToString('N'))"
 try {
     $fixtureRoot = Join-Path $workspace 'fixture-repository'
@@ -34,7 +34,8 @@ try {
     $fixtureSupplyChain = Join-Path $fixtureRoot 'scripts\supply-chain'
     $currentRoot = Join-Path $workspace 'current'
     $candidateRoot = Join-Path $workspace 'candidate'
-    $trustedPolicy = Join-Path $workspace 'trusted-policy.json'
+    $currentTrustedPolicy = Join-Path $workspace 'current-trusted-policy.json'
+    $candidateTrustedPolicy = Join-Path $workspace 'candidate-trusted-policy.json'
     $trustedRoot = Join-Path $workspace 'trusted-root.json'
     $outputPath = Join-Path $workspace 'pair-plan.json'
     [IO.Directory]::CreateDirectory($fixtureOperations) | Out-Null
@@ -52,10 +53,19 @@ param(
     [string] $ExpectedSigningMode
 )
 
+$bundleName = Split-Path -Leaf $BundleDirectory
+$policy = Get-Content -LiteralPath $TrustedPolicyPath -Raw |
+    ConvertFrom-Json
+if ($policy.policy -ne $bundleName) {
+    throw "The $bundleName bundle was verified with the wrong trusted policy."
+}
 $global:LASTEXITCODE = 0
 '@ | Set-Content -LiteralPath (
         Join-Path $fixtureSupplyChain 'Test-OciEvidence.ps1') -Encoding utf8NoBOM
-    '{}' | Set-Content -LiteralPath $trustedPolicy -Encoding utf8NoBOM
+    '{"policy":"current"}' |
+        Set-Content -LiteralPath $currentTrustedPolicy -Encoding utf8NoBOM
+    '{"policy":"candidate"}' |
+        Set-Content -LiteralPath $candidateTrustedPolicy -Encoding utf8NoBOM
     '{}' | Set-Content -LiteralPath $trustedRoot -Encoding utf8NoBOM
 
     $currentCommit = '1111111111111111111111111111111111111111'
@@ -94,7 +104,8 @@ $global:LASTEXITCODE = 0
     & $fixturePlanScript `
         -CurrentBundleDirectory $currentRoot `
         -CandidateBundleDirectory $candidateRoot `
-        -TrustedPolicyPath $trustedPolicy `
+        -CurrentTrustedPolicyPath $currentTrustedPolicy `
+        -CandidateTrustedPolicyPath $candidateTrustedPolicy `
         -TrustedRootPath $trustedRoot `
         -OutputPath $outputPath |
         Out-Null
@@ -105,6 +116,14 @@ $global:LASTEXITCODE = 0
         $plan.candidate.sourceCommit -ne $candidateCommit) {
         throw 'The signed revision-pair plan did not preserve source.commit identities.'
     }
+    $currentPolicyHash = (Get-FileHash -LiteralPath $currentTrustedPolicy `
+        -Algorithm SHA256).Hash.ToLowerInvariant()
+    $candidatePolicyHash = (Get-FileHash -LiteralPath $candidateTrustedPolicy `
+        -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($plan.rollback.trustedPolicySha256 -ne $currentPolicyHash -or
+        $plan.candidate.trustedPolicySha256 -ne $candidatePolicyHash) {
+        throw 'The signed revision-pair plan did not preserve per-revision policy identity.'
+    }
 
     Remove-Item -LiteralPath $outputPath -Force
     Write-Evidence -Root $candidateRoot -Commit $currentCommit `
@@ -113,7 +132,8 @@ $global:LASTEXITCODE = 0
         & $fixturePlanScript `
             -CurrentBundleDirectory $currentRoot `
             -CandidateBundleDirectory $candidateRoot `
-            -TrustedPolicyPath $trustedPolicy `
+            -CurrentTrustedPolicyPath $currentTrustedPolicy `
+            -CandidateTrustedPolicyPath $candidateTrustedPolicy `
             -TrustedRootPath $trustedRoot `
             -OutputPath $outputPath
         throw 'A signed revision pair with the same source commit was accepted.'
@@ -146,7 +166,8 @@ $global:LASTEXITCODE = 0
         & $fixturePlanScript `
             -CurrentBundleDirectory $currentRoot `
             -CandidateBundleDirectory $candidateRoot `
-            -TrustedPolicyPath $trustedPolicy `
+            -CurrentTrustedPolicyPath $currentTrustedPolicy `
+            -CandidateTrustedPolicyPath $candidateTrustedPolicy `
             -TrustedRootPath $trustedRoot `
             -OutputPath $outputPath
         throw 'A source.revision-only evidence manifest was accepted.'

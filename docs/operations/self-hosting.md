@@ -550,7 +550,8 @@ receipt without publishing or changing Compose:
 pwsh -NoProfile -File scripts\operations\New-SignedRevisionPairPlan.ps1 `
   -CurrentBundleDirectory D:\trusted\evidence\current `
   -CandidateBundleDirectory D:\trusted\evidence\candidate `
-  -TrustedPolicyPath D:\trusted\supply-chain-policy.json `
+  -CurrentTrustedPolicyPath D:\trusted\current\supply-chain-policy.json `
+  -CandidateTrustedPolicyPath D:\trusted\candidate\supply-chain-policy.json `
   -TrustedRootPath D:\trusted\sigstore-trusted-root.json `
   -OutputPath artifacts\operations\signed-revision-pair.json
 ```
