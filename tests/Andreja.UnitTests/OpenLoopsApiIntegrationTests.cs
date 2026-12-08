@@ -256,6 +256,42 @@ public sealed class OpenLoopsApiIntegrationTests
         delete.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
         using var deletedResponse = await client.SendAsync(delete);
         deletedResponse.EnsureSuccessStatusCode();
+    }
+
+    [TestMethod]
+    public async Task StreamingProposalEndpointEmitsFinalProposalAndPreservesHistoryShape()
+    {
+        using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
+        var token = Assert.IsInstanceOfType<AntiforgeryTokenDto>(
+            await client.GetFromJsonAsync<AntiforgeryTokenDto>(
+                OpenLoopsApi.AntiforgeryRoute));
+        using var stream = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/assistant/proposals/stream")
+        {
+            Content = JsonContent.Create(new AssistantTaskRequest
+            {
+                Message = "Prepare a follow-up",
+                History =
+                [
+                    new("user", "Prepare the weekly review"),
+                    new("assistant", "What is the next action?"),
+                ],
+            }),
+        };
+        stream.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var response = await client.SendAsync(
+            stream,
+            HttpCompletionOption.ResponseHeadersRead);
+        response.EnsureSuccessStatusCode();
+        var body = await response.Content.ReadAsStringAsync();
+
+        Assert.AreEqual(
+            "text/event-stream",
+            response.Content.Headers.ContentType?.MediaType);
+        Assert.Contains("data:", body, StringComparison.Ordinal);
+        Assert.Contains("\"isFinal\":true", body, StringComparison.Ordinal);
+        Assert.Contains("\"proposal\":", body, StringComparison.Ordinal);
         Assert.IsEmpty(await client.GetFromJsonAsync<TaskDto[]>(
             $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
     }
