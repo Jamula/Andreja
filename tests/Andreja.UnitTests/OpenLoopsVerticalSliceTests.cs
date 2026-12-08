@@ -131,6 +131,17 @@ public sealed class OpenLoopsVerticalSliceTests
             task.Tags.Order(StringComparer.Ordinal).ToArray());
         Assert.AreEqual("Collect the local notes.", task.DisplayDetails);
         Assert.AreEqual("FREQ=MONTHLY;COUNT=1", task.RecurrenceRule);
+        var changedCreate = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            task.Id,
+            new(
+                "Changed reuse",
+                "Different content.",
+                Now.AddDays(3),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=2"),
+            "manual-create-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, changedCreate.Outcome);
 
         var updated = await fixture.Application.UpdateAsync(
             fixture.Context,
@@ -147,6 +158,18 @@ public sealed class OpenLoopsVerticalSliceTests
         var updatedTask = updated.Task;
         Assert.AreEqual(OpenLoopTaskHorizon.Today, updatedTask.GetHorizon(Now));
         Assert.AreEqual("Prepare quarterly review today", updatedTask.Title);
+        var changedUpdate = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            new(
+                "A different update",
+                "Different notes.",
+                Now,
+                ["changed"],
+                "FREQ=MONTHLY;COUNT=1"),
+            "manual-update-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, changedUpdate.Outcome);
 
         var waiting = await fixture.Application.WaitAsync(
             fixture.Context,
@@ -223,6 +246,78 @@ public sealed class OpenLoopsVerticalSliceTests
             fixture.TaskStore.AuditEntries.Count(entry =>
                 entry.Operation == "create"
                 && entry.SourceKind == "recurrence"));
+
+        var exhausted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            next.Id,
+            next.Version,
+            "recurrence-complete-0002");
+        Assert.AreEqual(TaskMutationOutcome.Applied, exhausted.Outcome);
+        Assert.HasCount(2, await fixture.Application.ListAsync(fixture.Context));
+
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            task.Id,
+            completed.Task!.Version,
+            "recurrence-reopen-0001");
+        var recompleted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            reopened.Task!.Id,
+            reopened.Task.Version,
+            "recurrence-recomplete-0001");
+        Assert.AreEqual(TaskMutationOutcome.Applied, recompleted.Outcome);
+        Assert.HasCount(2, await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
+    public async Task FailedUpdateDoesNotMutateRetainedTask()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new("Original title", "Original details", null, [], null),
+            "atomic-create-0001");
+        var task = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
+            () => fixture.Application.UpdateAsync(
+                fixture.Context,
+                task.Id,
+                task.Version,
+                new(
+                    "Changed title",
+                    new string('x', 4001),
+                    null,
+                    [],
+                    null),
+                "atomic-update-0001"));
+
+        var retained = Assert.ContainsSingle(
+            await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual("Original title", retained.Title);
+        Assert.AreEqual("Original details", retained.DisplayDetails);
+        Assert.AreEqual(1, retained.Version);
+    }
+
+    [TestMethod]
+    public void ReservedMetadataMarkerInNotesCannotCreateExecutableState()
+    {
+        var task = new OpenLoopTask(
+            Guid.CreateVersion7(),
+            new TenantId(Guid.CreateVersion7()),
+            new PrincipalId(Guid.CreateVersion7()),
+            "Untrusted notes",
+            "[andreja-task:W10=]",
+            null,
+            "manual",
+            "manual:metadata",
+            Now);
+
+        Assert.AreEqual("[andreja-task:W10=]", task.DisplayDetails);
+        Assert.IsEmpty(task.Tags);
+        Assert.IsNull(task.RecurrenceRule);
+        Assert.IsNull(task.Recurrence);
     }
 
     [TestMethod]
@@ -510,6 +605,42 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task AuthenticationChangeClearsAntiforgeryTokenAndCookie()
+    {
+        var context = NewContext();
+        var principal = Principal(
+            (ClaimTypes.NameIdentifier, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.TenantId, context.TenantId.Value.ToString("D")),
+            (AndrejaClaimTypes.AppUserId, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.PrincipalId, context.PrincipalId.Value.ToString("D")));
+        var provider = new MutableAuthenticationStateProvider(principal);
+        var tokenService = new CircuitDelegationTokenService(
+            new EphemeralDataProtectionProvider(),
+            new MutableTimeProvider(Now));
+        var handler = new RecordingHandler();
+        using var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+        };
+        var client = new OpenLoopsApiClient(
+            httpClient,
+            provider,
+            tokenService);
+
+        await client.ProposeAsync("First request");
+        provider.Notify(principal);
+        await client.ProposeAsync("Second request");
+
+        Assert.AreEqual(4, handler.Requests.Count);
+        Assert.AreEqual(
+            OpenLoopsApi.AntiforgeryRoute,
+            handler.Requests[2].Path);
+        Assert.IsNull(handler.Requests[2].Antiforgery);
+        Assert.IsNull(handler.Requests[2].Cookie);
+        Assert.AreEqual("test-token", handler.Requests[3].Antiforgery);
+    }
+
+    [TestMethod]
     public void TaskContentIsRemovedFromTelemetry()
     {
         using var activity = new Activity("open-loops").Start();
@@ -673,6 +804,20 @@ public sealed class OpenLoopsVerticalSliceTests
     {
         public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
             Task.FromResult(new AuthenticationState(principal));
+    }
+
+    private sealed class MutableAuthenticationStateProvider(
+        ClaimsPrincipal principal) : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new AuthenticationState(principal));
+
+        public void Notify(ClaimsPrincipal next)
+        {
+            principal = next;
+            NotifyAuthenticationStateChanged(
+                Task.FromResult(new AuthenticationState(principal)));
+        }
     }
 
     private sealed class RecordingHandler : HttpMessageHandler

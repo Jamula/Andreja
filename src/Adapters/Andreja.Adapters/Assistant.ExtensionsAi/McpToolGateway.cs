@@ -3,6 +3,7 @@ using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Proposals;
 using ModelContextProtocol;
 using ModelContextProtocol.Client;
+using Andreja.Platform.Contracts.Sharing;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -51,7 +52,8 @@ public sealed class McpToolGateway(
     IMcpToolCatalog catalog,
     IExecutionAuthorizationEvaluator authorization,
     IProposalStore proposals,
-    TimeProvider timeProvider) : IMcpToolGateway
+    TimeProvider timeProvider,
+    IReadOnlyDictionary<string, McpToolPolicy>? trustedPolicies = null) : IMcpToolGateway
 {
     private readonly JsonSerializerOptions json = new(JsonSerializerDefaults.Web);
 
@@ -95,6 +97,14 @@ public sealed class McpToolGateway(
             return new(false, validation, null);
         }
 
+        var policyKey = PolicyKey(request.ServerId, request.ToolName);
+        if (trustedPolicies is null
+            || !trustedPolicies.TryGetValue(policyKey, out var trustedPolicy)
+            || !trustedPolicy.Matches(request, tool))
+        {
+            return new(false, "mcp-tool-policy-not-allowed", null);
+        }
+
         var decision = await authorization.EvaluateAsync(
             new(
                 "mcp-tool",
@@ -103,10 +113,10 @@ public sealed class McpToolGateway(
                 request.TenantId,
                 request.AppUserId,
                 request.PrincipalId,
-                request.Purpose,
-                request.RequiredCapabilities,
-                request.Operation,
-                request.DataClass,
+                trustedPolicy.Purpose,
+                trustedPolicy.RequiredCapabilities,
+                trustedPolicy.Operation,
+                trustedPolicy.DataClass,
                 request.RequestedDisclosure,
                 request.DeclaredDisclosureCeiling,
                 request.ResourceReference,
@@ -189,6 +199,51 @@ public sealed class McpToolGateway(
     private static DateTimeOffset CanonicalTimestamp(DateTimeOffset value) =>
         new(value.UtcTicks / TimeSpan.TicksPerMicrosecond
             * TimeSpan.TicksPerMicrosecond, TimeSpan.Zero);
+
+    internal static string PolicyKey(string serverId, string toolName) =>
+        $"{serverId}\0{toolName}";
+}
+
+public sealed record McpToolPolicy(
+    string ServerId,
+    string ToolName,
+    string Purpose,
+    string DataClass,
+    IReadOnlyList<string> RequiredCapabilities,
+    string Operation,
+    string ResourceReferencePrefix,
+    DisclosureLevel RequestedDisclosure,
+    DisclosureLevel DeclaredDisclosureCeiling,
+    bool ReadOnly,
+    bool Destructive,
+    bool OpenWorld)
+{
+    public bool Matches(
+        McpToolProposalRequest request,
+        McpToolDescriptor tool)
+    {
+        return string.Equals(ServerId, request.ServerId, StringComparison.Ordinal)
+            && string.Equals(ToolName, request.ToolName, StringComparison.Ordinal)
+            && string.Equals(Purpose, request.Purpose, StringComparison.Ordinal)
+            && string.Equals(DataClass, request.DataClass, StringComparison.Ordinal)
+            && string.Equals(Operation, request.Operation, StringComparison.Ordinal)
+            && ResourceReferenceMatches(request.ResourceReference)
+            && RequestedDisclosure == request.RequestedDisclosure
+            && DeclaredDisclosureCeiling == request.DeclaredDisclosureCeiling
+            && ReadOnly == tool.ReadOnly
+            && Destructive == tool.Destructive
+            && OpenWorld == tool.OpenWorld
+            && new HashSet<string>(
+                    RequiredCapabilities,
+                    StringComparer.Ordinal)
+                .SetEquals(request.RequiredCapabilities);
+    }
+
+    private bool ResourceReferenceMatches(string reference) =>
+        string.IsNullOrEmpty(ResourceReferencePrefix)
+        || reference.StartsWith(
+            ResourceReferencePrefix,
+            StringComparison.Ordinal);
 }
 
 internal static class McpToolSchema
@@ -221,7 +276,7 @@ internal static class McpToolSchema
 
         foreach (var (name, value) in arguments)
         {
-            if (IsCredentialField(name))
+            if (ContainsCredentialField(name, value))
             {
                 return "mcp-arguments-credential-not-allowed";
             }
@@ -231,11 +286,9 @@ internal static class McpToolSchema
                 return "mcp-arguments-unknown";
             }
 
-            if (!property.TryGetProperty("type", out var typeElement)
-                || typeElement.ValueKind != JsonValueKind.String
-                || !ValueMatches(value, typeElement.GetString()))
+            if (!ValueMatchesSchema(value, property))
             {
-                return "mcp-arguments-type";
+                return "mcp-arguments-schema";
             }
         }
 
@@ -265,10 +318,7 @@ internal static class McpToolSchema
 
         foreach (var property in properties.EnumerateObject())
         {
-            if (property.Value.ValueKind != JsonValueKind.Object
-                || !property.Value.TryGetProperty("type", out var propertyType)
-                || propertyType.ValueKind != JsonValueKind.String
-                || !IsSupportedType(propertyType.GetString()))
+            if (!IsSupportedSchema(property.Value))
             {
                 return "mcp-schema-invalid";
             }
@@ -281,6 +331,39 @@ internal static class McpToolSchema
         type is "string" or "number" or "integer" or "boolean" or "object" or "array"
             or "null";
 
+    private static bool ContainsCredentialField(
+        string name,
+        JsonElement value)
+    {
+        if (IsCredentialField(name))
+        {
+            return true;
+        }
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var property in value.EnumerateObject())
+            {
+                if (ContainsCredentialField(property.Name, property.Value))
+                {
+                    return true;
+                }
+            }
+        }
+        else if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var item in value.EnumerateArray())
+            {
+                if (ContainsCredentialField(string.Empty, item))
+                {
+                    return true;
+                }
+            }
+        }
+
+        return false;
+    }
+
     private static bool IsCredentialField(string name) =>
         name.Contains("authorization", StringComparison.OrdinalIgnoreCase)
         || name.Contains("credential", StringComparison.OrdinalIgnoreCase)
@@ -290,7 +373,189 @@ internal static class McpToolSchema
         || name.Contains("api_key", StringComparison.OrdinalIgnoreCase)
         || name.Contains("apikey", StringComparison.OrdinalIgnoreCase);
 
-    private static bool ValueMatches(JsonElement value, string? type) =>
+    private static bool IsSupportedSchema(JsonElement schema)
+    {
+        if (schema.ValueKind != JsonValueKind.Object
+            || !schema.TryGetProperty("type", out var typeElement)
+            || typeElement.ValueKind != JsonValueKind.String
+            || !IsSupportedType(typeElement.GetString()))
+        {
+            return false;
+        }
+
+        foreach (var property in schema.EnumerateObject())
+        {
+            if (property.Name is not (
+                    "type"
+                    or "properties"
+                    or "required"
+                    or "items"
+                    or "additionalProperties"
+                    or "enum"
+                    or "minimum"
+                    or "maximum"
+                    or "exclusiveMinimum"
+                    or "exclusiveMaximum"
+                    or "minLength"
+                    or "maxLength"
+                    or "minItems"
+                    or "maxItems"))
+            {
+                return false;
+            }
+        }
+
+        var type = typeElement.GetString();
+        if (type == "object"
+            && schema.TryGetProperty("properties", out var properties))
+        {
+            if (properties.ValueKind != JsonValueKind.Object
+                || properties.EnumerateObject().Any(property =>
+                    !IsSupportedSchema(property.Value)))
+            {
+                return false;
+            }
+
+            if (schema.TryGetProperty("required", out var required))
+            {
+                if (required.ValueKind != JsonValueKind.Array
+                    || required.EnumerateArray().Any(item =>
+                        item.ValueKind != JsonValueKind.String
+                        || !properties.TryGetProperty(
+                            item.GetString() ?? string.Empty,
+                            out _)))
+                {
+                    return false;
+                }
+            }
+
+            if (schema.TryGetProperty("additionalProperties", out var additional)
+                && additional.ValueKind is not (
+                    JsonValueKind.True
+                    or JsonValueKind.False)
+                && !IsSupportedSchema(additional))
+            {
+                return false;
+            }
+        }
+
+        if (type == "array"
+            && schema.TryGetProperty("items", out var items)
+            && !IsSupportedSchema(items))
+        {
+            return false;
+        }
+
+        if (schema.TryGetProperty("enum", out var enumValues)
+            && (enumValues.ValueKind != JsonValueKind.Array
+                || !enumValues.EnumerateArray().Any()))
+        {
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool ValueMatchesSchema(
+        JsonElement value,
+        JsonElement schema)
+    {
+        if (!schema.TryGetProperty("type", out var typeElement)
+            || !ValueMatchesType(value, typeElement.GetString()))
+        {
+            return false;
+        }
+
+        if (schema.TryGetProperty("enum", out var enumValues)
+            && !enumValues.EnumerateArray().Any(candidate =>
+                string.Equals(
+                    candidate.GetRawText(),
+                    value.GetRawText(),
+                    StringComparison.Ordinal)))
+        {
+            return false;
+        }
+
+        if (value.ValueKind == JsonValueKind.Object)
+        {
+            var properties = schema.TryGetProperty("properties", out var propertyMap)
+                ? propertyMap
+                : default;
+            var required = schema.TryGetProperty("required", out var requiredElement)
+                ? requiredElement.EnumerateArray()
+                    .Select(item => item.GetString())
+                    .OfType<string>()
+                    .ToHashSet(StringComparer.Ordinal)
+                : [];
+            if (required.Any(name => !value.TryGetProperty(name, out _)))
+            {
+                return false;
+            }
+
+            var allowAdditional = !schema.TryGetProperty(
+                    "additionalProperties",
+                    out var additional)
+                || additional.ValueKind != JsonValueKind.False;
+            foreach (var property in value.EnumerateObject())
+            {
+                if (properties.ValueKind == JsonValueKind.Object
+                    && properties.TryGetProperty(property.Name, out var propertySchema))
+                {
+                    if (!ValueMatchesSchema(property.Value, propertySchema))
+                    {
+                        return false;
+                    }
+                }
+                else if (!allowAdditional)
+                {
+                    return false;
+                }
+            }
+
+            return true;
+        }
+
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            var count = value.GetArrayLength();
+            if (schema.TryGetProperty("minItems", out var minItems)
+                && count < minItems.GetInt32()
+                || schema.TryGetProperty("maxItems", out var maxItems)
+                && count > maxItems.GetInt32())
+            {
+                return false;
+            }
+
+            return !schema.TryGetProperty("items", out var items)
+                || value.EnumerateArray().All(item => ValueMatchesSchema(item, items));
+        }
+
+        if (value.ValueKind == JsonValueKind.String)
+        {
+            var text = value.GetString() ?? string.Empty;
+            return (!schema.TryGetProperty("minLength", out var minimum)
+                    || text.Length >= minimum.GetInt32())
+                && (!schema.TryGetProperty("maxLength", out var maximum)
+                    || text.Length <= maximum.GetInt32());
+        }
+
+        if (value.ValueKind == JsonValueKind.Number
+            && value.TryGetDecimal(out var number))
+        {
+            return (!schema.TryGetProperty("minimum", out var minimum)
+                    || number >= minimum.GetDecimal())
+                && (!schema.TryGetProperty("maximum", out var maximum)
+                    || number <= maximum.GetDecimal())
+                && (!schema.TryGetProperty("exclusiveMinimum", out var exclusiveMinimum)
+                    || number > exclusiveMinimum.GetDecimal())
+                && (!schema.TryGetProperty("exclusiveMaximum", out var exclusiveMaximum)
+                    || number < exclusiveMaximum.GetDecimal());
+        }
+
+        return true;
+    }
+
+    private static bool ValueMatchesType(JsonElement value, string? type) =>
         type switch
         {
             "string" => value.ValueKind == JsonValueKind.String,

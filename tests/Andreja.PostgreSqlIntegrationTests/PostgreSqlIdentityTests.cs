@@ -1,8 +1,10 @@
 using Andreja.Adapters.PostgreSql;
 using Andreja.Adapters.Identity.AspNetCore;
+using Andreja.Adapters.OpenLoops;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
+using Andreja.Platform.Contracts.OpenLoops;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
@@ -95,6 +97,7 @@ public sealed class PostgreSqlIdentityTests
             collection.AddAndrejaLocalIdentity(
                 configuration.GetRequiredSection(LocalIdentityOptions.SectionName));
             collection.AddAndrejaOpenLoopsPostgreSql();
+            collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
             collection.AddScoped<OpenLoopsTaskApplication>();
             services = collection.BuildServiceProvider();
 
@@ -305,7 +308,7 @@ public sealed class PostgreSqlIdentityTests
                     ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId",
                      "ProposalVersion","Outcome","TaskId","TaskVersion")
                 VALUES
-                    (@tenantId,@principalId,'prior-confirmation','confirm',@proposalId,
+                    (@tenantId,@principalId,'prior-confirmation',@confirmationIntent,@proposalId,
                      2,0,@taskId,1);
 
                 INSERT INTO open_loops.proposal_audit
@@ -329,6 +332,9 @@ public sealed class PostgreSqlIdentityTests
             seed.Parameters.AddWithValue("membershipId", membershipId);
             seed.Parameters.AddWithValue("taskId", taskId);
             seed.Parameters.AddWithValue("proposalId", proposalId);
+            seed.Parameters.AddWithValue(
+                "confirmationIntent",
+                $"confirm:{proposalId:D}:2");
             seed.Parameters.AddWithValue("auditId", auditId);
             seed.Parameters.AddWithValue("exportId", exportId);
             seed.Parameters.AddWithValue("digest", new string('b', 64));
@@ -460,6 +466,26 @@ public sealed class PostgreSqlIdentityTests
             var updatedPasskey = Assert.ContainsSingle(
                 await users.GetPasskeysAsync(persistedUser));
             Assert.AreEqual(1u, updatedPasskey.SignCount);
+        }
+
+        var priorContext = new TenantPrincipalContext(
+            new TenantId(tenantId),
+            new AppUserId(appUserId),
+            new PrincipalId(principalId),
+            OpenLoopsPolicy.Purpose);
+        await using (var replayScope = CreateScope(priorContext))
+        {
+            var application = replayScope.ServiceProvider
+                .GetRequiredService<OpenLoopsTaskApplication>();
+            var replay = await application.ConfirmAsync(
+                priorContext,
+                proposalId,
+                2,
+                "prior-confirmation");
+
+            Assert.AreEqual(ProposalTransitionOutcome.IdempotentReplay, replay.Outcome);
+            Assert.AreEqual(taskId, replay.Task?.Id);
+            Assert.AreEqual(proposalId, replay.Proposal?.ProposalId);
         }
 
         await AssertForeignKeyViolationAsync(
@@ -654,11 +680,10 @@ public sealed class PostgreSqlIdentityTests
                     "Collect local evidence.",
                     occurredAt.AddDays(2),
                     ["work", "weekly"],
-                    "FREQ=WEEKLY;BYDAY=MO"),
+                    "FREQ=WEEKLY;COUNT=12;BYDAY=MO"),
                 "cockpit-create-0001");
             Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
-            Assert.IsNotNull(created.Task);
-            version = created.Task.Version;
+            version = Assert.IsInstanceOfType<OpenLoopTask>(created.Task).Version;
         }
 
         await using (var scope = CreateScope(context))
@@ -672,8 +697,7 @@ public sealed class PostgreSqlIdentityTests
                 "cockpit-wait-0001");
             Assert.AreEqual(TaskMutationOutcome.Applied, waiting.Outcome);
             Assert.AreEqual(OpenLoopTaskStatus.WaitingFor, waiting.Task?.Status);
-            Assert.IsNotNull(waiting.Task);
-            version = waiting.Task.Version;
+            version = Assert.IsInstanceOfType<OpenLoopTask>(waiting.Task).Version;
 
             var reopened = await application.ReopenAsync(
                 context,
@@ -682,11 +706,13 @@ public sealed class PostgreSqlIdentityTests
                 "cockpit-reopen-0001");
             Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
             Assert.AreEqual(OpenLoopTaskStatus.Open, reopened.Task?.Status);
-            Assert.IsNotNull(reopened.Task);
-            Assert.AreEqual("FREQ=WEEKLY;BYDAY=MO", reopened.Task.RecurrenceRule);
+            var reopenedTask = Assert.IsInstanceOfType<OpenLoopTask>(reopened.Task);
+            Assert.AreEqual(
+                "FREQ=WEEKLY;COUNT=12;BYDAY=MO",
+                reopenedTask.RecurrenceRule);
             CollectionAssert.AreEquivalent(
                 ExpectedWeeklyTags,
-                reopened.Task.Tags.ToArray());
+                reopenedTask.Tags.ToArray());
         }
     }
 
@@ -1699,6 +1725,7 @@ public sealed class PostgreSqlIdentityTests
         collection.AddSingleton(timeProvider ?? TimeProvider.System);
         collection.AddAndrejaIdentityPostgreSql(connectionString);
         collection.AddAndrejaOpenLoopsPostgreSql();
+        collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         collection.AddScoped<OpenLoopsTaskApplication>();
         if (faultInjector is not null)
         {

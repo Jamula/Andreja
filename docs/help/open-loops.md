@@ -34,7 +34,8 @@ a task. An expired proposal must be prepared again.
   the tag filter is exact and case-insensitive.
 - **Direct capture** creates a task without an assistant call after local form and
   server validation. Manual **Edit** writes title, notes, due date, tags, and an
-  optional RFC 5545 `RRULE`; edits carry an expected version and do not overwrite a
+  optional RFC 5545 `RRULE` with a finite positive `COUNT`; `UNTIL` and unbounded
+  rules are rejected. Edits carry an expected version and do not overwrite a
   concurrent change.
 - **Waiting for** records a held task, **Reopen** returns a completed or waiting task
   to open state, and the post-action **Undo and reopen** control reverses the latest

@@ -217,7 +217,8 @@ public sealed class OpenLoopTask
             NormalizeOptional(input.Details, nameof(input.Details), 3600),
             input.DueAt is { } dueAt ? CanonicalizeTimestamp(dueAt) : null,
             NormalizeTags(input.Tags),
-            NormalizeRecurrenceRule(input.RecurrenceRule));
+            NormalizeRecurrenceRule(input.RecurrenceRule),
+            input.Recurrence);
     }
 
     public static string GetEditPayloadDigest(TaskEditInput input)

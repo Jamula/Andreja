@@ -126,8 +126,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         ValidateContext(context);
         lock (gate)
         {
-            var intent =
-                $"complete:{taskId:D}:{expectedVersion}:{successor?.Id}";
+            var intent = $"complete:{taskId:D}";
             if (Replay(context, idempotencyKey, intent, out var replay))
             {
                 return Task.FromResult(replay);
@@ -351,8 +350,10 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         ValidateContext(context);
         lock (gate)
         {
-            var intent = $"{operation}:{taskId:D}:{expectedVersion}"
-                + (payloadDigest is null ? string.Empty : $":{payloadDigest}");
+            var intent = operation == "complete"
+                ? $"complete:{taskId:D}"
+                : $"{operation}:{taskId:D}:{expectedVersion}"
+                    + (payloadDigest is null ? string.Empty : $":{payloadDigest}");
             if (Replay(context, idempotencyKey, intent, out var replay))
             {
                 return Task.FromResult(replay);

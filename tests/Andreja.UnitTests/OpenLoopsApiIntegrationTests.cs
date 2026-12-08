@@ -297,6 +297,36 @@ public sealed class OpenLoopsApiIntegrationTests
     }
 
     [TestMethod]
+    public async Task AssistantProposalRejectsOversizedHistoryBeforeProviderAccess()
+    {
+        using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
+        var token = Assert.IsInstanceOfType<AntiforgeryTokenDto>(
+            await client.GetFromJsonAsync<AntiforgeryTokenDto>(
+                OpenLoopsApi.AntiforgeryRoute));
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/assistant/proposals")
+        {
+            Content = JsonContent.Create(new AssistantTaskRequest
+            {
+                Message = "Prepare a review",
+                History = Enumerable.Range(0, 21)
+                    .Select(index => new AssistantTurnDto(
+                        index % 2 == 0 ? "user" : "assistant",
+                        $"turn {index}"))
+                    .ToArray(),
+            }),
+        };
+        request.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+
+        using var response = await client.SendAsync(request);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+        var error = await response.Content.ReadFromJsonAsync<ApiErrorDto>();
+        Assert.AreEqual("invalid-request", error?.Code);
+    }
+
+    [TestMethod]
     public async Task DailyDriverApiSupportsManualLifecycleAndProposalOnlyLocalImport()
     {
         using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
@@ -315,7 +345,7 @@ public sealed class OpenLoopsApiIntegrationTests
                 Details = "Local notes only.",
                 DueAt = DateTimeOffset.UtcNow,
                 Tags = ["work"],
-                RecurrenceRule = "FREQ=WEEKLY;BYDAY=MO",
+                RecurrenceRule = "FREQ=WEEKLY;COUNT=12;BYDAY=MO",
                 IdempotencyKey = "api-manual-create-0001",
             }),
         };

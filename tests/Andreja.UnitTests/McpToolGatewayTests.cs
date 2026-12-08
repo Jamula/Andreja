@@ -15,6 +15,8 @@ public sealed class McpToolGatewayTests
     private static readonly string[] RequiredCapabilities =
         [ExecutionContractFixture.Capability];
     private static readonly string[] RequiredFields = ["title"];
+    private static readonly string[] NestedPriorityRequired = ["priority"];
+    private static readonly string[] NestedPayloadRequired = ["title", "payload"];
 
     [TestMethod]
     public void OfficialMcpAnnotationsUseConservativeSecurityDefaults()
@@ -63,7 +65,8 @@ public sealed class McpToolGatewayTests
             catalog,
             new ExecutionAuthorizationEvaluator(audit),
             proposals,
-            TimeProvider.System);
+            TimeProvider.System,
+            TrustedPolicies());
 
         var result = await gateway.ProposeAsync(
             Request("propose"),
@@ -92,7 +95,8 @@ public sealed class McpToolGatewayTests
             new RecordingCatalog([ValidTool()]),
             new ExecutionAuthorizationEvaluator(new RecordingAuditSink()),
             proposals,
-            TimeProvider.System);
+            TimeProvider.System,
+            TrustedPolicies(operation: "not-authorized"));
 
         var result = await gateway.ProposeAsync(
             Request("propose", "not-authorized"),
@@ -119,7 +123,8 @@ public sealed class McpToolGatewayTests
             new RecordingCatalog([malformed]),
             authorization,
             proposals,
-            TimeProvider.System);
+            TimeProvider.System,
+            TrustedPolicies());
 
         await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
             await gateway.ProposeAsync(Request("propose"), CancellationToken.None));
@@ -130,7 +135,8 @@ public sealed class McpToolGatewayTests
             new RecordingCatalog([ValidTool()]),
             authorization,
             proposals,
-            TimeProvider.System);
+            TimeProvider.System,
+            TrustedPolicies());
         var result = await validGateway.ProposeAsync(
             Request("propose") with
             {
@@ -159,7 +165,123 @@ public sealed class McpToolGatewayTests
         Assert.AreEqual(
             "mcp-arguments-credential-not-allowed",
             credentialResult.DenialCode);
+
+        var nestedCredential = await validGateway.ProposeAsync(
+            Request("propose") with
+            {
+                Arguments = new Dictionary<string, JsonElement>
+                {
+                    ["title"] = JsonSerializer.SerializeToElement("Review task"),
+                    ["payload"] = JsonSerializer.SerializeToElement(new
+                    {
+                        nested = new[] { new { api_key = "not-allowed" } },
+                    }),
+                },
+            },
+            CancellationToken.None);
+        Assert.AreEqual(
+            "mcp-arguments-credential-not-allowed",
+            nestedCredential.DenialCode);
     }
+
+    [TestMethod]
+    public async Task TrustedToolPolicyRejectsCallerSuppliedRequirementChanges()
+    {
+        var gateway = new McpToolGateway(
+            new RecordingCatalog([ValidTool()]),
+            new RecordingEvaluator(),
+            new RecordingProposalStore(),
+            TimeProvider.System,
+            TrustedPolicies());
+
+        var result = await gateway.ProposeAsync(
+            Request("propose") with
+            {
+                Operation = "destructive-unreviewed",
+                DataClass = "credentials",
+            },
+            CancellationToken.None);
+
+        Assert.IsFalse(result.Accepted);
+        Assert.AreEqual("mcp-tool-policy-not-allowed", result.DenialCode);
+    }
+
+    [TestMethod]
+    public async Task NestedSchemaConstraintsRejectInvalidArguments()
+    {
+        var tool = ValidTool() with
+        {
+            InputSchema = JsonSerializer.SerializeToElement(new
+            {
+                type = "object",
+                properties = new
+                {
+                    title = new { type = "string", minLength = 3 },
+                    payload = new
+                    {
+                        type = "object",
+                        properties = new
+                        {
+                            priority = new
+                            {
+                                type = "integer",
+                                minimum = 1,
+                                maximum = 5,
+                            },
+                        },
+                        required = NestedPriorityRequired,
+                        additionalProperties = false,
+                    },
+                },
+                required = NestedPayloadRequired,
+                additionalProperties = false,
+            }),
+        };
+        var evaluator = new RecordingEvaluator();
+        var gateway = new McpToolGateway(
+            new RecordingCatalog([tool]),
+            evaluator,
+            new RecordingProposalStore(),
+            TimeProvider.System,
+            TrustedPolicies());
+
+        var result = await gateway.ProposeAsync(
+            Request("propose") with
+            {
+                Arguments = new Dictionary<string, JsonElement>
+                {
+                    ["title"] = JsonSerializer.SerializeToElement("ab"),
+                    ["payload"] = JsonSerializer.SerializeToElement(new
+                    {
+                        priority = 10,
+                    }),
+                },
+            },
+            CancellationToken.None);
+
+        Assert.IsFalse(result.Accepted);
+        Assert.AreEqual("mcp-arguments-schema", result.DenialCode);
+        Assert.AreEqual(0, evaluator.Calls);
+    }
+
+    private static Dictionary<string, McpToolPolicy> TrustedPolicies(
+        string operation = ExecutionContractFixture.Operation) =>
+        new Dictionary<string, McpToolPolicy>(StringComparer.Ordinal)
+        {
+            [McpToolGateway.PolicyKey("local.review", "propose")] = new(
+                "local.review",
+                "propose",
+                ExecutionContractFixture.Purpose,
+                ExecutionContractFixture.DataClass,
+                RequiredCapabilities,
+                operation,
+                ExecutionContractFixture.Resource,
+                DisclosureLevel.Summary,
+                DisclosureLevel.Summary,
+                ReadOnly: false,
+                Destructive: true,
+                OpenWorld: true),
+        };
 
     private static McpToolDescriptor ValidTool() =>
         new(

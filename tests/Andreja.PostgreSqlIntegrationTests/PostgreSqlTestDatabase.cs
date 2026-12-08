@@ -1,3 +1,6 @@
+using Docker.DotNet;
+using DotNet.Testcontainers.Builders;
+using DotNet.Testcontainers.Configurations;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -23,6 +26,7 @@ public static class PostgreSqlTestDatabase
             return;
         }
 
+        TestcontainersSettings.ResourceReaperEnabled = false;
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var password = Convert.ToBase64String(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
@@ -67,6 +71,8 @@ public static class PostgreSqlTestDatabase
         }
         catch (Exception exception) when (
             exception is NpgsqlException
+                or DockerUnavailableException
+                or DockerApiException
                 or TimeoutException
                 or OperationCanceledException
                 or InvalidOperationException
@@ -266,6 +272,8 @@ public sealed class PostgreSqlTestDatabaseSecurityTests
     [DataRow("Host=127.0.0.1,10.0.0.2;Database=andreja_test_local;Username=test")]
     [DataRow("Host=127.0.0.1;Database=andreja;Username=test")]
     [DataRow("Host=127.0.0.1;Database=andreja_test_UPPER;Username=test")]
+    [DataRow("Host=127.0.0.1;Database=andreja_test_")]
+    [DataRow("not-a-connection-string")]
     public void ValidateConnectionStringRejectsUnsafeOrNonDisposableTarget(
         string connectionString)
     {

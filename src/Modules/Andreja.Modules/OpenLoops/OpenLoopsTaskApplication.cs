@@ -295,10 +295,13 @@ public sealed class OpenLoopsTaskApplication(
         OpenLoopTask? successor = null;
         if (plan is not null)
         {
-            var sourceReference =
-                $"recurrence:{GetSeriesId(sourceTask, schedule)}:{plan.NextDueAt.UtcTicks}";
+            var occurrenceNumber =
+                (sourceTask.Recurrence?.OccurrenceNumber ?? 1) + 1;
+            var seriesId = GetSeriesId(sourceTask, schedule);
+            var occurrenceId = $"{seriesId}:{occurrenceNumber}";
+            var sourceReference = $"recurrence:{occurrenceId}";
             successor = new OpenLoopTask(
-                StableGuid(sourceReference),
+                StableGuid($"occurrence:{occurrenceId}"),
                 sourceTask.TenantId,
                 sourceTask.OwnerPrincipalId,
                 sourceTask.Title,
@@ -307,12 +310,12 @@ public sealed class OpenLoopsTaskApplication(
                     sourceTask.Tags,
                     sourceTask.RecurrenceRule,
                     new(
-                        GetSeriesId(sourceTask, schedule),
+                        seriesId,
                         schedule.SeriesStartAt,
                         schedule.TimeZoneId ?? "UTC",
                         schedule.RecurrenceRule,
-                        sourceReference,
-                        (sourceTask.Recurrence?.OccurrenceNumber ?? 1) + 1)),
+                        occurrenceId,
+                        occurrenceNumber)),
                 CanonicalizeTimestamp(plan.NextDueAt),
                 "recurrence",
                 sourceReference,

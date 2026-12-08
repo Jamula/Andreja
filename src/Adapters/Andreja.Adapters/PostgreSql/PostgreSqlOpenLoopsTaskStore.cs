@@ -229,8 +229,10 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         string? intentSuffix = null)
     {
         EnsureCurrentContext(context);
-        var intent = $"{operation}:{taskId:D}:{expectedVersion}"
-        + (intentSuffix is null ? string.Empty : $":{intentSuffix}");
+        var intent = operation == "complete"
+            ? $"complete:{taskId:D}"
+            : $"{operation}:{taskId:D}:{expectedVersion}"
+                + (intentSuffix is null ? string.Empty : $":{intentSuffix}");
         var replay = await FindReplayAsync(context, idempotencyKey, intent, cancellationToken)
             .ConfigureAwait(false);
         if (replay is not null)

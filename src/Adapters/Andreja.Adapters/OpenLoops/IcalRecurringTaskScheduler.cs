@@ -31,13 +31,6 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
             completedDueAt.ToUniversalTime().AddTicks(1),
             zone);
 
-        if (rule.Count is null && rule.Until is null)
-        {
-            rule.Until = new(
-                completedDueAt.ToUniversalTime().UtcDateTime.AddYears(10),
-                true);
-        }
-
         var calendarEvent = new CalendarEvent
         {
             DtStart = start,
@@ -105,7 +98,14 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
 
         try
         {
-            return new(recurrenceRule.Trim());
+            var parsed = new RecurrencePattern(recurrenceRule.Trim());
+            if (parsed.Count is null or <= 0 || parsed.Until is not null)
+            {
+                throw new ArgumentException(
+                    "Recurring tasks require a finite positive COUNT and do not support UNTIL.");
+            }
+
+            return parsed;
         }
         catch (Exception exception) when (
             exception is ArgumentException or FormatException)
