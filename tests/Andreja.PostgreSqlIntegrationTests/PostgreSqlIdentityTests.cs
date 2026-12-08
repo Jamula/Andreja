@@ -242,7 +242,9 @@ public sealed class PostgreSqlIdentityTests
         var auditId = Guid.CreateVersion7();
         var credentialId = RandomNumberGenerator.GetBytes(32);
         var createdAt = new DateTimeOffset(2026, 8, 25, 0, 30, 0, TimeSpan.Zero);
-        using var passkeyKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        using var passkeyKey = ECDsa.Create();
+        passkeyKey.GenerateKey(
+            ECCurve.CreateFromOid(new Oid("1.2.840.10045.3.1.7")));
         var publicKey = EncodeCosePublicKey(passkeyKey);
         var priorPasskeyData = SerializeDotNet10PasskeyData(publicKey, createdAt);
         await using (var seedConnection = new Npgsql.NpgsqlConnection(connectionString))
