@@ -9,10 +9,143 @@ public sealed class OpenLoopsAssistantService(
     IAssistantProvider assistantProvider,
     ISkillHost skillHost)
 {
+    public async IAsyncEnumerable<AssistantTaskStreamResult> ProposeTaskStreamingAsync(
+        TenantPrincipalContext context,
+        string message,
+        IReadOnlyList<AssistantMessage> history,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken)
+    {
+        OpenLoopsPolicy.Require(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        if (message.Trim().Length > 500)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(message),
+                "Maximum length is 500.");
+        }
+
+        var manifest = await skillHost.ResolveManifestAsync(
+            OpenLoopsSkill.Manifest.SkillId,
+            OpenLoopsSkill.Manifest.Version,
+            cancellationToken).ConfigureAwait(false);
+        if (manifest is null)
+        {
+            yield return new(null, null, true, "skill-unavailable");
+            yield break;
+        }
+
+        var session = await assistantProvider.CreateSessionAsync(
+            new(
+                Guid.CreateVersion7(),
+                new(
+                    context.TenantId.Value,
+                    context.AppUserId.Value,
+                    context.PrincipalId.Value,
+                    OpenLoopsPolicy.Purpose),
+                manifest.Tools),
+            cancellationToken).ConfigureAwait(false);
+        AssistantStreamUpdate? final = null;
+        await using (session.ConfigureAwait(false))
+        {
+            await foreach (var update in session.CompleteStreamingAsync(
+                new(
+                    Guid.CreateVersion7(),
+                    message.Trim(),
+                    [OpenLoopsSkill.ProposeTaskTool],
+                    history),
+                cancellationToken).ConfigureAwait(false))
+            {
+                if (update.IsFinal)
+                {
+                    final = update;
+                }
+                else
+                {
+                    yield return new(update.ContentDelta, null, false, null);
+                }
+            }
+        }
+
+        if (final?.FinalStatus == AssistantResponseStatus.Cancelled)
+        {
+            yield return new(null, null, true, "cancelled");
+            yield break;
+        }
+
+        if (final?.FinalStatus == AssistantResponseStatus.Failed
+            || final is null)
+        {
+            yield return new(
+                null,
+                null,
+                true,
+                final?.Failure?.IsTransient == true
+                    ? "provider-temporarily-unavailable"
+                    : "provider-failed");
+            yield break;
+        }
+
+        var call = final.ToolCalls.SingleOrDefault(tool =>
+            string.Equals(
+                tool.ToolName,
+                OpenLoopsSkill.ProposeTaskTool,
+                StringComparison.Ordinal));
+        if (call is null || final.ToolCalls.Count != 1)
+        {
+            yield return new(null, null, true, "provider-did-not-propose-task");
+            yield break;
+        }
+
+        var invocation = new SkillInvocation(
+            manifest.SkillId,
+            manifest.Version,
+            call.ToolName,
+            context.TenantId.Value,
+            context.AppUserId.Value,
+            context.PrincipalId.Value,
+            OpenLoopsPolicy.Purpose,
+            OpenLoopsPolicy.ProposeOperation,
+            OpenLoopsPolicy.TaskDataClass,
+            DisclosureLevel.Summary,
+            OpenLoopsPolicy.ResourceReference,
+            call.Arguments,
+            Modules.Skills.InMemorySkillHost.ComputeManifestDigest(manifest));
+        var skillResult = await skillHost.InvokeAsync(
+            invocation,
+            new(
+                context.TenantId.Value,
+                context.AppUserId.Value,
+                context.PrincipalId.Value,
+                OpenLoopsPolicy.Purpose,
+                OpenLoopsSkill.CreateAuthorization(context)),
+            cancellationToken).ConfigureAwait(false);
+        yield return skillResult.Status switch
+        {
+            SkillResultStatus.Proposed when skillResult.Proposal is not null =>
+                new(null, skillResult.Proposal, true, null),
+            SkillResultStatus.Cancelled => new(null, null, true, "cancelled"),
+            SkillResultStatus.Denied => new(null, null, true, "not-authorized"),
+            SkillResultStatus.Invalid => new(null, null, true, "invalid-task"),
+            _ => new(null, null, true, "skill-failed"),
+        };
+    }
+
     public async Task<AssistantTaskResult> ProposeTaskAsync(
         TenantPrincipalContext context,
         string message,
         CancellationToken cancellationToken = default)
+        => await ProposeTaskAsync(
+            context,
+            message,
+            [],
+            cancellationToken).ConfigureAwait(false);
+
+    public async Task<AssistantTaskResult> ProposeTaskAsync(
+        TenantPrincipalContext context,
+        string message,
+        IReadOnlyList<AssistantMessage> history,
+        CancellationToken cancellationToken)
     {
         OpenLoopsPolicy.Require(context);
         ArgumentException.ThrowIfNullOrWhiteSpace(message);
@@ -50,7 +183,8 @@ public sealed class OpenLoopsAssistantService(
                     new(
                         Guid.CreateVersion7(),
                         message.Trim(),
-                        [OpenLoopsSkill.ProposeTaskTool]),
+                        [OpenLoopsSkill.ProposeTaskTool],
+                        history),
                     cancellationToken).ConfigureAwait(false);
             }
 

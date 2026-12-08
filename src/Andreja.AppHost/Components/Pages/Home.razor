@@ -152,6 +152,18 @@
         {
             <p class="provider-disclosure">@Provider.Disclosure</p>
         }
+        @if (AssistantHistory.Count > 0)
+        {
+            <ol class="assistant-history" aria-label="Assistant conversation">
+                @foreach (var turn in AssistantHistory.TakeLast(6))
+                {
+                    <li>
+                        <strong>@(turn.Role == "assistant" ? "Assistant" : "You"):</strong>
+                        <span>@turn.Content</span>
+                    </li>
+                }
+            </ol>
+        }
         <EditForm Model="Request" OnValidSubmit="ProposeAsync" FormName="task-proposal">
             <DataAnnotationsValidator />
             <div class="field">
@@ -381,6 +393,7 @@
 
     private readonly ProposalForm Request = new();
     private readonly ManualTaskForm Manual = new();
+    private readonly List<AssistantTurnDto> AssistantHistory = [];
     private readonly List<TaskDto> Tasks = [];
     private readonly List<TaskProposalDto> ImportedProposals = [];
     private ElementReference proposalHeading;
@@ -435,7 +448,20 @@
     {
         await RunAsync(async () =>
         {
-            var response = await Api.ProposeAsync(Request.Message);
+            var submitted = Request.Message.Trim();
+            var response = await Api.ProposeAsync(submitted, AssistantHistory);
+            AssistantHistory.Add(new("user", submitted));
+            AssistantHistory.Add(new(
+                "assistant",
+                response.Message
+                    ?? (response.Proposal is null
+                        ? "No proposal was produced."
+                        : "Prepared a proposal for review.")));
+            if (AssistantHistory.Count > 20)
+            {
+                AssistantHistory.RemoveRange(0, AssistantHistory.Count - 20);
+            }
+
             Proposal = response.Proposal;
             ResetConfirmationKey();
             StatusMessage = response.Message ?? "Proposal ready for review.";

@@ -33,7 +33,8 @@ public sealed class ExtensionsAiAssistantAdapter(
             AssistantCapability.TextCompletion
                 | AssistantCapability.TypedTools
                 | AssistantCapability.UsageReporting
-                | AssistantCapability.Cancellation));
+                | AssistantCapability.Cancellation
+                | AssistantCapability.Streaming));
     }
 
     public ValueTask<IAssistantSession> CreateSessionAsync(
@@ -168,7 +169,7 @@ public sealed class ExtensionsAiAssistantAdapter(
             try
             {
                 var response = await client.GetResponseAsync(
-                    [new ChatMessage(ChatRole.User, request.Content)],
+                    BuildMessages(request),
                     options,
                     linked.Token).ConfigureAwait(false);
                 stopwatch.Stop();
@@ -303,6 +304,160 @@ public sealed class ExtensionsAiAssistantAdapter(
             }
         }
 
+        public async IAsyncEnumerable<AssistantStreamUpdate> CompleteStreamingAsync(
+            AssistantRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            ArgumentNullException.ThrowIfNull(request);
+            cancellationToken.ThrowIfCancellationRequested();
+            if (request.RequestId == Guid.Empty)
+            {
+                throw new ArgumentException("A request ID is required.", nameof(request));
+            }
+
+            var tools = ResolveTools(sessionRequest, request);
+            var options = CreateChatOptions(profile, tools);
+            using var timeout = new CancellationTokenSource(profile.Timeout);
+            using var linked = CancellationTokenSource.CreateLinkedTokenSource(
+                cancellationToken,
+                sessionCancellation.Token,
+                timeout.Token);
+            using var reservation = profile.Endpoint.IsLoopback
+                ? OpenAiCompatible.AssistantUsageReservation.Unmetered
+                : externalUsageBudget.TryReserve(MaximumReservedUnits(profile));
+            if (reservation is null)
+            {
+                var failure = Failure(
+                    request.RequestId,
+                    "external-usage-budget-exhausted",
+                    "The approved external assistant budget has no remaining capacity.",
+                    false,
+                    profile);
+                yield return new(
+                    failure.RequestId,
+                    null,
+                    [],
+                    true,
+                    failure.Status,
+                    failure.Usage,
+                    failure.Failure);
+                yield break;
+            }
+
+            var stopwatch = Stopwatch.StartNew();
+            var toolCalls = new List<AssistantToolCall>();
+            long? inputUnits = null;
+            long? outputUnits = null;
+            await foreach (var update in client.GetStreamingResponseAsync(
+                BuildMessages(request),
+                options,
+                linked.Token).WithCancellation(linked.Token).ConfigureAwait(false))
+            {
+                foreach (var usage in update.Contents.OfType<UsageContent>())
+                {
+                    inputUnits = usage.Details.InputTokenCount;
+                    outputUnits = usage.Details.OutputTokenCount;
+                }
+
+                var functionCalls = update.Contents.OfType<FunctionCallContent>().ToArray();
+                if (functionCalls.Any(call => !tools.Any(tool =>
+                        string.Equals(tool.Name, call.Name, StringComparison.Ordinal))))
+                {
+                    var denied = Failure(
+                        request.RequestId,
+                        "tool-call-not-authorized",
+                        "The assistant returned a tool call outside the request allowlist.",
+                        false,
+                        profile);
+                    yield return new(
+                        denied.RequestId,
+                        null,
+                        [],
+                        true,
+                        denied.Status,
+                        denied.Usage,
+                        denied.Failure);
+                    yield break;
+                }
+
+                var updateCalls = functionCalls.Select(ToAssistantToolCall).ToArray();
+                toolCalls.AddRange(updateCalls);
+                if (!string.IsNullOrEmpty(update.Text) || updateCalls.Length > 0)
+                {
+                    yield return new(
+                        request.RequestId,
+                        update.Text,
+                        updateCalls,
+                        false,
+                        null,
+                        null,
+                        null);
+                }
+            }
+
+            stopwatch.Stop();
+            if (!profile.Endpoint.IsLoopback
+                && (inputUnits is null || outputUnits is null))
+            {
+                var missingUsage = Failure(
+                    request.RequestId,
+                    "usage-unavailable",
+                    "The external assistant did not report reconcilable usage.",
+                    false,
+                    profile);
+                yield return new(
+                    missingUsage.RequestId,
+                    null,
+                    toolCalls,
+                    true,
+                    missingUsage.Status,
+                    missingUsage.Usage,
+                    missingUsage.Failure);
+                yield break;
+            }
+
+            if (InputOrOutputLimitExceeded(profile, inputUnits, outputUnits))
+            {
+                var exceededUsage = Usage(
+                    "usage-limit-exceeded",
+                    stopwatch.Elapsed,
+                    inputUnits,
+                    outputUnits);
+                OpenAiCompatible.OpenAiCompatibleMetrics.Record(exceededUsage);
+                yield return new(
+                    request.RequestId,
+                    null,
+                    [],
+                    true,
+                    AssistantResponseStatus.Failed,
+                    exceededUsage,
+                    new(
+                        "usage-limit-exceeded",
+                        "The assistant response exceeded the configured input or output limit.",
+                        false));
+                yield break;
+            }
+
+            reservation.Commit(SumUnits(inputUnits, outputUnits));
+            var finalUsage = Usage(
+                "completed",
+                stopwatch.Elapsed,
+                inputUnits,
+                outputUnits,
+                toolCalls.Count);
+            OpenAiCompatible.OpenAiCompatibleMetrics.Record(finalUsage);
+            yield return new(
+                request.RequestId,
+                null,
+                toolCalls,
+                true,
+                AssistantResponseStatus.Completed,
+                finalUsage,
+                null);
+        }
+
         public ValueTask CancelAsync(CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
@@ -322,16 +477,21 @@ public sealed class ExtensionsAiAssistantAdapter(
             return ValueTask.CompletedTask;
         }
 
-        private AssistantUsage Usage(string resultClass, TimeSpan duration) =>
+        private AssistantUsage Usage(
+            string resultClass,
+            TimeSpan duration,
+            long? inputUnits = null,
+            long? outputUnits = null,
+            int toolCount = 0) =>
             new(
                 "microsoft-extensions-ai",
                 profile.Model,
-                null,
-                null,
+                inputUnits,
+                outputUnits,
                 duration,
                 resultClass,
                 0,
-                0);
+                toolCount);
 
         private static ToolDefinition[] ResolveTools(
             AssistantSessionRequest session,
@@ -377,6 +537,49 @@ public sealed class ExtensionsAiAssistantAdapter(
             });
             return AIFunctionFactory.CreateDeclaration(tool.Name, tool.Description, schema);
         }
+
+        private static ChatOptions CreateChatOptions(
+            AssistantProviderProfile profile,
+            IReadOnlyList<ToolDefinition> tools) =>
+            new()
+            {
+                ModelId = profile.Model,
+                Tools = tools.Select(CreateToolDeclaration).Cast<AITool>().ToList(),
+                MaxOutputTokens =
+                    profile.MaximumOutputUnits is { } units && units <= int.MaxValue
+                        ? (int)units
+                        : null,
+            };
+
+        private static List<ChatMessage> BuildMessages(
+            AssistantRequest request)
+        {
+            var messages = new List<ChatMessage>();
+            foreach (var message in request.History ?? [])
+            {
+                messages.Add(new(
+                    message.Role switch
+                    {
+                        AssistantMessageRole.System => ChatRole.System,
+                        AssistantMessageRole.Assistant => ChatRole.Assistant,
+                        _ => ChatRole.User,
+                    },
+                    message.Content));
+            }
+
+            messages.Add(new(ChatRole.User, request.Content));
+            return messages;
+        }
+
+        private static AssistantToolCall ToAssistantToolCall(
+            FunctionCallContent call) =>
+            new(
+                call.Name,
+                (call.Arguments ?? new Dictionary<string, object?>())
+                    .ToDictionary(
+                        pair => pair.Key,
+                        pair => JsonSerializer.SerializeToElement(pair.Value),
+                        StringComparer.Ordinal));
     }
 
     private static long ValidateApprovedExternalTotalUnits(long units) =>

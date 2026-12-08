@@ -10,6 +10,7 @@ public enum AssistantCapability
     TypedTools = 2,
     UsageReporting = 4,
     Cancellation = 8,
+    Streaming = 16,
 }
 
 public enum AssistantResponseStatus
@@ -38,7 +39,19 @@ public sealed record AssistantSessionRequest(
 public sealed record AssistantRequest(
     Guid RequestId,
     string Content,
-    IReadOnlyList<string> AllowedToolNames);
+    IReadOnlyList<string> AllowedToolNames,
+    IReadOnlyList<AssistantMessage>? History = null);
+
+public enum AssistantMessageRole
+{
+    System,
+    User,
+    Assistant,
+}
+
+public sealed record AssistantMessage(
+    AssistantMessageRole Role,
+    string Content);
 
 public sealed record AssistantToolCall(
     string ToolName,
@@ -64,6 +77,15 @@ public sealed record AssistantResponse(
     AssistantUsage Usage,
     AssistantFailure? Failure);
 
+public sealed record AssistantStreamUpdate(
+    Guid RequestId,
+    string? ContentDelta,
+    IReadOnlyList<AssistantToolCall> ToolCalls,
+    bool IsFinal,
+    AssistantResponseStatus? FinalStatus,
+    AssistantUsage? Usage,
+    AssistantFailure? Failure);
+
 public interface IAssistantProvider
 {
     ValueTask<AssistantProviderCapabilities> GetCapabilitiesAsync(
@@ -79,6 +101,24 @@ public interface IAssistantSession : IAsyncDisposable
     ValueTask<AssistantResponse> CompleteAsync(
         AssistantRequest request,
         CancellationToken cancellationToken);
+
+    async IAsyncEnumerable<AssistantStreamUpdate> CompleteStreamingAsync(
+        AssistantRequest request,
+        [System.Runtime.CompilerServices.EnumeratorCancellation]
+        CancellationToken cancellationToken)
+    {
+        var response = await CompleteAsync(
+            request,
+            cancellationToken).ConfigureAwait(false);
+        yield return new(
+            response.RequestId,
+            response.Content,
+            response.ToolCalls,
+            true,
+            response.Status,
+            response.Usage,
+            response.Failure);
+    }
 
     ValueTask CancelAsync(CancellationToken cancellationToken);
 }

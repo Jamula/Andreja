@@ -82,6 +82,7 @@ public static class OpenLoopsEndpoints
             var result = await assistant.ProposeTaskAsync(
                 TaskRequestContext.Require(httpContext),
                 request.Message,
+                MapHistory(request.History),
                 cancellationToken);
             return result.ErrorCode is null
                 ? Results.Ok(new AssistantTaskResponse(
@@ -89,6 +90,42 @@ public static class OpenLoopsEndpoints
                     result.Message,
                     null))
                 : SafeFailure(result.ErrorCode);
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/assistant/proposals/stream", async (
+            AssistantTaskRequest request,
+            HttpContext httpContext,
+            OpenLoopsAssistantService assistant,
+            CancellationToken cancellationToken) =>
+        {
+            var validation = ValidateMessage(request.Message);
+            if (validation is not null)
+            {
+                return Results.BadRequest(validation);
+            }
+
+            httpContext.Response.ContentType = "text/event-stream";
+            httpContext.Response.Headers.CacheControl = "no-cache";
+            httpContext.Response.Headers["X-Accel-Buffering"] = "no";
+            await foreach (var update in assistant.ProposeTaskStreamingAsync(
+                TaskRequestContext.Require(httpContext),
+                request.Message,
+                MapHistory(request.History),
+                cancellationToken).ConfigureAwait(false))
+            {
+                var dto = new AssistantTaskStreamDto(
+                    update.ContentDelta,
+                    update.Proposal is null ? null : ToDto(update.Proposal),
+                    update.IsFinal,
+                    update.ErrorCode);
+                await httpContext.Response.WriteAsync(
+                    $"data: {System.Text.Json.JsonSerializer.Serialize(dto)}\n\n",
+                    cancellationToken).ConfigureAwait(false);
+                await httpContext.Response.Body.FlushAsync(
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            return Results.Empty;
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPost("/imports/local", async (
@@ -443,6 +480,16 @@ public static class OpenLoopsEndpoints
         string.IsNullOrWhiteSpace(message) || message.Trim().Length > 500
             ? new("invalid-request", "Enter a task request between 1 and 500 characters.")
             : null;
+
+    private static AssistantMessage[] MapHistory(
+        IReadOnlyList<AssistantTurnDto> history) =>
+        history.Select(turn => new AssistantMessage(
+            string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase)
+                ? AssistantMessageRole.Assistant
+                : string.Equals(turn.Role, "system", StringComparison.OrdinalIgnoreCase)
+                    ? AssistantMessageRole.System
+                    : AssistantMessageRole.User,
+            turn.Content)).ToArray();
 
     private static ApiErrorDto? ValidateMutation(long version, string? idempotencyKey) =>
         version < 1 || string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length is < 8 or > 128

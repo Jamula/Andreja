@@ -51,10 +51,20 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
     public Task<AssistantTaskResponse> ProposeAsync(
         string message,
         CancellationToken cancellationToken = default) =>
+        ProposeAsync(message, [], cancellationToken);
+
+    public Task<AssistantTaskResponse> ProposeAsync(
+        string message,
+        IReadOnlyList<AssistantTurnDto> history,
+        CancellationToken cancellationToken = default) =>
         SendAsync<AssistantTaskResponse>(
             HttpMethod.Post,
             $"{OpenLoopsApi.RoutePrefix}/assistant/proposals",
-            new AssistantTaskRequest { Message = message },
+            new AssistantTaskRequest
+            {
+                Message = message,
+                History = history,
+            },
             cancellationToken);
 
     public async Task<LocalImportResponse> ImportLocalAsync(

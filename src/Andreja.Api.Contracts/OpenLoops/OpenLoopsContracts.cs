@@ -15,7 +15,14 @@ public sealed record AssistantTaskRequest
     [Required]
     [StringLength(500, MinimumLength = 1)]
     public required string Message { get; init; }
+
+    [MaxLength(20)]
+    public IReadOnlyList<AssistantTurnDto> History { get; init; } = [];
 }
+
+public sealed record AssistantTurnDto(
+    string Role,
+    [property: StringLength(2000)] string Content);
 
 public sealed record ConfirmProposalRequest
 {
@@ -142,6 +149,12 @@ public sealed record TaskProposalDto(
 public sealed record AssistantTaskResponse(
     TaskProposalDto? Proposal,
     string? Message,
+    string? ErrorCode);
+
+public sealed record AssistantTaskStreamDto(
+    string? ContentDelta,
+    TaskProposalDto? Proposal,
+    bool IsFinal,
     string? ErrorCode);
 
 public sealed record LocalImportResponse(

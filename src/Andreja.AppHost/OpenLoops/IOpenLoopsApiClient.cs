@@ -12,6 +12,12 @@ public interface IOpenLoopsApiClient
         string message,
         CancellationToken cancellationToken = default);
 
+    Task<AssistantTaskResponse> ProposeAsync(
+        string message,
+        IReadOnlyList<AssistantTurnDto> history,
+        CancellationToken cancellationToken = default) =>
+        ProposeAsync(message, cancellationToken);
+
     Task<LocalImportResponse> ImportLocalAsync(
         string fileName,
         string contentType,
