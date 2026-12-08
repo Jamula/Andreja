@@ -370,7 +370,7 @@
         {
           "heading": "Build and inspect the documentation artifact",
           "paragraphs": [
-            "Build the standalone Andreja.PublicSite project with .NET 10 from the repository root. The commands and authoring contract are documented in docs/public-website/local-build.md. No AppHost, database, account, cloud resource or authenticated API is required.",
+            "Build the standalone Andreja.PublicSite project with .NET 11 from the repository root. The commands and authoring contract are documented in docs/public-website/local-build.md. No AppHost, database, account, cloud resource or authenticated API is required.",
             "Author plain text sections and local chapter references in site.json. The generator HTML-encodes text, rejects stale or unowned pages and public claim IDs, and records source/evidence hashes. Review changes to content, search code and metadata together; hashes detect accidental changes but are not signed provenance or approval."
           ]
         }

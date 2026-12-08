@@ -99,6 +99,16 @@ jobs:
           --report-trx-filename Andreja.DocsTests-${{ matrix.configuration }}.trx
           --results-directory artifacts/${{ matrix.configuration }}/test-results/Andreja.DocsTests
 
+      - id: test_postgresql
+        if: ${{ always() && steps.build_postgresql.outcome == 'success' && !cancelled() }}
+        name: Test PostgreSQL integration assembly with Testcontainers
+        run: >-
+          dotnet test --test-modules tests/Andreja.PostgreSqlIntegrationTests/bin/${{ matrix.configuration }}/net11.0/Andreja.PostgreSqlIntegrationTests.dll
+          --no-build
+          --report-trx
+          --report-trx-filename Andreja.PostgreSqlIntegrationTests-${{ matrix.configuration }}.trx
+          --results-directory artifacts/${{ matrix.configuration }}/test-results/Andreja.PostgreSqlIntegrationTests
+
       - id: parity
         if: always()
         name: Verify test inventory parity
@@ -132,6 +142,7 @@ jobs:
             "test_architecture":"${{ steps.test_architecture.outcome }}",
             "test_public_site":"${{ steps.test_public_site.outcome }}",
             "test_docs":"${{ steps.test_docs.outcome }}",
+            "test_postgresql":"${{ steps.test_postgresql.outcome }}",
             "evidence_contract":"${{ steps.evidence_contract.outcome }}",
             "parity":"${{ steps.parity.outcome }}"}
         run: >-

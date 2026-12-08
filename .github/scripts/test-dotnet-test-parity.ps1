@@ -127,55 +127,49 @@ try {
             expected_discovered = $expectedDiscovery
             runtime_status = 'not-run'
         }
-        if ($assembly -eq 'Andreja.PostgreSqlIntegrationTests') {
-            $projectReport.runtime_status = 'unavailable-on-hosted-runner'
-            $projectReport.runtime_reason = 'The hosted gate does not provision or receive a disposable PostgreSQL database.'
+        $trxPath = Join-Path (Join-Path $resolvedResultsRoot $assembly) (
+            "$assembly-$Configuration.trx")
+        if (-not (Test-Path -LiteralPath $trxPath -PathType Leaf)) {
+            throw "Missing TRX evidence for '$assembly' ($Configuration): '$trxPath'."
         }
-        else {
-            $trxPath = Join-Path (Join-Path $resolvedResultsRoot $assembly) (
-                "$assembly-$Configuration.trx")
-            if (-not (Test-Path -LiteralPath $trxPath -PathType Leaf)) {
-                throw "Missing TRX evidence for '$assembly' ($Configuration): '$trxPath'."
-            }
 
-            [xml]$trx = Get-Content -LiteralPath $trxPath -Raw
-            $counters = $trx.TestRun.ResultSummary.Counters
-            if ($null -eq $counters) {
-                throw "TRX file for '$assembly' ($Configuration) has no result counters."
+        [xml]$trx = Get-Content -LiteralPath $trxPath -Raw
+        $counters = $trx.TestRun.ResultSummary.Counters
+        if ($null -eq $counters) {
+            throw "TRX file for '$assembly' ($Configuration) has no result counters."
+        }
+        foreach ($name in @('total', 'executed', 'passed', 'failed', 'notExecuted')) {
+            if (-not $counters.HasAttribute($name)) {
+                throw "TRX file for '$assembly' ($Configuration) is missing the '$name' counter."
             }
-            foreach ($name in @('total', 'executed', 'passed', 'failed', 'notExecuted')) {
-                if (-not $counters.HasAttribute($name)) {
-                    throw "TRX file for '$assembly' ($Configuration) is missing the '$name' counter."
-                }
-            }
+        }
 
-            $actualCounters = @(
-                [int]$counters.total,
-                [int]$counters.executed,
-                [int]$counters.passed,
-                [int]$counters.failed,
-                [int]$counters.notExecuted
-            )
-            $expectedCounters = @(
-                [int]$expected.trx_total,
-                [int]$expected.executed,
-                [int]$expected.passed,
-                [int]$expected.failed,
-                [int]$expected.skipped
-            )
-            if (Compare-Object $expectedCounters $actualCounters -SyncWindow 0) {
-                throw "TRX parity mismatch for '$assembly' ($Configuration): expected total/executed/passed/failed/skipped $($expectedCounters -join '/'), found $($actualCounters -join '/')."
-            }
+        $actualCounters = @(
+            [int]$counters.total,
+            [int]$counters.executed,
+            [int]$counters.passed,
+            [int]$counters.failed,
+            [int]$counters.notExecuted
+        )
+        $expectedCounters = @(
+            [int]$expected.trx_total,
+            [int]$expected.executed,
+            [int]$expected.passed,
+            [int]$expected.failed,
+            [int]$expected.skipped
+        )
+        if (Compare-Object $expectedCounters $actualCounters -SyncWindow 0) {
+            throw "TRX parity mismatch for '$assembly' ($Configuration): expected total/executed/passed/failed/skipped $($expectedCounters -join '/'), found $($actualCounters -join '/')."
+        }
 
-            $projectReport.runtime_status = 'passed'
-            $projectReport.trx = [ordered]@{
-                path = [IO.Path]::GetRelativePath($RepositoryRoot, $trxPath)
-                total = $actualCounters[0]
-                executed = $actualCounters[1]
-                passed = $actualCounters[2]
-                failed = $actualCounters[3]
-                skipped = $actualCounters[4]
-            }
+        $projectReport.runtime_status = 'passed'
+        $projectReport.trx = [ordered]@{
+            path = [IO.Path]::GetRelativePath($RepositoryRoot, $trxPath)
+            total = $actualCounters[0]
+            executed = $actualCounters[1]
+            passed = $actualCounters[2]
+            failed = $actualCounters[3]
+            skipped = $actualCounters[4]
         }
         $report.projects[$assembly] = $projectReport
     }

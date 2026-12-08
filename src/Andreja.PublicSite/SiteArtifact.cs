@@ -143,8 +143,8 @@ public static partial class SiteArtifact
             files.ToDictionary(pair => pair.Key, pair => Hash(pair.Value), StringComparer.Ordinal));
         var manifest = new SiteManifest(
             "andreja.local-site.v1", content.Version, content.Locale, config.Mode, config.BaseUrl, asOf,
-            "Andreja.PublicSite .NET 10; source hashes in inputs",
-            "Framework: Microsoft.NETCore.App net10.0; no NuGet, npm, remote assets, or app project references",
+            "Andreja.PublicSite .NET 11; source hashes in inputs",
+            "Framework: Microsoft.NETCore.App net11.0; no NuGet, npm, remote assets, or app project references",
             "local-private-review-v1",
             inputs, new SortedDictionary<string, string>(files.ToDictionary(pair => pair.Key, pair => Hash(pair.Value)), StringComparer.Ordinal));
         files["manifest.json"] = Utf8(JsonSerializer.Serialize(manifest, JsonOptions) + "\n");
@@ -530,7 +530,7 @@ public static partial class SiteArtifact
                     ["licenseConcluded"] = "NOASSERTION",
                     ["licenseDeclared"] = "NOASSERTION",
                     ["name"] = "Microsoft.NETCore.App",
-                    ["versionInfo"] = "net10.0; repository SDK 10.0.404",
+                    ["versionInfo"] = "net11.0; repository SDK 11.0.100",
                 },
             },
             ["relationships"] = new object?[]

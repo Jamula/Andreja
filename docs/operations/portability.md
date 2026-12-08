@@ -95,14 +95,16 @@ Import is deny-by-default:
    bombs, checksum/length/count mismatch, cross-tenant rows, and foreign lineage.
 4. Prepare the dry-run report with tenant/identity mapping, conflicts, exclusions,
    counts, inactive grants, and reauthorization actions.
-5. Apply the `ApplicationPortability` migration explicitly. Import first acquires
-   one database-scoped, session-level PostgreSQL advisory lock on a dedicated
-   non-pooled connection. Only after the lock is held does it open the serializable
-   transaction and obtain a fresh snapshot, re-read the import ledger, and prove
-   every application/identity/security table empty. This prevents two waiting
-   importers from retaining pre-lock snapshots. The single lock key serializes all
-   imports for that database, is acquired before any transaction or other lock, and
-   therefore has no lock-order cycle.
+5. Apply `20260825004005_ApplicationPortability` and then the forward-only
+   `20261207040625_SplitPersistenceSchemas` migration explicitly before import.
+   Neither web startup nor the import command applies migrations automatically.
+   Import first acquires one database-scoped, session-level PostgreSQL advisory lock
+   on a dedicated non-pooled connection. Only after the lock is held does it open
+   the serializable transaction and obtain a fresh snapshot, re-read the import
+   ledger, and prove every application/identity/security table empty. This prevents
+   two waiting importers from retaining pre-lock snapshots. The single lock key
+   serializes all imports for that database, is acquired before any transaction or
+   other lock, and therefore has no lock-order cycle.
 6. Lock acquisition honors caller cancellation and has a 30-second default timeout.
    Success, validation/transaction failure, injected process-failure checkpoints,
    and cancellation all attempt `pg_advisory_unlock` without the cancelled token.

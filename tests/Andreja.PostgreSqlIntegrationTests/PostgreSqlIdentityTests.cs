@@ -12,7 +12,12 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
+using System.Buffers.Binary;
+using System.Formats.Cbor;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Andreja.PostgreSqlIntegrationTests;
@@ -24,6 +29,9 @@ public sealed class PostgreSqlIdentityTests
     private static readonly string[] ExpectedVisibleTenantNames = ["ALPHA"];
     private static readonly string[] ExpectedModuleSchemas =
         ["control_plane", "identity", "open_loops"];
+    private static readonly byte[] PriorAttestationObject = [1];
+    private static readonly byte[] PriorClientDataJson = [2];
+    private static readonly string[] PriorTransports = ["internal"];
     private string adminConnectionString = string.Empty;
     private string connectionString = string.Empty;
     private string databaseName = string.Empty;
@@ -220,17 +228,113 @@ public sealed class PostgreSqlIdentityTests
             "20260825004005_ApplicationPortability");
 
         var exportId = Guid.CreateVersion7();
-        await database.Database.ExecuteSqlRawAsync(
+        var tenantId = Guid.CreateVersion7();
+        var appUserId = Guid.CreateVersion7();
+        var credentialUserId = Guid.CreateVersion7();
+        var principalId = Guid.CreateVersion7();
+        var membershipId = Guid.CreateVersion7();
+        var taskId = Guid.CreateVersion7();
+        var proposalId = Guid.CreateVersion7();
+        var auditId = Guid.CreateVersion7();
+        var credentialId = RandomNumberGenerator.GetBytes(32);
+        var createdAt = new DateTimeOffset(2026, 8, 25, 0, 30, 0, TimeSpan.Zero);
+        using var passkeyKey = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var publicKey = EncodeCosePublicKey(passkeyKey);
+        var priorPasskeyData = SerializeDotNet10PasskeyData(publicKey, createdAt);
+        await using (var seedConnection = new Npgsql.NpgsqlConnection(connectionString))
+        {
+            await seedConnection.OpenAsync();
+            await using var seed = seedConnection.CreateCommand();
+            seed.CommandText =
             """
-            INSERT INTO portability.application_imports
-                ("ExportId","ManifestSha256","TenantReference","ImportedAt")
-            VALUES
-                ({0},{1},{2},{3})
-            """,
-            exportId,
-            new string('a', 64),
-            "prior-schema",
-            DateTimeOffset.UtcNow);
+                INSERT INTO identity.tenants
+                    ("Id","NormalizedName","DisplayName","DataResidency","Plan","Status")
+                VALUES
+                    (@tenantId,'PRIOR-SCHEMA','Prior schema','local','SelfHosted',1);
+
+                INSERT INTO identity.app_users
+                    ("Id","DisplayName","PrimaryExternalIdentityId")
+                VALUES
+                    (@appUserId,'Prior schema owner',NULL);
+
+                INSERT INTO identity.credential_users
+                    ("Id","AppUserId","UserName","NormalizedUserName","Email","NormalizedEmail",
+                     "EmailConfirmed","PasswordHash","SecurityStamp","ConcurrencyStamp",
+                     "PhoneNumber","PhoneNumberConfirmed","TwoFactorEnabled","LockoutEnd",
+                     "LockoutEnabled","AccessFailedCount")
+                VALUES
+                    (@credentialUserId,@appUserId,'prior-schema-owner','PRIOR-SCHEMA-OWNER',
+                     NULL,NULL,TRUE,NULL,'prior-security-stamp','prior-concurrency-stamp',
+                     NULL,FALSE,FALSE,NULL,FALSE,0);
+
+                INSERT INTO identity.user_passkeys
+                    ("CredentialId","UserId","Data")
+                VALUES
+                    (@credentialId,@credentialUserId,@passkeyData::jsonb);
+
+                INSERT INTO identity.principals
+                    ("Id","TenantId","AppUserId","DisplayName")
+                VALUES
+                    (@principalId,@tenantId,@appUserId,'Prior schema owner');
+
+                INSERT INTO identity.memberships
+                    ("Id","TenantId","AppUserId","PrincipalId","Role","Status")
+                VALUES
+                    (@membershipId,@tenantId,@appUserId,@principalId,1,1);
+
+                INSERT INTO open_loops.tasks
+                    ("Id","Version","TenantId","OwnerPrincipalId","Title","Details","DueAt",
+                     "Status","SourceKind","SourceReference","CreatedAt","CompletedAt")
+                VALUES
+                    (@taskId,1,@tenantId,@principalId,'Retained task',NULL,NULL,
+                     1,'assistant','assistant:prior-schema',@createdAt,NULL);
+
+                INSERT INTO open_loops.proposals
+                    ("Id","Version","TenantId","ActorId","ActorAppUserId","SourceActorId",
+                     "Purpose","SourceKind","SourceReference","Operation","ResourceReference",
+                     "CanonicalPayload","PayloadDigest","BeforeCanonical","AfterCanonical",
+                     "CreatedAt","ExpiresAt","State","ActiveTaskId")
+                VALUES
+                    (@proposalId,2,@tenantId,@principalId,@appUserId,@principalId,
+                     'CreateTask','assistant','assistant:prior-schema','create-task',
+                     'open-loop-task:retained','{}',@digest,'{}','{"title":"Retained task"}',
+                     @createdAt,@expiresAt,1,@taskId);
+
+                INSERT INTO open_loops.proposal_receipts
+                    ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId",
+                     "ProposalVersion","Outcome","TaskId","TaskVersion")
+                VALUES
+                    (@tenantId,@principalId,'prior-confirmation','confirm',@proposalId,
+                     2,0,@taskId,1);
+
+                INSERT INTO open_loops.proposal_audit
+                    ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
+                     "SourceKind","SourceReference","OccurredAt")
+                VALUES
+                    (@auditId,@tenantId,@principalId,@proposalId,2,0,0,
+                     'assistant','assistant:prior-schema',@createdAt);
+
+                INSERT INTO portability.application_imports
+                    ("ExportId","ManifestSha256","TenantReference","ImportedAt")
+                VALUES
+                    (@exportId,@digest,'prior-schema',@createdAt)
+                """;
+            seed.Parameters.AddWithValue("tenantId", tenantId);
+            seed.Parameters.AddWithValue("appUserId", appUserId);
+            seed.Parameters.AddWithValue("credentialUserId", credentialUserId);
+            seed.Parameters.AddWithValue("credentialId", credentialId);
+            seed.Parameters.AddWithValue("passkeyData", priorPasskeyData);
+            seed.Parameters.AddWithValue("principalId", principalId);
+            seed.Parameters.AddWithValue("membershipId", membershipId);
+            seed.Parameters.AddWithValue("taskId", taskId);
+            seed.Parameters.AddWithValue("proposalId", proposalId);
+            seed.Parameters.AddWithValue("auditId", auditId);
+            seed.Parameters.AddWithValue("exportId", exportId);
+            seed.Parameters.AddWithValue("digest", new string('b', 64));
+            seed.Parameters.AddWithValue("createdAt", createdAt);
+            seed.Parameters.AddWithValue("expiresAt", createdAt.AddDays(1));
+            await seed.ExecuteNonQueryAsync();
+        }
 
         await database.Database.MigrateAsync();
 
@@ -241,15 +345,177 @@ public sealed class PostgreSqlIdentityTests
             SELECT
                 to_regclass('control_plane.application_imports') IS NOT NULL,
                 (SELECT count(*) FROM control_plane.application_imports WHERE "ExportId"=@id),
-                to_regclass('portability.application_imports') IS NULL
+                to_regclass('portability.application_imports') IS NULL,
+                to_regclass('open_loops.proposals') IS NULL,
+                to_regclass('open_loops.proposal_receipts') IS NULL,
+                to_regclass('open_loops.proposal_audit') IS NULL,
+                (SELECT count(*) FROM open_loops.tasks WHERE "Id"=@taskId),
+                (SELECT count(*) FROM control_plane.proposals WHERE "Id"=@proposalId),
+                (SELECT count(*) FROM control_plane.proposal_receipts
+                 WHERE "ProposalId"=@proposalId),
+                (SELECT count(*) FROM control_plane.proposal_audit
+                 WHERE "Id"=@auditId),
+                EXISTS (
+                    SELECT 1
+                    FROM control_plane.proposals p
+                    JOIN control_plane.proposal_receipts r
+                      ON r."TenantId"=p."TenantId"
+                     AND r."ProposalId"=p."Id"
+                     AND r."ActorId"=p."ActorId"
+                     AND r."TaskId"=p."ActiveTaskId"
+                    JOIN control_plane.proposal_audit a
+                      ON a."TenantId"=p."TenantId"
+                     AND a."ProposalId"=p."Id"
+                     AND a."ActorId"=p."ActorId"
+                    JOIN open_loops.tasks t
+                      ON t."TenantId"=p."TenantId"
+                     AND t."Id"=p."ActiveTaskId"
+                     AND t."OwnerPrincipalId"=p."ActorId"
+                    WHERE p."Id"=@proposalId
+                      AND p."TenantId"=@tenantId
+                      AND p."ActorId"=@principalId
+                      AND p."ActorAppUserId"=@appUserId
+                      AND p."SourceActorId"=@principalId
+                      AND r."TaskVersion"=t."Version"
+                      AND a."ProposalVersion"=p."Version"
+                )
             """,
             connection);
         command.Parameters.AddWithValue("id", exportId);
+        command.Parameters.AddWithValue("taskId", taskId);
+        command.Parameters.AddWithValue("proposalId", proposalId);
+        command.Parameters.AddWithValue("auditId", auditId);
+        command.Parameters.AddWithValue("tenantId", tenantId);
+        command.Parameters.AddWithValue("principalId", principalId);
+        command.Parameters.AddWithValue("appUserId", appUserId);
         await using var reader = await command.ExecuteReaderAsync();
         Assert.IsTrue(await reader.ReadAsync());
         Assert.IsTrue(reader.GetBoolean(0));
         Assert.AreEqual(1L, reader.GetInt64(1));
         Assert.IsTrue(reader.GetBoolean(2));
+        Assert.IsTrue(reader.GetBoolean(3));
+        Assert.IsTrue(reader.GetBoolean(4));
+        Assert.IsTrue(reader.GetBoolean(5));
+        Assert.AreEqual(1L, reader.GetInt64(6));
+        Assert.AreEqual(1L, reader.GetInt64(7));
+        Assert.AreEqual(1L, reader.GetInt64(8));
+        Assert.AreEqual(1L, reader.GetInt64(9));
+        Assert.IsTrue(reader.GetBoolean(10));
+        await reader.DisposeAsync();
+
+        string requestOptions;
+        string[] stateCookies;
+        await using (var optionsScope = CreateScope())
+        {
+            var accessor = optionsScope.ServiceProvider
+                .GetRequiredService<IHttpContextAccessor>();
+            var passkeyContext = CreateSecureContext(optionsScope.ServiceProvider);
+            accessor.HttpContext = passkeyContext;
+            var users = optionsScope.ServiceProvider
+                .GetRequiredService<UserManager<AspNetIdentityUser>>();
+            var persistedUser = await users.FindByIdAsync(credentialUserId.ToString("D"));
+            Assert.IsNotNull(persistedUser);
+            var persistedPasskey = Assert.ContainsSingle(
+                await users.GetPasskeysAsync(persistedUser));
+            CollectionAssert.AreEqual(credentialId, persistedPasskey.CredentialId);
+            CollectionAssert.AreEqual(publicKey, persistedPasskey.PublicKey);
+            Assert.AreEqual(createdAt, persistedPasskey.CreatedAt);
+            Assert.AreEqual(0u, persistedPasskey.SignCount);
+            Assert.AreEqual("Prior schema passkey", persistedPasskey.Name);
+            Assert.IsNull(persistedPasskey.Aaguid);
+
+            var signInManager = optionsScope.ServiceProvider
+                .GetRequiredService<SignInManager<AspNetIdentityUser>>();
+            requestOptions = await signInManager.MakePasskeyRequestOptionsAsync(persistedUser);
+            stateCookies = passkeyContext.Response.Headers.SetCookie
+                .Select(header => header!.Split(';', 2)[0])
+                .ToArray();
+            Assert.IsNotEmpty(stateCookies);
+        }
+
+        await using (var verificationScope = CreateScope())
+        {
+            var assertionContext =
+                CreateSecureContext(verificationScope.ServiceProvider);
+            assertionContext.Request.Headers.Cookie = string.Join("; ", stateCookies);
+            verificationScope.ServiceProvider
+                .GetRequiredService<IHttpContextAccessor>()
+                .HttpContext = assertionContext;
+            var users = verificationScope.ServiceProvider
+                .GetRequiredService<UserManager<AspNetIdentityUser>>();
+            var persistedUser = await users.FindByIdAsync(credentialUserId.ToString("D"));
+            Assert.IsNotNull(persistedUser);
+            var signInManager = verificationScope.ServiceProvider
+                .GetRequiredService<SignInManager<AspNetIdentityUser>>();
+            var assertion = CreatePasskeyAssertionJson(
+                requestOptions,
+                passkeyKey,
+                credentialId,
+                credentialUserId.ToString("D"));
+            var signInResult = await signInManager.PasskeySignInAsync(assertion);
+
+            Assert.IsTrue(signInResult.Succeeded, signInResult.ToString());
+            Assert.IsNotEmpty(assertionContext.Response.Headers.SetCookie);
+            var updatedPasskey = Assert.ContainsSingle(
+                await users.GetPasskeysAsync(persistedUser));
+            Assert.AreEqual(1u, updatedPasskey.SignCount);
+        }
+
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_tasks_principals_TenantId_OwnerPrincipalId",
+            """
+            INSERT INTO open_loops.tasks
+                ("Id","Version","TenantId","OwnerPrincipalId","Title","Status",
+                 "SourceKind","SourceReference","CreatedAt")
+            VALUES
+                (@id,1,@tenantId,@principalId,'Invalid tenant task',1,
+                 'assistant','assistant:invalid-tenant',@createdAt)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("id", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("tenantId", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("principalId", principalId);
+                parameterized.Parameters.AddWithValue("createdAt", createdAt);
+            });
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_proposal_audit_principals_TenantId_ActorId",
+            """
+            INSERT INTO control_plane.proposal_audit
+                ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
+                 "SourceKind","SourceReference","OccurredAt")
+            VALUES
+                (@id,@tenantId,@actorId,@proposalId,2,0,0,
+                 'assistant','assistant:invalid-actor',@occurredAt)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("id", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("tenantId", tenantId);
+                parameterized.Parameters.AddWithValue("actorId", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("proposalId", proposalId);
+                parameterized.Parameters.AddWithValue("occurredAt", createdAt);
+            });
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_proposal_receipts_tasks_TenantId_TaskId_ActorId",
+            """
+            INSERT INTO control_plane.proposal_receipts
+                ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId",
+                 "ProposalVersion","Outcome","TaskId","TaskVersion")
+            VALUES
+                (@tenantId,@actorId,'invalid-task','confirm',@proposalId,
+                 2,0,@taskId,1)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("tenantId", tenantId);
+                parameterized.Parameters.AddWithValue("actorId", principalId);
+                parameterized.Parameters.AddWithValue("proposalId", proposalId);
+                parameterized.Parameters.AddWithValue("taskId", Guid.CreateVersion7());
+            });
     }
 
     [TestMethod]
@@ -1418,6 +1684,22 @@ public sealed class PostgreSqlIdentityTests
 
     private sealed class SimulatedProcessCrashException : Exception;
 
+    private static async Task AssertForeignKeyViolationAsync(
+        string targetConnectionString,
+        string expectedConstraint,
+        string sql,
+        Action<Npgsql.NpgsqlCommand> addParameters)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(targetConnectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(sql, connection);
+        addParameters(command);
+        var exception = await Assert.ThrowsExactlyAsync<Npgsql.PostgresException>(
+            async () => await command.ExecuteNonQueryAsync());
+        Assert.AreEqual("23503", exception.SqlState);
+        Assert.AreEqual(expectedConstraint, exception.ConstraintName);
+    }
+
     private static HttpRequest CreateSecureRequest()
     {
         var context = new DefaultHttpContext();
@@ -1425,6 +1707,104 @@ public sealed class PostgreSqlIdentityTests
         context.Request.Host = new HostString("localhost");
         context.Request.Headers.Origin = "https://localhost";
         return context.Request;
+    }
+
+    private static DefaultHttpContext CreateSecureContext(IServiceProvider services)
+    {
+        var context = new DefaultHttpContext
+        {
+            RequestServices = services,
+        };
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("localhost");
+        context.Request.Headers.Origin = "https://localhost";
+        return context;
+    }
+
+    private static string SerializeDotNet10PasskeyData(
+        byte[] publicKey,
+        DateTimeOffset createdAt) =>
+        JsonSerializer.Serialize(
+            new
+            {
+                AttestationObject = PriorAttestationObject,
+                ClientDataJson = PriorClientDataJson,
+                CreatedAt = createdAt,
+                IsBackedUp = false,
+                IsBackupEligible = false,
+                IsUserVerified = true,
+                Name = "Prior schema passkey",
+                PublicKey = publicKey,
+                SignCount = 0,
+                Transports = PriorTransports,
+            });
+
+    private static string CreatePasskeyAssertionJson(
+        string requestOptionsJson,
+        ECDsa key,
+        byte[] credentialId,
+        string userHandle)
+    {
+        using var options = JsonDocument.Parse(requestOptionsJson);
+        var challenge = options.RootElement.GetProperty("challenge").GetString()
+            ?? throw new InvalidOperationException("The passkey challenge is required.");
+        var clientData = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "webauthn.get",
+            challenge,
+            origin = "https://localhost",
+            crossOrigin = false,
+        });
+        var authenticatorData = CreateAuthenticatorData();
+        var signedData = new byte[authenticatorData.Length + 32];
+        authenticatorData.CopyTo(signedData, 0);
+        SHA256.HashData(clientData).CopyTo(signedData, authenticatorData.Length);
+        var signature = key.SignData(
+            signedData,
+            HashAlgorithmName.SHA256,
+            DSASignatureFormat.Rfc3279DerSequence);
+        return JsonSerializer.Serialize(new
+        {
+            id = WebEncoders.Base64UrlEncode(credentialId),
+            rawId = WebEncoders.Base64UrlEncode(credentialId),
+            type = "public-key",
+            clientExtensionResults = new { },
+            response = new
+            {
+                clientDataJSON = WebEncoders.Base64UrlEncode(clientData),
+                authenticatorData = WebEncoders.Base64UrlEncode(authenticatorData),
+                signature = WebEncoders.Base64UrlEncode(signature),
+                userHandle = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(userHandle)),
+            },
+        });
+    }
+
+    private static byte[] EncodeCosePublicKey(ECDsa key)
+    {
+        var parameters = key.ExportParameters(includePrivateParameters: false);
+        var writer = new CborWriter(CborConformanceMode.Ctap2Canonical);
+        writer.WriteStartMap(5);
+        writer.WriteInt32(1);
+        writer.WriteInt32(2);
+        writer.WriteInt32(3);
+        writer.WriteInt32(-7);
+        writer.WriteInt32(-1);
+        writer.WriteInt32(1);
+        writer.WriteInt32(-2);
+        writer.WriteByteString(parameters.Q.X!);
+        writer.WriteInt32(-3);
+        writer.WriteByteString(parameters.Q.Y!);
+        writer.WriteEndMap();
+        return writer.Encode();
+    }
+
+    private static byte[] CreateAuthenticatorData()
+    {
+        var result = new byte[37];
+        SHA256.HashData(Encoding.UTF8.GetBytes("localhost")).CopyTo(result, 0);
+        result[32] = 0x05;
+        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(33), 1);
+        return result;
     }
 
     private static UserPasskeyInfo CreatePasskey(byte[] credentialId) =>

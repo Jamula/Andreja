@@ -842,9 +842,9 @@ public sealed class ApplicationPortabilityTests
             SELECT count(*)
             FROM information_schema.tables
             WHERE table_type='BASE TABLE'
-              AND table_schema IN ('identity','open_loops','portability')
+              AND table_schema IN ('identity','control_plane','open_loops')
               AND table_name <> '__migrations'
-              AND NOT (table_schema='portability' AND table_name='application_imports')
+              AND NOT (table_schema='control_plane' AND table_name='application_imports')
             """);
 
     private static async Task<long> CheckedTableShareLockCountAsync(string connectionString) =>
@@ -858,9 +858,9 @@ public sealed class ApplicationPortabilityTests
             WHERE l.granted
               AND l.mode='ShareLock'
               AND c.relkind='r'
-              AND n.nspname IN ('identity','open_loops','portability')
+              AND n.nspname IN ('identity','control_plane','open_loops')
               AND c.relname <> '__migrations'
-              AND NOT (n.nspname='portability' AND c.relname='application_imports')
+              AND NOT (n.nspname='control_plane' AND c.relname='application_imports')
             """);
 
     private async Task AddSecondPortableUserAndExternalIdentityAsync(Guid tenantId)

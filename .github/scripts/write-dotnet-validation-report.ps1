@@ -53,6 +53,7 @@ if ($Kind -eq 'build-test') {
         'test_architecture'
         'test_public_site'
         'test_docs'
+        'test_postgresql'
         'evidence_contract'
         'parity'
     )
@@ -77,6 +78,7 @@ $commands = switch ($Kind) {
             "dotnet test --test-modules tests/Andreja.ArchitectureTests/bin/$Configuration/net11.0/Andreja.ArchitectureTests.dll --no-build --report-trx --report-trx-filename Andreja.ArchitectureTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.ArchitectureTests"
             "dotnet test --test-modules tests/Andreja.PublicSiteTests/bin/$Configuration/net11.0/Andreja.PublicSiteTests.dll --no-build --report-trx --report-trx-filename Andreja.PublicSiteTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.PublicSiteTests"
             "dotnet test --test-modules tests/Andreja.DocsTests/bin/$Configuration/net11.0/Andreja.DocsTests.dll --no-build --report-trx --report-trx-filename Andreja.DocsTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.DocsTests"
+            "dotnet test --test-modules tests/Andreja.PostgreSqlIntegrationTests/bin/$Configuration/net11.0/Andreja.PostgreSqlIntegrationTests.dll --no-build --report-trx --report-trx-filename Andreja.PostgreSqlIntegrationTests-$Configuration.trx --results-directory artifacts/$Configuration/test-results/Andreja.PostgreSqlIntegrationTests"
             "pwsh -NoProfile -File .github/scripts/test-dotnet-test-parity.ps1 -Configuration $Configuration -ResultsRoot artifacts/$Configuration/test-results -InventoryPath docs/research/test-suite-current-inventory-112.json -OutputPath artifacts/$Configuration/test-inventory-parity.json"
         )
     }
@@ -132,6 +134,11 @@ $report = [ordered]@{
                 runtime_result = if ($Kind -eq 'build-test') { $results.test_docs } else { 'not-run-in-this-job' }
             }
             [ordered]@{
+                path = $postgresProject
+                classification = 'Testcontainers PostgreSQL runtime test'
+                runtime_result = if ($Kind -eq 'build-test') { $results.test_postgresql } else { 'not-run-in-this-job' }
+            }
+            [ordered]@{
                 path = 'tests/Andreja.PublicSiteTests/Andreja.PublicSiteTests.csproj'
                 classification = 'service-free runtime test'
                 runtime_result = if ($Kind -eq 'build-test') { $results.test_public_site } else { 'not-run-in-this-job' }
@@ -142,23 +149,8 @@ $report = [ordered]@{
                 runtime_result = if ($Kind -eq 'build-test') { $results.test_unit } else { 'not-run-in-this-job' }
             }
         )
-        excluded = @(
-            [ordered]@{
-                path = $postgresProject
-                excluded_from = 'Andreja.slnx runtime tests'
-                reason = 'Requires a disposable PostgreSQL database and is intentionally outside the service-free solution.'
-                compile_result = if ($Kind -eq 'build-test') { $results.build_postgresql } else { 'not-run-in-this-job' }
-            }
-        )
-        unavailable = @(
-            [ordered]@{
-                path = $postgresProject
-                runtime_result = 'unavailable'
-                reason = 'Hosted validation does not receive a database credential or provision PostgreSQL; invoking the project without one fails BLOCKED rather than skipping.'
-                discovery_result = if ($Kind -eq 'build-test') { $results.parity } else { 'not-run-in-this-job' }
-                runtime_command = "dotnet test --project $postgresProject --configuration $Configuration"
-            }
-        )
+        excluded = @()
+        unavailable = @()
     }
     boundaries = [ordered]@{
         untrusted_pull_requests = 'No secrets or write-capable token; checkout credentials are not persisted.'
@@ -195,9 +187,8 @@ $($operationRows -join "`n")
 | --- | --- | --- |
 | Included | tests/Andreja.ArchitectureTests/Andreja.ArchitectureTests.csproj | $(if ($Kind -eq 'build-test') { $results.test_architecture } else { 'not run in this job' }) |
 | Included | tests/Andreja.DocsTests/Andreja.DocsTests.csproj | $(if ($Kind -eq 'build-test') { $results.test_docs } else { 'not run in this job' }) |
+| Included | tests/Andreja.PostgreSqlIntegrationTests/Andreja.PostgreSqlIntegrationTests.csproj | $(if ($Kind -eq 'build-test') { $results.test_postgresql } else { 'not run in this job' }) |
 | Included | tests/Andreja.PublicSiteTests/Andreja.PublicSiteTests.csproj | $(if ($Kind -eq 'build-test') { $results.test_public_site } else { 'not run in this job' }) |
 | Included | tests/Andreja.UnitTests/Andreja.UnitTests.csproj | $(if ($Kind -eq 'build-test') { $results.test_unit } else { 'not run in this job' }) |
-| Excluded from solution runtime | $postgresProject | compiled and discovered separately in Debug and Release |
-| Unavailable runtime | $postgresProject | no disposable hosted PostgreSQL; discovery is reported, runtime is never reported as passed or skipped |
 "@ | Add-Content -Path $env:GITHUB_STEP_SUMMARY -Encoding utf8
 }

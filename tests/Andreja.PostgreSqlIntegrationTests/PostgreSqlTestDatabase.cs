@@ -26,10 +26,37 @@ public static class PostgreSqlTestDatabase
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var password = Convert.ToBase64String(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        var dockerEndpoint = SelectDockerEndpoint(
+            Environment.GetEnvironmentVariable("DOCKER_HOST"),
+            OperatingSystem.IsWindows());
         container = new PostgreSqlBuilder(ApprovedImage)
+            .WithDockerEndpoint(dockerEndpoint)
             .WithDatabase($"andreja_test_{suffix}")
             .WithUsername("andreja_test")
             .WithPassword(password)
+            .WithPortBinding(
+                PostgreSqlBuilder.PostgreSqlPort,
+                assignRandomHostPort: true)
+            .WithCreateParameterModifier(parameters =>
+            {
+                var publishedPort = $"{PostgreSqlBuilder.PostgreSqlPort}/tcp";
+                if (parameters.HostConfig?.PortBindings is null
+                    || !parameters.HostConfig.PortBindings.TryGetValue(
+                        publishedPort,
+                        out var bindings)
+                    || bindings is null
+                    || bindings.Count == 0)
+                {
+                    throw new InvalidOperationException(
+                        "BLOCKED: Testcontainers did not configure the PostgreSQL " +
+                        "published port binding.");
+                }
+
+                foreach (var binding in bindings)
+                {
+                    binding.HostIP = "127.0.0.1";
+                }
+            })
             .Build();
         try
         {
@@ -122,6 +149,41 @@ public static class PostgreSqlTestDatabase
         return configured.ConnectionString;
     }
 
+    internal static string SelectDockerEndpoint(string? configured, bool isWindows)
+    {
+        if (string.IsNullOrWhiteSpace(configured))
+        {
+            return isWindows
+                ? "npipe://./pipe/docker_engine"
+                : "unix:///var/run/docker.sock";
+        }
+
+        var endpoint = configured.Trim();
+        if (isWindows)
+        {
+            if (string.Equals(
+                    endpoint,
+                    "npipe://./pipe/docker_engine",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return endpoint;
+            }
+        }
+        else if (Uri.TryCreate(endpoint, UriKind.Absolute, out var uri)
+                 && uri.Scheme.Equals("unix", StringComparison.OrdinalIgnoreCase)
+                 && string.IsNullOrEmpty(uri.Host)
+                 && uri.AbsolutePath.StartsWith('/', StringComparison.Ordinal)
+                 && uri.AbsolutePath.Length > 1
+                 && string.IsNullOrEmpty(uri.Query)
+                 && string.IsNullOrEmpty(uri.Fragment))
+        {
+            return endpoint;
+        }
+
+        throw new InvalidOperationException(
+            "BLOCKED: DOCKER_HOST must select an approved local Docker endpoint.");
+    }
+
     private static bool IsLoopbackHost(string? host)
     {
         if (string.IsNullOrWhiteSpace(host)
@@ -147,5 +209,22 @@ public static class PostgreSqlTestDatabase
         {
             await current.DisposeAsync();
         }
+    }
+}
+
+[TestClass]
+public sealed class PostgreSqlTestDatabaseSecurityTests
+{
+    [TestMethod]
+    [DataRow("tcp://127.0.0.1:2375", true)]
+    [DataRow("ssh://localhost/run/docker.sock", false)]
+    [DataRow("unix://remote-host/run/docker.sock", false)]
+    [DataRow("npipe://./pipe/other-engine", true)]
+    public void SelectDockerEndpointRejectsNonApprovedEndpoint(
+        string endpoint,
+        bool isWindows)
+    {
+        Assert.ThrowsExactly<InvalidOperationException>(
+            () => PostgreSqlTestDatabase.SelectDockerEndpoint(endpoint, isWindows));
     }
 }

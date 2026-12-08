@@ -1227,7 +1227,7 @@ public static class PostgreSqlApplicationPortability
             if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
             {
                 throw new InvalidOperationException(
-                    "The explicit ApplicationPortability database migration has not been applied.");
+                    "The explicit 20261207040625_SplitPersistenceSchemas database migration has not been applied.");
             }
         }
     }
