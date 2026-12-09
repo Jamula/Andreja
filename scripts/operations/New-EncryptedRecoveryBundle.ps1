@@ -137,13 +137,14 @@ if ($passphraseBytes.Length -lt 20 -or $passphraseBytes.Length -gt 1024) {
 
 $outputRoot = [IO.Path]::GetFullPath($OutputDirectory)
 [IO.Directory]::CreateDirectory($outputRoot) | Out-Null
+$invocationId = [guid]::NewGuid().ToString('N')
 $workRoot = Join-Path ([IO.Path]::GetTempPath()) `
-    "andreja-recovery-$([guid]::NewGuid().ToString('N'))"
+    "andreja-recovery-$invocationId"
 $archiveRoot = Join-Path $workRoot 'archive'
 $keyTarget = Join-Path $archiveRoot $keyDirectoryName
 $stamp = [DateTimeOffset]::UtcNow.ToString('yyyyMMddTHHmmssZ')
 $archivePath = Join-Path $workRoot 'recovery.zip'
-$bundlePath = Join-Path $outputRoot "andreja-recovery-$stamp.arb"
+$bundlePath = Join-Path $outputRoot "andreja-recovery-$stamp-$invocationId.arb"
 $temporaryBundlePath = "$bundlePath.tmp"
 
 $key = $null

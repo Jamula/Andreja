@@ -1,5 +1,6 @@
 using Andreja.Adapters.PostgreSql;
 using Andreja.Modules.Identity;
+using Andreja.Modules.OpenLoops;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -18,6 +19,8 @@ public sealed class ApplicationPortabilityTests
 {
     private static readonly string[] ExpectedReauthorizationProviderReferences =
         ["https://issuer.example/realm-a", "https://issuer.example/realm-b"];
+    private static readonly string[] ExpectedRecurringTags = ["operations", "weekly"];
+    private static readonly string[] ExpectedLiteralMarkerTags = ["trusted"];
 
     private string adminConnectionString = string.Empty;
     private string sourceConnectionString = string.Empty;
@@ -346,6 +349,116 @@ public sealed class ApplicationPortabilityTests
             {
                 File.Delete(archive);
             }
+        }
+    }
+
+    [TestMethod]
+    public async Task ExportImportRoundTripPreservesTaggedRecurringTaskMetadata()
+    {
+        var dueAt = new DateTimeOffset(2026, 12, 15, 8, 0, 0, TimeSpan.Zero);
+        var recurrence = new TaskRecurrenceSnapshot(
+            Guid.CreateVersion7().ToString("D"),
+            dueAt,
+            "UTC",
+            "FREQ=WEEKLY;COUNT=4",
+            "occurrence-1",
+            1);
+        var details = OpenLoopTask.EncodeDetails(
+            "Bring the tagged recurring task forward.",
+            ["operations", "weekly"],
+            recurrence.RecurrenceRule,
+            recurrence);
+        var tenant = await SeedPortableTenantAsync(
+            "PORTABLE-RECURRENCE",
+            "Tagged recurring task",
+            details,
+            dueAt);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var archive = ArchivePath();
+        try
+        {
+            var exported = await PostgreSqlApplicationPortability.ExportAsync(
+                sourceConnectionString,
+                tenant,
+                archive,
+                key,
+                "recurrence-round-trip");
+            await PostgreSqlApplicationPortability.ImportAsync(
+                targetConnectionString,
+                archive,
+                key,
+                commit: true,
+                exported.ExportId);
+
+            var restored = await ReadPortableTaskAsync(tenant);
+            Assert.AreEqual(details, restored.Details);
+            Assert.AreEqual("Bring the tagged recurring task forward.", restored.DisplayDetails);
+            CollectionAssert.AreEqual(
+                ExpectedRecurringTags,
+                restored.Tags.ToArray());
+            Assert.AreEqual(recurrence.RecurrenceRule, restored.RecurrenceRule);
+            Assert.AreEqual(recurrence, restored.Recurrence);
+            Assert.IsNotNull(OpenLoopTask.GetNextSuccessorIdentity(restored));
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            DeleteFile(archive);
+        }
+    }
+
+    [TestMethod]
+    public async Task ExportImportRoundTripDoesNotInterpretLiteralTaskMetadataMarker()
+    {
+        var literalMarker = OpenLoopTask.EncodeDetails(
+            "This is literal note text.",
+            ["untrusted"],
+            "FREQ=YEARLY;COUNT=2")!;
+        var recurrence = new TaskRecurrenceSnapshot(
+            Guid.CreateVersion7().ToString("D"),
+            new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeSpan.Zero),
+            "UTC",
+            "FREQ=DAILY;COUNT=3",
+            "literal-outer-1",
+            1);
+        var details = OpenLoopTask.EncodeDetails(
+            literalMarker,
+            ["trusted"],
+            recurrence.RecurrenceRule,
+            recurrence);
+        var tenant = await SeedPortableTenantAsync(
+            "PORTABLE-MARKER",
+            "Literal metadata marker",
+            details,
+            recurrence.OriginalDtStart);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var archive = ArchivePath();
+        try
+        {
+            var exported = await PostgreSqlApplicationPortability.ExportAsync(
+                sourceConnectionString,
+                tenant,
+                archive,
+                key,
+                "literal-marker-round-trip");
+            await PostgreSqlApplicationPortability.ImportAsync(
+                targetConnectionString,
+                archive,
+                key,
+                commit: true,
+                exported.ExportId);
+
+            var restored = await ReadPortableTaskAsync(tenant);
+            Assert.AreEqual(details, restored.Details);
+            Assert.AreEqual(literalMarker, restored.DisplayDetails);
+            CollectionAssert.AreEqual(ExpectedLiteralMarkerTags, restored.Tags.ToArray());
+            Assert.AreEqual(recurrence.RecurrenceRule, restored.RecurrenceRule);
+            Assert.AreEqual(recurrence, restored.Recurrence);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            DeleteFile(archive);
         }
     }
 
@@ -1034,7 +1147,9 @@ public sealed class ApplicationPortabilityTests
 
     private async Task<Guid> SeedPortableTenantAsync(
         string normalizedName,
-        string taskTitle)
+        string taskTitle,
+        string? taskDetails = null,
+        DateTimeOffset? dueAt = null)
     {
         var tenantId = TenantId.New();
         var appUserId = AppUserId.New();
@@ -1066,16 +1181,31 @@ public sealed class ApplicationPortabilityTests
             INSERT INTO open_loops.tasks
             ("Id","Version","TenantId","OwnerPrincipalId","Title","Details","DueAt",
              "Status","SourceKind","SourceReference","CreatedAt","CompletedAt")
-            VALUES (@id,1,@tenant,@principal,@title,NULL,NULL,1,'user','concurrency',@at,NULL)
+            VALUES (@id,1,@tenant,@principal,@title,@details,@dueAt,1,'user','concurrency',@at,NULL)
             """,
             source);
         command.Parameters.AddWithValue("id", Guid.CreateVersion7());
         command.Parameters.AddWithValue("tenant", tenantId.Value);
         command.Parameters.AddWithValue("principal", principalId.Value);
         command.Parameters.AddWithValue("title", taskTitle);
+        command.Parameters.AddWithValue("details", (object?)taskDetails ?? DBNull.Value);
+        command.Parameters.AddWithValue("dueAt", (object?)dueAt ?? DBNull.Value);
         command.Parameters.AddWithValue("at", DateTimeOffset.UtcNow);
         await command.ExecuteNonQueryAsync();
         return tenantId.Value;
+    }
+
+    private async Task<OpenLoopTask> ReadPortableTaskAsync(Guid tenantId)
+    {
+        var context = new ScopedTenantPrincipalContext();
+        context.Set(new(
+            new TenantId(tenantId),
+            AppUserId.New(),
+            PrincipalId.New(),
+            OpenLoopsPolicy.Purpose));
+        await using var database = CreateContext(targetConnectionString, context);
+        return Assert.ContainsSingle(
+            await database.OpenLoopTasks.AsNoTracking().ToArrayAsync());
     }
 
     private async Task SeedExcludedSecurityDataAsync(AppUserId appUserId)

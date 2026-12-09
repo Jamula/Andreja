@@ -116,6 +116,32 @@ try {
         throw 'The encrypted recovery bundle was not created.'
     }
 
+    $newScript = Join-Path $PSScriptRoot 'New-EncryptedRecoveryBundle.ps1'
+    $concurrentBundles = @(1..2 | ForEach-Object -Parallel {
+            & $using:newScript `
+                -DumpPath $using:dump `
+                -DataProtectionKeysPath $using:keys `
+                -PassphraseFile $using:passphrase `
+                -OutputDirectory $using:bundleOutput
+        } -ThrottleLimit 2)
+    $uniqueConcurrentBundles = @($concurrentBundles |
+        Select-Object -Unique)
+    if ($concurrentBundles.Count -ne 2 -or
+        $uniqueConcurrentBundles.Count -ne 2) {
+        throw 'Concurrent recovery bundle invocations did not use unique paths.'
+    }
+    foreach ($concurrentBundle in $concurrentBundles) {
+        if (-not (Test-Path -LiteralPath $concurrentBundle -PathType Leaf) -or
+            -not (Test-Path -LiteralPath "$concurrentBundle.sha256" -PathType Leaf) -or
+            [IO.Path]::GetFileName($concurrentBundle) -cnotmatch
+                '^andreja-recovery-\d{8}T\d{6}Z-[0-9a-f]{32}\.arb$') {
+            throw 'A concurrent recovery bundle or checksum used an invalid path.'
+        }
+    }
+    if (@(Get-ChildItem -LiteralPath $bundleOutput -Filter '*.tmp').Count -ne 0) {
+        throw 'Concurrent recovery bundle invocations left a shared temporary file.'
+    }
+
     $bundleMagic = [Text.Encoding]::ASCII.GetBytes('ANDREJA-RECOVERY-2')
     $bundleStream = [IO.File]::OpenRead($bundle)
     try {

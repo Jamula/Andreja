@@ -6,7 +6,6 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using Andreja.Modules.Identity;
-using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Portability;
 using Npgsql;
 
@@ -453,10 +452,8 @@ public static class PostgreSqlApplicationPortability
     {
         var root = JsonNode.Parse(record)?.AsObject()
             ?? throw new InvalidDataException("The task export row is invalid.");
-        var value = root["value"]?.AsObject()
+        _ = root["value"]?.AsObject()
             ?? throw new InvalidDataException("The task export value is invalid.");
-        var encoded = value["Details"]?.GetValue<string?>();
-        value["Details"] = OpenLoopTask.GetVisibleDetails(encoded);
         return root.ToJsonString();
     }
 

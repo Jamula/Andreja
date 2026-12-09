@@ -541,7 +541,7 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
-    public void PortableTaskJsonUsesReadableV1Details()
+    public void PortableTaskJsonPreservesEncodedV1Details()
     {
         var encoded = OpenLoopTask.EncodeDetails(
             "Portable notes.",
@@ -561,7 +561,7 @@ public sealed class OpenLoopsVerticalSliceTests
         var details = JsonNode.Parse(portable)!
             ["value"]!["Details"]!
             .GetValue<string>();
-        Assert.AreEqual("Portable notes.", details);
+        Assert.AreEqual(encoded, details);
     }
 
     [TestMethod]

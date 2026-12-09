@@ -1,6 +1,6 @@
 # syntax=docker/dockerfile:1.7
 ARG DOTNET_SDK_IMAGE=mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112
-ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8
+ARG DOTNET_RUNTIME_IMAGE=mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled-extra@sha256:7155f29d8f7a7e45497d1b47ff8ea880919f1a8879d02368cd63bec71ef8d5f0
 
 FROM ${DOTNET_SDK_IMAGE} AS build
 ARG SOURCE_DATE_EPOCH=0
@@ -33,8 +33,8 @@ RUN --mount=type=bind,from=nuget-cache,target=/nuget-cache,readonly \
 FROM ${DOTNET_RUNTIME_IMAGE} AS runtime-base
 ARG SOURCE_REVISION=unknown
 ARG SOURCE_URL=https://github.com/Jamula/Andreja
-ARG RUNTIME_BASE_NAME=mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled
-ARG RUNTIME_BASE_DIGEST=sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8
+ARG RUNTIME_BASE_NAME=mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled-extra
+ARG RUNTIME_BASE_DIGEST=sha256:7155f29d8f7a7e45497d1b47ff8ea880919f1a8879d02368cd63bec71ef8d5f0
 LABEL org.opencontainers.image.source="${SOURCE_URL}" \
       org.opencontainers.image.revision="${SOURCE_REVISION}" \
       org.opencontainers.image.base.name="${RUNTIME_BASE_NAME}" \
