@@ -82,6 +82,7 @@ public sealed class PostgreSqlProposalStore
                 "open-loops.create-task",
                 StringComparison.Ordinal))
         {
+            OpenLoopsPolicy.Require(context);
             _ = OpenLoopsTaskApplication.MaterializeTask(context, proposal);
             return;
         }
@@ -91,13 +92,20 @@ public sealed class PostgreSqlProposalStore
                 "mcp.call-tool",
                 StringComparison.Ordinal)
             && string.Equals(
+                proposal.Source.Kind,
+                "mcp",
+                StringComparison.Ordinal)
+            && proposal.Source.ActorId == context.PrincipalId.Value
+            && !string.IsNullOrWhiteSpace(proposal.Operation.ResourceReference)
+            && string.Equals(
+                proposal.Diff.BeforeCanonical,
+                "{}",
+                StringComparison.Ordinal)
+            && string.Equals(
                 proposal.Operation.CanonicalPayload,
                 proposal.Diff.AfterCanonical,
                 StringComparison.Ordinal)
-            && CryptographicOperations.FixedTimeEquals(
-                Convert.FromHexString(proposal.Operation.PayloadDigest),
-                SHA256.HashData(
-                    Encoding.UTF8.GetBytes(proposal.Operation.CanonicalPayload))))
+            && HasValidPayloadDigest(proposal))
         {
             return;
         }
@@ -113,7 +121,6 @@ public sealed class PostgreSqlProposalStore
         CancellationToken cancellationToken)
     {
         var current = TenantPrincipalContext.Require(contextAccessor);
-        OpenLoopsPolicy.Require(current);
         if (current.TenantId.Value != tenantId)
         {
             throw new IdentityAccessDeniedException(
@@ -129,10 +136,14 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == proposalId, cancellationToken)
             .ConfigureAwait(false);
-        return proposal?.ActorAppUserId == current.AppUserId
-               && proposal.ActorId == current.PrincipalId
-            ? proposal.ToDomain()
-            : null;
+        if (proposal?.ActorAppUserId != current.AppUserId
+            || proposal.ActorId != current.PrincipalId)
+        {
+            return null;
+        }
+
+        var domain = proposal.ToDomain();
+        return CanAccessOperation(current, domain) ? domain : null;
     }
 
     public async ValueTask<ProposalTransitionResult> TryTransitionAsync(
@@ -140,6 +151,7 @@ public sealed class PostgreSqlProposalStore
         CancellationToken cancellationToken)
     {
         var context = RequireCurrent(request.TenantId, request.ActorId, OpenLoopsPolicy.Purpose);
+        OpenLoopsPolicy.Require(context);
         ValidateIdempotencyKey(request.IdempotencyKey);
         if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
         {
@@ -371,6 +383,7 @@ public sealed class PostgreSqlProposalStore
         CancellationToken cancellationToken)
     {
         var context = RequireCurrent(entry.TenantId, entry.ActorId, OpenLoopsPolicy.Purpose);
+        OpenLoopsPolicy.Require(context);
         EnsureCurrent(context);
         database.ProposalAudits.Add(ProposalAuditRecord.FromDomain(entry));
         await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
@@ -525,8 +538,59 @@ public sealed class PostgreSqlProposalStore
                 "The proposal does not match the resolved request context.");
         }
 
-        OpenLoopsPolicy.Require(current);
         return current;
+    }
+
+    private static bool CanAccessOperation(
+        TenantPrincipalContext context,
+        Proposal proposal)
+    {
+        if (!string.Equals(
+                context.Purpose,
+                proposal.Purpose,
+                StringComparison.Ordinal))
+        {
+            return false;
+        }
+
+        if (string.Equals(
+                proposal.Operation.Operation,
+                "open-loops.create-task",
+                StringComparison.Ordinal))
+        {
+            return string.Equals(
+                context.Purpose,
+                OpenLoopsPolicy.Purpose,
+                StringComparison.Ordinal);
+        }
+
+        return string.Equals(
+            proposal.Operation.Operation,
+            "mcp.call-tool",
+            StringComparison.Ordinal);
+    }
+
+    private static bool HasValidPayloadDigest(Proposal proposal)
+    {
+        if (proposal.Operation.PayloadDigest.Length != SHA256.HashSizeInBytes * 2)
+        {
+            return false;
+        }
+
+        byte[] supplied;
+        try
+        {
+            supplied = Convert.FromHexString(proposal.Operation.PayloadDigest);
+        }
+        catch (FormatException)
+        {
+            return false;
+        }
+
+        return CryptographicOperations.FixedTimeEquals(
+            supplied,
+            SHA256.HashData(
+                Encoding.UTF8.GetBytes(proposal.Operation.CanonicalPayload)));
     }
 
     private void EnsureCurrent(TenantPrincipalContext supplied)

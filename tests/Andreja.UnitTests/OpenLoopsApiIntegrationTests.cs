@@ -362,6 +362,41 @@ public sealed class OpenLoopsApiIntegrationTests
     }
 
     [TestMethod]
+    public async Task AssistantProposalEndpointsRejectOversizedHistoryContent()
+    {
+        using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
+        var token = Assert.IsInstanceOfType<AntiforgeryTokenDto>(
+            await client.GetFromJsonAsync<AntiforgeryTokenDto>(
+                OpenLoopsApi.AntiforgeryRoute));
+
+        foreach (var route in new[]
+        {
+            "assistant/proposals",
+            "assistant/proposals/stream",
+        })
+        {
+            using var request = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"{OpenLoopsApi.RoutePrefix}/{route}")
+            {
+                Content = JsonContent.Create(new AssistantTaskRequest
+                {
+                    Message = "Prepare a review",
+                    History = [new("user", new string('x', 2001))],
+                }),
+            };
+            request.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+
+            using var response = await client.SendAsync(request);
+
+            Assert.AreEqual(HttpStatusCode.BadRequest, response.StatusCode);
+            Assert.AreEqual(
+                "invalid-request",
+                (await response.Content.ReadFromJsonAsync<ApiErrorDto>())?.Code);
+        }
+    }
+
+    [TestMethod]
     public async Task ManualTaskEndpointsReturnBadRequestForInvalidRecurrence()
     {
         using var client = await factory.CreateDevelopmentSignedInClientAsync("/");
@@ -389,6 +424,27 @@ public sealed class OpenLoopsApiIntegrationTests
             "invalid-request",
             (await createResponse.Content.ReadFromJsonAsync<ApiErrorDto>())?.Code);
 
+        using var invalidRule = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/manual")
+        {
+            Content = JsonContent.Create(new ManualTaskRequest
+            {
+                TaskId = Guid.CreateVersion7(),
+                Title = "Invalid recurring task",
+                DueAt = DateTimeOffset.UtcNow,
+                RecurrenceRule = "not-an-rrule",
+                IdempotencyKey = "invalid-recurrence-rule",
+            }),
+        };
+        invalidRule.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var invalidRuleResponse = await client.SendAsync(invalidRule);
+
+        Assert.AreEqual(HttpStatusCode.BadRequest, invalidRuleResponse.StatusCode);
+        Assert.AreEqual(
+            "invalid-request",
+            (await invalidRuleResponse.Content.ReadFromJsonAsync<ApiErrorDto>())?.Code);
+
         using var update = new HttpRequestMessage(
             HttpMethod.Put,
             $"{OpenLoopsApi.RoutePrefix}/tasks/{Guid.CreateVersion7():D}")
@@ -397,6 +453,7 @@ public sealed class OpenLoopsApiIntegrationTests
             {
                 ExpectedVersion = 1,
                 Title = "Recurring without a due date",
+                DueAt = DateTimeOffset.UtcNow,
                 RecurrenceRule = "not-an-rrule",
                 IdempotencyKey = "invalid-recurrence-update",
             }),
@@ -408,6 +465,8 @@ public sealed class OpenLoopsApiIntegrationTests
         Assert.AreEqual(
             "invalid-request",
             (await updateResponse.Content.ReadFromJsonAsync<ApiErrorDto>())?.Code);
+        Assert.IsEmpty(await client.GetFromJsonAsync<TaskDto[]>(
+            $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
     }
 
     [TestMethod]

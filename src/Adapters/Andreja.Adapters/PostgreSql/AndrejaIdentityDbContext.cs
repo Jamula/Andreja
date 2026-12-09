@@ -371,7 +371,8 @@ public sealed class AndrejaIdentityDbContext(
             entity.Property(task => task.OwnerPrincipalId)
                 .HasConversion(id => id.Value, value => new PrincipalId(value));
             entity.Property(task => task.Title).HasMaxLength(200);
-            entity.Property(task => task.Details).HasMaxLength(4000);
+            entity.Property(task => task.Details)
+                .HasMaxLength(OpenLoopTask.MaximumEncodedDetailsLength);
             entity.Property(task => task.SourceKind).HasMaxLength(32);
             entity.Property(task => task.SourceReference).HasMaxLength(200);
             entity.Property(task => task.Version).IsConcurrencyToken();

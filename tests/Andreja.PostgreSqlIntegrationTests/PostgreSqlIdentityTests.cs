@@ -690,6 +690,112 @@ public sealed class PostgreSqlIdentityTests
     }
 
     [TestMethod]
+    public async Task RecurringTaskStorePreservesReplayScopeAndUndoSemantics()
+    {
+        var identity = await SeedTenantAsync("RECURRING-TASK-TENANT");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var dueAt = new DateTimeOffset(2026, 9, 1, 9, 0, 0, TimeSpan.Zero);
+        Guid firstId = Guid.CreateVersion7();
+        Guid secondId = Guid.CreateVersion7();
+        long firstCompletedVersion;
+        long secondCompletedVersion;
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var first = await application.CreateManualAsync(
+                context,
+                firstId,
+                new("First review", "Notes.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=3"),
+                "recurring-first-create");
+            var second = await application.CreateManualAsync(
+                context,
+                secondId,
+                new("Second review", "Notes.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=3"),
+                "recurring-second-create");
+            var firstVersion = first.Task!.Version;
+            var secondVersion = second.Task!.Version;
+            var completedFirst = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion,
+                "recurring-first-complete");
+            var completedSecond = await application.CompleteAsync(
+                context,
+                secondId,
+                secondVersion,
+                "recurring-second-complete");
+            firstCompletedVersion = completedFirst.Task!.Version;
+            secondCompletedVersion = completedSecond.Task!.Version;
+
+            var tasks = await application.ListAsync(context);
+            var successors = tasks.Where(task => task.SourceKind == "recurrence").ToArray();
+            Assert.HasCount(2, successors);
+            Assert.AreNotEqual(successors[0].Id, successors[1].Id);
+            Assert.AreNotEqual(
+                successors[0].Recurrence!.SeriesId,
+                successors[1].Recurrence!.SeriesId);
+
+            var replay = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion,
+                "recurring-first-complete");
+            var changedVersion = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion + 1,
+                "recurring-first-complete");
+            Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, replay.Outcome);
+            Assert.AreEqual(TaskMutationOutcome.Conflict, changedVersion.Outcome);
+
+            var reopened = await application.ReopenAsync(
+                context,
+                secondId,
+                secondCompletedVersion,
+                "recurring-second-undo");
+            Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+            Assert.HasCount(3, await application.ListAsync(context));
+
+            var firstSuccessor = successors.Single(task =>
+                string.Equals(
+                    task.Recurrence!.SeriesId,
+                    first.Task.Recurrence!.SeriesId,
+                    StringComparison.Ordinal));
+            await application.CompleteAsync(
+                context,
+                firstSuccessor.Id,
+                firstSuccessor.Version,
+                "recurring-first-second-complete");
+            var blockedUndo = await application.ReopenAsync(
+                context,
+                firstId,
+                firstCompletedVersion,
+                "recurring-first-blocked-undo");
+            Assert.AreEqual(TaskMutationOutcome.Conflict, blockedUndo.Outcome);
+        }
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var deleted = await application.DeleteAsync(
+                context,
+                firstId,
+                firstCompletedVersion,
+                "recurring-first-delete");
+            var staleReplay = await application.CompleteAsync(
+                context,
+                firstId,
+                1,
+                "recurring-first-complete");
+            Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
+            Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, staleReplay.Outcome);
+        }
+    }
+
+    [TestMethod]
     public async Task CockpitMetadataAndWaitingLifecycleRoundTripInPostgreSql()
     {
         var identity = await SeedTenantAsync("COCKPIT-TENANT");
@@ -807,6 +913,64 @@ public sealed class PostgreSqlIdentityTests
         Assert.AreEqual(
             2,
             await database.ProposalReceipts.AsNoTracking().CountAsync());
+    }
+
+    [TestMethod]
+    public async Task McpProposalPersistsWithoutOpenLoopsMaterialization()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-MCP");
+        var context = identity.Context with { Purpose = "mcp.review" };
+        var canonical = """{"serverId":"local.review","toolName":"review","arguments":{}}""";
+        var createdAt = new DateTimeOffset(
+            DateTimeOffset.UtcNow.UtcTicks / TimeSpan.TicksPerMicrosecond
+                * TimeSpan.TicksPerMicrosecond,
+            TimeSpan.Zero);
+        var proposal = new Proposal(
+            Guid.CreateVersion7(),
+            1,
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            context.Purpose,
+            new("mcp", "local.review/review", context.PrincipalId.Value),
+            new(
+                "mcp.call-tool",
+                "open-loops/tasks",
+                canonical,
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))),
+            new("{}", canonical),
+            createdAt,
+            createdAt.AddMinutes(10),
+            ProposalState.Pending);
+
+        await using (var scope = CreateScope(context))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            Assert.IsTrue(await store.TryCreateAsync(proposal, CancellationToken.None));
+            var invalid = proposal with
+            {
+                ProposalId = Guid.CreateVersion7(),
+                Operation = proposal.Operation with { PayloadDigest = new string('0', 64) },
+            };
+            await Assert.ThrowsExactlyAsync<ArgumentException>(
+                async () => await store.TryCreateAsync(invalid, CancellationToken.None));
+        }
+
+        await using var restartedServices = CreateProposalServiceProvider();
+        await using var restartedScope = restartedServices.CreateAsyncScope();
+        restartedScope.ServiceProvider
+            .GetRequiredService<ScopedTenantPrincipalContext>()
+            .Set(context);
+        var persisted = await restartedScope.ServiceProvider
+            .GetRequiredService<IProposalStore>()
+            .GetAsync(
+                context.TenantId.Value,
+                proposal.ProposalId,
+                CancellationToken.None);
+        var database = restartedScope.ServiceProvider
+            .GetRequiredService<AndrejaIdentityDbContext>();
+
+        Assert.AreEqual(proposal, persisted);
+        Assert.IsEmpty(await database.OpenLoopTasks.AsNoTracking().ToArrayAsync());
     }
 
     [TestMethod]

@@ -98,16 +98,13 @@ public sealed class IcalRecurringTaskScheduler : IRecurringTaskScheduler
             DtStart = start,
             RecurrenceRule = rule,
         };
-        var expectedLocalTimeTicks = zone is null
-            ? (long?)null
-            : Instant.FromDateTimeOffset(schedule.SeriesStartAt)
-                .InZone(zone)
-                .LocalDateTime
-                .TimeOfDay
-                .TickOfDay;
+        var expectedLocalTimeTicks = Instant.FromDateTimeOffset(schedule.SeriesStartAt)
+            .InZone(zone)
+            .LocalDateTime
+            .TimeOfDay
+            .TickOfDay;
         var preservesSourceWallTime =
-            zone is not null
-            && rule.Frequency >= FrequencyType.Daily
+            rule.Frequency >= FrequencyType.Daily
             && rule.ByHour.Count == 0
             && rule.ByMinute.Count == 0
             && rule.BySecond.Count == 0;

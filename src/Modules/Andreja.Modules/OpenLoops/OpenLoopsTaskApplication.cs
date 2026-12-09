@@ -270,6 +270,17 @@ public sealed class OpenLoopsTaskApplication(
         OpenLoopsPolicy.Require(context);
         ValidateIdempotencyKey(idempotencyKey);
         var occurredAt = CanonicalizeTimestamp(timeProvider.GetUtcNow());
+        var replay = await taskStore.GetCompletionReplayAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            cancellationToken).ConfigureAwait(false);
+        if (replay is not null)
+        {
+            return replay;
+        }
+
         var sourceTask = (await taskStore.ListAsync(context, cancellationToken)
                 .ConfigureAwait(false))
             .SingleOrDefault(task => task.Id == taskId);
@@ -288,21 +299,34 @@ public sealed class OpenLoopsTaskApplication(
         if (sourceTask.DueAt is not { } dueAt
             || recurrenceScheduler is null)
         {
-            throw new InvalidOperationException(
-                "Recurring task completion requires a due date and recurrence scheduler.");
+            return new(
+                TaskMutationOutcome.RecurrencePlanningFailed,
+                sourceTask);
         }
 
         var schedule = ToSchedule(sourceTask, dueAt);
-        var plan = recurrenceScheduler.PlanNextOccurrence(
-            schedule,
-            dueAt,
-            cancellationToken);
+        RecurringTaskPlan? plan;
+        try
+        {
+            plan = recurrenceScheduler.PlanNextOccurrence(
+                schedule,
+                dueAt,
+                cancellationToken);
+        }
+        catch (Exception exception) when (
+            exception is ArgumentException or InvalidOperationException)
+        {
+            return new(
+                TaskMutationOutcome.RecurrencePlanningFailed,
+                sourceTask);
+        }
+
         OpenLoopTask? successor = null;
         if (plan is not null)
         {
             var occurrenceNumber =
                 (sourceTask.Recurrence?.OccurrenceNumber ?? 1) + 1;
-            var seriesId = GetSeriesId(sourceTask, schedule);
+            var seriesId = GetSeriesId(sourceTask, plan.Schedule);
             var occurrenceId = $"{seriesId}:{occurrenceNumber}";
             var sourceReference = $"recurrence:{occurrenceId}";
             successor = new OpenLoopTask(
@@ -673,7 +697,8 @@ public sealed class OpenLoopsTaskApplication(
         RecurringTaskSchedule schedule) =>
         task.Recurrence?.SeriesId
         ?? StableGuid(
-            $"series:{task.SourceReference}:{schedule.SeriesStartAt.UtcTicks}")
+            $"series:{task.TenantId.Value:D}:{task.Id:D}:"
+            + $"{schedule.RecurrenceRule}:{schedule.SeriesStartAt.UtcTicks}")
             .ToString("D");
 
     private static Guid StableGuid(string value)

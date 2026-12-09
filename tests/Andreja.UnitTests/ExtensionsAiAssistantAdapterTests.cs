@@ -1,11 +1,17 @@
 using Andreja.Adapters.Assistant.ExtensionsAi;
 using Andreja.Adapters.Assistant.OpenAiCompatible;
 using Andreja.Adapters.OpenTelemetry;
+using Andreja.AppHost.Hosting;
 using Andreja.AppHost.OpenLoops;
 using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
 using Microsoft.Extensions.AI;
+using Microsoft.AspNetCore.Hosting;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
 using System.Diagnostics.Metrics;
 
 namespace Andreja.UnitTests;
@@ -136,6 +142,88 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.AreEqual(
             "external-usage-budget-exhausted",
             second.Failure?.Code);
+        Assert.AreEqual(1, client.ProviderCalls);
+    }
+
+    [TestMethod]
+    public async Task ExternalRejectedToolCallChargesTheReservedEnvelope()
+    {
+        using var client = new RecordingChatClient(_ => Task.FromResult(
+            new ChatResponse(new ChatMessage(
+                ChatRole.Assistant,
+                [new FunctionCallContent(
+                    "call-1",
+                    "unapproved-tool",
+                    new Dictionary<string, object?>())]))
+            {
+                Usage = new()
+                {
+                    InputTokenCount = 3,
+                    OutputTokenCount = 2,
+                },
+            }));
+        var profile = Profile() with
+        {
+            Endpoint = new("https://assistant.example.test/v1"),
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            profile,
+            client,
+            approvedExternalTotalUnits:
+                profile.MaximumInputUnits!.Value
+                + profile.MaximumOutputUnits!.Value);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var rejected = await session.CompleteAsync(
+            Request(),
+            CancellationToken.None);
+        var exhausted = await session.CompleteAsync(
+            Request() with { RequestId = Guid.CreateVersion7() },
+            CancellationToken.None);
+
+        Assert.AreEqual("tool-call-not-authorized", rejected.Failure?.Code);
+        Assert.AreEqual(
+            "external-usage-budget-exhausted",
+            exhausted.Failure?.Code);
+        Assert.AreEqual(1, client.ProviderCalls);
+    }
+
+    [TestMethod]
+    public async Task ExternalTimeoutChargesTheReservedEnvelope()
+    {
+        using var client = new RecordingChatClient(async token =>
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, token);
+            return new ChatResponse();
+        });
+        var profile = Profile() with
+        {
+            Endpoint = new("https://assistant.example.test/v1"),
+            Timeout = TimeSpan.FromMilliseconds(20),
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            profile,
+            client,
+            approvedExternalTotalUnits:
+                profile.MaximumInputUnits!.Value
+                + profile.MaximumOutputUnits!.Value);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var timedOut = await session.CompleteAsync(
+            Request(),
+            CancellationToken.None);
+        var exhausted = await session.CompleteAsync(
+            Request() with { RequestId = Guid.CreateVersion7() },
+            CancellationToken.None);
+
+        Assert.AreEqual("provider-timeout", timedOut.Failure?.Code);
+        Assert.AreEqual(
+            "external-usage-budget-exhausted",
+            exhausted.Failure?.Code);
         Assert.AreEqual(1, client.ProviderCalls);
     }
 
@@ -284,6 +372,76 @@ public sealed class ExtensionsAiAssistantAdapterTests
     }
 
     [TestMethod]
+    public void ExternalProfileRejectsLocalOnlyDisclosureDefaults()
+    {
+        var options = new ExtensionsAiProviderOptions
+        {
+            Endpoint = "https://assistant.example.test/v1",
+            Model = "external-model",
+            ApprovedExternalTotalUnits =
+                new ExtensionsAiProviderOptions().MaximumInputUnits
+                + new ExtensionsAiProviderOptions().MaximumOutputUnits,
+            ProviderDisclosure =
+                "An operator-managed local IChatClient receives the submitted task request.",
+            RetentionDisclosure =
+                "For the loopback profile, content remains on the operator-controlled host.",
+        };
+
+        Assert.IsFalse(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(
+                options));
+    }
+
+    [TestMethod]
+    public async Task ProviderStatusUsesTheSelectedExtensionsAiProfile()
+    {
+        using var client = new RecordingChatClient();
+        var options = new OpenLoopsOptions
+        {
+            AssistantProvider = "microsoft-extensions-ai",
+            ExtensionsAi = new()
+            {
+                Endpoint = "https://assistant.example.test/v1",
+                Model = "selected-model",
+                ProviderDisclosure =
+                    "The selected external assistant receives submitted requests.",
+                RetentionDisclosure =
+                    "The selected provider retention policy has been reviewed.",
+                ApprovedExternalTotalUnits = 20_000,
+            },
+            OpenAiCompatible = new()
+            {
+                Endpoint = "https://unselected.example.test/v1",
+                Model = "unselected-model",
+                ProviderDisclosure = "Wrong provider disclosure.",
+                RetentionDisclosure = "Wrong retention disclosure.",
+            },
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            OpenLoopsServiceCollectionExtensions.CreateExtensionsAiProfile(
+                options.ExtensionsAi),
+            client,
+            options.ExtensionsAi.ApprovedExternalTotalUnits);
+
+        var status = await OpenLoopsEndpoints.DescribeAssistantProviderAsync(
+            adapter,
+            options,
+            CancellationToken.None);
+
+        Assert.AreEqual("microsoft-extensions-ai", status.Selection);
+        Assert.AreEqual("selected-model", status.Model);
+        Assert.IsTrue(status.Ready);
+        Assert.Contains(
+            "selected external assistant",
+            status.Disclosure,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            "Wrong provider disclosure",
+            status.Disclosure,
+            StringComparison.Ordinal);
+    }
+
+    [TestMethod]
     public void ConcreteLocalClientFactoryAllowsOnlyLoopbackHttp()
     {
         using var client = ExtensionsAiAssistantAdapter.CreateLocalChatClient(Profile());
@@ -292,6 +450,40 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.ThrowsExactly<ArgumentException>(() =>
             ExtensionsAiAssistantAdapter.CreateLocalChatClient(
                 Profile() with { Endpoint = new("https://assistant.example.test/v1") }));
+    }
+
+    [TestMethod]
+    public void PreRegisteredClientIsOnlyRetainedForAnExplicitExternalProfile()
+    {
+        var localServices = new ServiceCollection();
+        localServices.AddLogging();
+        using var localClient = new RecordingChatClient();
+        localServices.AddSingleton<IChatClient>(localClient);
+        localServices.AddAndrejaOpenLoops(
+            ExtensionsConfiguration("http://127.0.0.1:11434/v1"),
+            new TestEnvironment());
+        using var localProvider = localServices.BuildServiceProvider();
+
+        Assert.AreNotSame(
+            localClient,
+            localProvider.GetRequiredService<IChatClient>());
+
+        var externalServices = new ServiceCollection();
+        externalServices.AddLogging();
+        using var externalClient = new RecordingChatClient();
+        externalServices.AddSingleton<IChatClient>(externalClient);
+        externalServices.AddAndrejaOpenLoops(
+            ExtensionsConfiguration(
+                "https://assistant.example.test/v1",
+                approvedExternalTotalUnits: 20_000),
+            new TestEnvironment());
+        using var externalProvider = externalServices.BuildServiceProvider();
+
+        Assert.AreSame(
+            externalClient,
+            externalProvider.GetRequiredService<IChatClient>());
+        Assert.IsInstanceOfType<ExtensionsAiAssistantAdapter>(
+            externalProvider.GetRequiredService<IAssistantProvider>());
     }
 
     [TestMethod]
@@ -333,6 +525,42 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.AreEqual("Earlier response", client.Messages[1].Text);
         Assert.AreEqual(ChatRole.Assistant, client.Messages[1].Role);
         Assert.AreEqual("Create a task.", client.Messages[2].Text);
+    }
+
+    [TestMethod]
+    public async Task ExternalStreamingFailureChargesTheReservedEnvelope()
+    {
+        using var client = new RecordingChatClient(
+            streamFactory: _ => StreamWithoutUsageAsync());
+        var profile = Profile() with
+        {
+            Endpoint = new("https://assistant.example.test/v1"),
+        };
+        var adapter = new ExtensionsAiAssistantAdapter(
+            profile,
+            client,
+            approvedExternalTotalUnits:
+                profile.MaximumInputUnits!.Value
+                + profile.MaximumOutputUnits!.Value);
+        await using var session = await adapter.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var updates = new List<AssistantStreamUpdate>();
+
+        await foreach (var update in session.CompleteStreamingAsync(
+            Request(),
+            CancellationToken.None))
+        {
+            updates.Add(update);
+        }
+
+        Assert.AreEqual("usage-unavailable", updates[^1].Failure?.Code);
+        await foreach (var _ in session.CompleteStreamingAsync(
+            Request() with { RequestId = Guid.CreateVersion7() },
+            CancellationToken.None))
+        {
+        }
+        Assert.AreEqual(1, client.ProviderCalls);
     }
 
     [TestMethod]
@@ -521,5 +749,53 @@ public sealed class ExtensionsAiAssistantAdapterTests
         public void Dispose()
         {
         }
+    }
+
+    private static async IAsyncEnumerable<ChatResponseUpdate> StreamWithoutUsageAsync()
+    {
+        yield return new(ChatRole.Assistant, "incomplete usage");
+        await Task.CompletedTask;
+    }
+
+    private static IConfiguration ExtensionsConfiguration(
+        string endpoint,
+        long approvedExternalTotalUnits = 0)
+    {
+        var prefix = $"{OpenLoopsOptions.SectionName}:ExtensionsAi";
+        return new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                [$"{AndrejaOperationsOptions.SectionName}:Database:Enabled"] = "false",
+                [$"{OpenLoopsOptions.SectionName}:Enabled"] = "true",
+                [$"{OpenLoopsOptions.SectionName}:PublicOrigin"] =
+                    "https://localhost:5001",
+                [$"{OpenLoopsOptions.SectionName}:AssistantProvider"] =
+                    "microsoft-extensions-ai",
+                [$"{prefix}:Endpoint"] = endpoint,
+                [$"{prefix}:Model"] = "policy-model",
+                [$"{prefix}:ProviderDisclosure"] =
+                    endpoint.StartsWith("https:", StringComparison.Ordinal)
+                        ? "The configured external provider receives task content."
+                        : "The operator-managed loopback provider receives task content.",
+                [$"{prefix}:RetentionDisclosure"] =
+                    endpoint.StartsWith("https:", StringComparison.Ordinal)
+                        ? "The configured provider retention policy was reviewed."
+                        : "Content remains on the operator-controlled host.",
+                [$"{prefix}:ApprovedExternalTotalUnits"] =
+                    approvedExternalTotalUnits.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
+            })
+            .Build();
+    }
+
+    private sealed class TestEnvironment : IWebHostEnvironment
+    {
+        public string ApplicationName { get; set; } = "Andreja.UnitTests";
+        public IFileProvider WebRootFileProvider { get; set; } = new NullFileProvider();
+        public string WebRootPath { get; set; } = string.Empty;
+        public string EnvironmentName { get; set; } = Environments.Development;
+        public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
+        public IFileProvider ContentRootFileProvider { get; set; } =
+            new PhysicalFileProvider(AppContext.BaseDirectory);
     }
 }

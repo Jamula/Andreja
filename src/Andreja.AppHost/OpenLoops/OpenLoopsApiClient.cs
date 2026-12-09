@@ -8,11 +8,14 @@ namespace Andreja.AppHost.OpenLoops;
 
 public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
 {
+    private static readonly TimeSpan DefaultStreamTimeout = TimeSpan.FromSeconds(30);
     private readonly HttpClient httpClient;
     private readonly AuthenticationStateProvider authenticationStateProvider;
     private readonly ICircuitDelegationTokenService tokenService;
     private string? antiforgeryToken;
     private string? antiforgeryCookie;
+
+    internal TimeSpan StreamTimeout { get; init; } = DefaultStreamTimeout;
 
     public OpenLoopsApiClient(
         HttpClient httpClient,
@@ -83,10 +86,10 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         antiforgeryToken ??= await GetAntiforgeryTokenAsync(cancellationToken);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken);
-        if (httpClient.Timeout != Timeout.InfiniteTimeSpan)
-        {
-            deadline.CancelAfter(httpClient.Timeout);
-        }
+        deadline.CancelAfter(
+            httpClient.Timeout == Timeout.InfiniteTimeSpan
+                ? StreamTimeout
+                : httpClient.Timeout);
 
         using var request = new HttpRequestMessage(
             HttpMethod.Post,

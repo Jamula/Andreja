@@ -32,44 +32,10 @@ public static class OpenLoopsEndpoints
             IAssistantProvider provider,
             IOptions<OpenLoopsOptions> options,
             CancellationToken cancellationToken) =>
-        {
-            var capabilities = await provider.GetCapabilitiesAsync(cancellationToken);
-            var deterministic = options.Value.AssistantProvider == "deterministic";
-            var extensionsAi = options.Value.AssistantProvider == "microsoft-extensions-ai";
-            var compatible = options.Value.OpenAiCompatible;
-            var configuredEndpointText = extensionsAi
-                ? options.Value.ExtensionsAi.Endpoint
-                : compatible.Endpoint;
-            var configuredEndpoint = Uri.TryCreate(
-                    configuredEndpointText,
-                    UriKind.Absolute,
-                    out var endpoint)
-                ? endpoint
-                : null;
-            var ready = deterministic
-                || extensionsAi
-                    && configuredEndpoint is not null
-                    && !string.IsNullOrWhiteSpace(options.Value.ExtensionsAi.Model)
-                    && (configuredEndpoint.IsLoopback
-                        || HasInitialExternalBudget(options.Value.ExtensionsAi)
-                            && HasExternalDisclosures(options.Value.ExtensionsAi))
-                || !extensionsAi
-                    && configuredEndpoint is not null
-                    && File.Exists(compatible.CredentialFile)
-                    && (configuredEndpoint.IsLoopback
-                        || HasInitialExternalBudget(compatible));
-            var disclosure = deterministic
-                ? "Local deterministic test provider; no content leaves this process."
-                : extensionsAi
-                    ? $"{options.Value.ExtensionsAi.ProviderDisclosure} Retention: {options.Value.ExtensionsAi.RetentionDisclosure}"
-                    : $"{compatible.ProviderDisclosure} Retention: {compatible.RetentionDisclosure}";
-            return Results.Ok(new AssistantProviderDto(
-                capabilities.Provider,
-                capabilities.Model,
-                options.Value.AssistantProvider,
-                ready,
-                disclosure));
-        });
+            Results.Ok(await DescribeAssistantProviderAsync(
+                provider,
+                options.Value,
+                cancellationToken)));
 
         group.MapGet("/tasks", async (
             HttpContext httpContext,
@@ -550,7 +516,8 @@ public static class OpenLoopsEndpoints
                 "Enter a task request between 1 and 500 characters.");
         }
 
-        if (request.History.Count > 20
+        if (request.History is null
+            || request.History.Count > 20
             || request.History.Any(turn =>
                 string.IsNullOrWhiteSpace(turn.Role)
                 || turn.Role is not ("user" or "assistant")
@@ -568,10 +535,63 @@ public static class OpenLoopsEndpoints
     private static AssistantMessage[] MapHistory(
         IReadOnlyList<AssistantTurnDto> history) =>
         history.Select(turn => new AssistantMessage(
-            string.Equals(turn.Role, "assistant", StringComparison.OrdinalIgnoreCase)
-                ? AssistantMessageRole.Assistant
-                : AssistantMessageRole.User,
+            turn.Role switch
+            {
+                "user" => AssistantMessageRole.User,
+                "assistant" => AssistantMessageRole.Assistant,
+                _ => throw new ArgumentException(
+                    "History role must be user or assistant.",
+                    nameof(history)),
+            },
             turn.Content)).ToArray();
+
+    internal static async ValueTask<AssistantProviderDto> DescribeAssistantProviderAsync(
+        IAssistantProvider provider,
+        OpenLoopsOptions options,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(provider);
+        ArgumentNullException.ThrowIfNull(options);
+
+        var capabilities = await provider
+            .GetCapabilitiesAsync(cancellationToken)
+            .ConfigureAwait(false);
+        var deterministic = options.AssistantProvider == "deterministic";
+        var extensionsAi = options.AssistantProvider == "microsoft-extensions-ai";
+        var compatible = options.OpenAiCompatible;
+        var configuredEndpointText = extensionsAi
+            ? options.ExtensionsAi.Endpoint
+            : compatible.Endpoint;
+        var configuredEndpoint = Uri.TryCreate(
+                configuredEndpointText,
+                UriKind.Absolute,
+                out var endpoint)
+            ? endpoint
+            : null;
+        var ready = deterministic
+            || extensionsAi
+                && configuredEndpoint is not null
+                && !string.IsNullOrWhiteSpace(options.ExtensionsAi.Model)
+                && (configuredEndpoint.IsLoopback
+                    || HasInitialExternalBudget(options.ExtensionsAi)
+                        && HasExternalDisclosures(options.ExtensionsAi))
+            || !extensionsAi
+                && configuredEndpoint is not null
+                && File.Exists(compatible.CredentialFile)
+                && (configuredEndpoint.IsLoopback
+                    || HasInitialExternalBudget(compatible));
+        var disclosure = deterministic
+            ? "Local deterministic test provider; no content leaves this process."
+            : extensionsAi
+                ? $"{options.ExtensionsAi.ProviderDisclosure} Retention: {options.ExtensionsAi.RetentionDisclosure}"
+                : $"{compatible.ProviderDisclosure} Retention: {compatible.RetentionDisclosure}";
+        return new(
+            capabilities.Provider,
+            capabilities.Model,
+            options.AssistantProvider,
+            ready,
+            disclosure);
+    }
 
     private static ApiErrorDto? ValidateMutation(long version, string? idempotencyKey) =>
         version < 1 || string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length is < 8 or > 128

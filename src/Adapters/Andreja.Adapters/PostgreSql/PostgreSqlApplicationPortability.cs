@@ -449,7 +449,7 @@ public static class PostgreSqlApplicationPortability
         return (output.ToArray(), count);
     }
 
-    private static string CreatePortableTaskJson(string record)
+    internal static string CreatePortableTaskJson(string record)
     {
         var root = JsonNode.Parse(record)?.AsObject()
             ?? throw new InvalidDataException("The task export row is invalid.");

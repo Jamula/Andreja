@@ -17,13 +17,7 @@ public sealed class OpenLoopsAssistantService(
         CancellationToken cancellationToken)
     {
         OpenLoopsPolicy.Require(context);
-        ArgumentException.ThrowIfNullOrWhiteSpace(message);
-        if (message.Trim().Length > 500)
-        {
-            throw new ArgumentOutOfRangeException(
-                nameof(message),
-                "Maximum length is 500.");
-        }
+        ValidateRequest(message, history);
 
         var manifest = await skillHost.ResolveManifestAsync(
             OpenLoopsSkill.Manifest.SkillId,
@@ -153,11 +147,7 @@ public sealed class OpenLoopsAssistantService(
         CancellationToken cancellationToken)
     {
         OpenLoopsPolicy.Require(context);
-        ArgumentException.ThrowIfNullOrWhiteSpace(message);
-        if (message.Trim().Length > 500)
-        {
-            throw new ArgumentOutOfRangeException(nameof(message), "Maximum length is 500.");
-        }
+        ValidateRequest(message, history);
 
         try
         {
@@ -253,6 +243,32 @@ public sealed class OpenLoopsAssistantService(
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
             return new(null, null, "cancelled");
+        }
+    }
+
+    private static void ValidateRequest(
+        string message,
+        IReadOnlyList<AssistantMessage>? history)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(message);
+        if (message.Trim().Length > 500)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(message),
+                "Maximum length is 500.");
+        }
+
+        if (history is not null
+            && (history.Count > 20
+                || history.Any(turn =>
+                    turn.Role is not (AssistantMessageRole.User
+                        or AssistantMessageRole.Assistant)
+                    || string.IsNullOrWhiteSpace(turn.Content)
+                    || turn.Content.Length > 2000)))
+        {
+            throw new ArgumentException(
+                "History must contain at most 20 user or assistant turns of 2,000 characters.",
+                nameof(history));
         }
     }
 }

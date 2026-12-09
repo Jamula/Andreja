@@ -113,6 +113,27 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                 or OpenLoopTaskStatus.WaitingFor);
     }
 
+    public Task<TaskMutationResult?> GetCompletionReplayAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateContext(context);
+        lock (gate)
+        {
+            return Replay(
+                context,
+                idempotencyKey,
+                OpenLoopTask.GetCompletionIntent(taskId, expectedVersion),
+                out var replay)
+                ? Task.FromResult<TaskMutationResult?>(replay)
+                : Task.FromResult<TaskMutationResult?>(null);
+        }
+    }
+
     public Task<TaskMutationResult> CompleteWithSuccessorAsync(
         TenantPrincipalContext context,
         Guid taskId,
@@ -126,7 +147,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         ValidateContext(context);
         lock (gate)
         {
-            var intent = $"complete:{taskId:D}";
+            var intent = OpenLoopTask.GetCompletionIntent(taskId, expectedVersion);
             if (Replay(context, idempotencyKey, intent, out var replay))
             {
                 return Task.FromResult(replay);
@@ -246,15 +267,83 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         CancellationToken cancellationToken = default)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        return MutateAsync(
-            context,
-            taskId,
-            expectedVersion,
-            idempotencyKey,
-            occurredAt,
-            "reopen",
-            task => task.Reopen(),
-            task => task.Status != OpenLoopTaskStatus.Open);
+        ValidateContext(context);
+        lock (gate)
+        {
+            var intent = $"reopen:{taskId:D}:{expectedVersion}";
+            if (Replay(context, idempotencyKey, intent, out var replay))
+            {
+                return Task.FromResult(replay);
+            }
+
+            if (!tasks.TryGetValue(taskId, out var task)
+                || task.TenantId != context.TenantId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.NotFound, null)));
+            }
+
+            if (task.OwnerPrincipalId != context.PrincipalId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Denied, null)));
+            }
+
+            if (task.Version != expectedVersion
+                || task.Status == OpenLoopTaskStatus.Open)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            OpenLoopTask? successor = null;
+            if (task.Status == OpenLoopTaskStatus.Completed
+                && OpenLoopTask.GetNextSuccessorIdentity(task) is { } identity
+                && tasks.TryGetValue(identity.TaskId, out successor)
+                && !OpenLoopTask.IsUnchangedSuccessor(task, successor, identity))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            task.Reopen();
+            if (successor is not null)
+            {
+                tasks.Remove(successor.Id);
+                auditEntries.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId.Value,
+                    context.PrincipalId.Value,
+                    successor.Id,
+                    "delete",
+                    "applied",
+                    "undo",
+                    context.PrincipalId.Value.ToString("D"),
+                    occurredAt));
+            }
+
+            return Task.FromResult(StoreAndAudit(
+                context,
+                idempotencyKey,
+                intent,
+                task,
+                "reopen",
+                "user",
+                context.PrincipalId.Value.ToString("D"),
+                occurredAt));
+        }
     }
 
     public Task<TaskMutationResult> WaitAsync(
@@ -351,7 +440,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         lock (gate)
         {
             var intent = operation == "complete"
-                ? $"complete:{taskId:D}"
+                ? OpenLoopTask.GetCompletionIntent(taskId, expectedVersion)
                 : $"{operation}:{taskId:D}:{expectedVersion}"
                     + (payloadDigest is null ? string.Empty : $":{payloadDigest}");
             if (Replay(context, idempotencyKey, intent, out var replay))

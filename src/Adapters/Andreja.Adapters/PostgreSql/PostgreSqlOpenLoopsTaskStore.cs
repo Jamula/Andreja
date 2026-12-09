@@ -113,6 +113,21 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             null,
             cancellationToken);
 
+    public Task<TaskMutationResult?> GetCompletionReplayAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureCurrentContext(context);
+        return FindReplayAsync(
+            context,
+            idempotencyKey,
+            OpenLoopTask.GetCompletionIntent(taskId, expectedVersion),
+            cancellationToken);
+    }
+
     public Task<TaskMutationResult> CompleteWithSuccessorAsync(
         TenantPrincipalContext context,
         Guid taskId,
@@ -133,8 +148,7 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             task => task.Status is OpenLoopTaskStatus.Open
                 or OpenLoopTaskStatus.WaitingFor,
             cancellationToken,
-            successor,
-            successor is null ? null : successor.Id.ToString("D"));
+            successor);
 
     public Task<TaskMutationResult> UpdateAsync(
         TenantPrincipalContext context,
@@ -174,7 +188,8 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             task => task.Reopen(),
             false,
             task => task.Status != OpenLoopTaskStatus.Open,
-            cancellationToken);
+            cancellationToken,
+            reverseRecurringSuccessor: true);
 
     public Task<TaskMutationResult> WaitAsync(
         TenantPrincipalContext context,
@@ -226,11 +241,12 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         Func<OpenLoopTask, bool> isApplicable,
         CancellationToken cancellationToken,
         OpenLoopTask? successor = null,
-        string? intentSuffix = null)
+        string? intentSuffix = null,
+        bool reverseRecurringSuccessor = false)
     {
         EnsureCurrentContext(context);
         var intent = operation == "complete"
-            ? $"complete:{taskId:D}"
+            ? OpenLoopTask.GetCompletionIntent(taskId, expectedVersion)
             : $"{operation}:{taskId:D}:{expectedVersion}"
                 + (intentSuffix is null ? string.Empty : $":{intentSuffix}");
         var replay = await FindReplayAsync(context, idempotencyKey, intent, cancellationToken)
@@ -290,6 +306,7 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         }
 
         var addSuccessor = false;
+        OpenLoopTask? successorToRemove = null;
         if (successor is not null)
         {
             var existing = await database.OpenLoopTasks
@@ -313,6 +330,31 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             addSuccessor = existing is null;
         }
 
+        if (reverseRecurringSuccessor
+            && task.Status == OpenLoopTaskStatus.Completed
+            && OpenLoopTask.GetNextSuccessorIdentity(task) is { } successorIdentity)
+        {
+            successorToRemove = await database.OpenLoopTasks
+                .SingleOrDefaultAsync(
+                    candidate => candidate.Id == successorIdentity.TaskId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (successorToRemove is not null
+                && !OpenLoopTask.IsUnchangedSuccessor(
+                    task,
+                    successorToRemove,
+                    successorIdentity))
+            {
+                return await SaveReceiptAsync(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    TaskMutationOutcome.Conflict,
+                    task,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         var transaction = await database.Database
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
@@ -332,6 +374,20 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                     successor.SourceKind,
                     successor.SourceReference,
                     successor.CreatedAt));
+            }
+            if (successorToRemove is not null)
+            {
+                database.OpenLoopTasks.Remove(successorToRemove);
+                database.OpenLoopTaskAudits.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId,
+                    context.PrincipalId,
+                    successorToRemove.Id,
+                    "delete",
+                    "applied",
+                    "undo",
+                    context.PrincipalId.Value.ToString("D"),
+                    occurredAt));
             }
             database.OpenLoopTaskAudits.Add(new(
                 Guid.CreateVersion7(),

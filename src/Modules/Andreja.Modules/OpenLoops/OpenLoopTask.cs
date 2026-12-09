@@ -7,6 +7,7 @@ namespace Andreja.Modules.OpenLoops;
 
 public sealed class OpenLoopTask
 {
+    public const int MaximumEncodedDetailsLength = 40000;
     private const string LegacyMetadataPrefix = "[andreja-task:";
     private const string MetadataPrefix = "[andreja-task.v2:";
     private const string MetadataFormat = "andreja-task.v2";
@@ -40,7 +41,10 @@ public sealed class OpenLoopTask
         TenantId = tenantId;
         OwnerPrincipalId = ownerPrincipalId;
         Title = NormalizeRequired(title, nameof(title), 200);
-        Details = NormalizeOptional(details, nameof(details), 4000);
+        Details = NormalizeOptional(
+            details,
+            nameof(details),
+            MaximumEncodedDetailsLength);
         DueAt = dueAt;
         SourceKind = NormalizeRequired(sourceKind, nameof(sourceKind), 32);
         SourceReference = NormalizeRequired(sourceReference, nameof(sourceReference), 200);
@@ -206,7 +210,7 @@ public sealed class OpenLoopTask
                     recurrence),
                 MetadataJson)));
         var encoded = $"{MetadataPrefix}{metadata}]";
-        return encoded.Length <= 4000
+        return encoded.Length <= MaximumEncodedDetailsLength
             ? encoded
             : throw new ArgumentOutOfRangeException(
                 nameof(details),
@@ -246,6 +250,53 @@ public sealed class OpenLoopTask
         return Convert.ToHexString(
             SHA256.HashData(Encoding.UTF8.GetBytes(
                 JsonSerializer.Serialize(payload, MetadataJson))));
+    }
+
+    public static string GetCompletionIntent(Guid taskId, long expectedVersion) =>
+        $"complete:{taskId:D}:{expectedVersion}";
+
+    public static TaskSuccessorIdentity? GetNextSuccessorIdentity(OpenLoopTask task)
+    {
+        ArgumentNullException.ThrowIfNull(task);
+        if (string.IsNullOrWhiteSpace(task.RecurrenceRule))
+        {
+            return null;
+        }
+
+        var seriesId = task.Recurrence?.SeriesId
+            ?? StableGuid(
+                $"series:{task.TenantId.Value:D}:{task.Id:D}:"
+                + $"{task.RecurrenceRule.Trim()}:"
+                + $"{task.DueAt?.UtcTicks.ToString(System.Globalization.CultureInfo.InvariantCulture)}")
+                .ToString("D");
+        var occurrenceNumber = (task.Recurrence?.OccurrenceNumber ?? 1) + 1;
+        var occurrenceId = $"{seriesId}:{occurrenceNumber}";
+        return new(
+            StableGuid($"occurrence:{occurrenceId}"),
+            $"recurrence:{occurrenceId}");
+    }
+
+    public static bool IsUnchangedSuccessor(
+        OpenLoopTask source,
+        OpenLoopTask successor,
+        TaskSuccessorIdentity identity)
+    {
+        ArgumentNullException.ThrowIfNull(source);
+        ArgumentNullException.ThrowIfNull(successor);
+        ArgumentNullException.ThrowIfNull(identity);
+        return successor.Id == identity.TaskId
+            && successor.TenantId == source.TenantId
+            && successor.OwnerPrincipalId == source.OwnerPrincipalId
+            && successor.Version == 1
+            && successor.Status == OpenLoopTaskStatus.Open
+            && string.Equals(
+                successor.SourceKind,
+                "recurrence",
+                StringComparison.Ordinal)
+            && string.Equals(
+                successor.SourceReference,
+                identity.SourceReference,
+                StringComparison.Ordinal);
     }
 
     public static bool HasSameCreationContent(OpenLoopTask left, OpenLoopTask right)
@@ -495,15 +546,33 @@ public sealed class OpenLoopTask
             return [];
         }
 
-        return tags
-            .Where(tag => !string.IsNullOrWhiteSpace(tag))
-            .Select(tag => tag.Trim().TrimStart('#').ToLowerInvariant())
-            .Where(tag => tag.Length is >= 1 and <= 32
-                && tag.All(character =>
-                    char.IsAsciiLetterOrDigit(character)
-                    || character is '-' or '_'))
+        var values = tags.ToArray();
+        if (values.Length > 12)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(tags),
+                "At most 12 tags can be stored on a task.");
+        }
+
+        return values
+            .Select(tag =>
+            {
+                if (tag is null)
+                {
+                    throw new ArgumentException("Tags cannot be null.", nameof(tags));
+                }
+
+                var normalized = tag.Trim().TrimStart('#').ToLowerInvariant();
+                if (normalized.Length is < 1 or > 32)
+                {
+                    throw new ArgumentOutOfRangeException(
+                        nameof(tags),
+                        "Tags must contain between 1 and 32 characters.");
+                }
+
+                return normalized;
+            })
             .Distinct(StringComparer.Ordinal)
-            .Take(12)
             .ToArray();
     }
 
@@ -552,6 +621,12 @@ public sealed class OpenLoopTask
             TimeSpan.Zero);
     }
 
+    private static Guid StableGuid(string value)
+    {
+        var bytes = SHA256.HashData(Encoding.UTF8.GetBytes(value));
+        return new(bytes[..16]);
+    }
+
     private sealed record TaskMetadataEnvelope(
         string Format,
         string? Details,
@@ -577,6 +652,10 @@ public sealed record TaskRecurrenceSnapshot(
     string RecurrenceRule,
     string? OccurrenceId,
     int? OccurrenceNumber);
+
+public sealed record TaskSuccessorIdentity(
+    Guid TaskId,
+    string SourceReference);
 
 public sealed record OpenLoopTaskSnapshot(
     Guid Id,

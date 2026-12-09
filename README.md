@@ -376,7 +376,9 @@ if ($LASTEXITCODE -ne 0) {
 }
 
 # Create and restore-test the backup, review the generated migration SQL, and
-# set the approved migration names before running this command.
+# set the approved migration names before running this command. This list is for
+# a fresh database; an existing deployment must list only its actual pending
+# migrations, in application order.
 $backupDumpPath = Read-Host `
   "Path to the restore-tested dump created by the backup runbook"
 if (-not (Test-Path -LiteralPath $backupDumpPath -PathType Leaf)) {

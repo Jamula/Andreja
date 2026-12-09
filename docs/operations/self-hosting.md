@@ -489,9 +489,11 @@ dotnet ef migrations script --idempotent `
 Get-FileHash .andreja\reviewed-migration.sql -Algorithm SHA256
 ```
 
-Keep PostgreSQL running, but do not start an unready app revision. Invoke the
-checked-in wrapper with the verified dump, reviewed SQL, database name, and exact
-pending migration IDs:
+Keep PostgreSQL running, but do not start an unready app revision. The approval
+list below is complete for a fresh database. For an existing deployment, replace
+it with only that database's actual pending migration IDs in application order.
+Invoke the checked-in wrapper with the verified dump, reviewed SQL, database name,
+and that exact list:
 
 ```powershell
 $approvedMigrations = @(
