@@ -414,7 +414,7 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == receipt.ProposalId, cancellationToken)
             .ConfigureAwait(false);
-        if (proposal is not null && !CanAccessStoredProposal(context, proposal))
+        if (proposal is not null && !CanReplayStoredProposal(context, proposal))
         {
             return new(ProposalTransitionOutcome.Denied, null);
         }
@@ -448,7 +448,7 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == receipt.ProposalId, cancellationToken)
             .ConfigureAwait(false);
-        if (proposal is not null && !CanAccessStoredProposal(context, proposal))
+        if (proposal is not null && !CanReplayStoredProposal(context, proposal))
         {
             return new(ProposalTransitionOutcome.Denied, null, null);
         }
@@ -576,6 +576,25 @@ public sealed class PostgreSqlProposalStore
         proposal.ActorAppUserId == context.AppUserId
         && proposal.ActorId == context.PrincipalId
         && CanAccessOperation(context, proposal.ToDomain());
+
+    private static bool CanReplayStoredProposal(
+        TenantPrincipalContext context,
+        ProposalRecord proposal) =>
+        proposal.ActorAppUserId == context.AppUserId
+        && proposal.ActorId == context.PrincipalId
+        && (CanAccessOperation(context, proposal.ToDomain())
+            || string.Equals(
+                context.Purpose,
+                OpenLoopsPolicy.Purpose,
+                StringComparison.Ordinal)
+            && string.Equals(
+                proposal.Purpose,
+                "CreateTask",
+                StringComparison.Ordinal)
+            && string.Equals(
+                proposal.Operation,
+                "create-task",
+                StringComparison.Ordinal));
 
     private static bool CanAccessOperation(
         TenantPrincipalContext context,
