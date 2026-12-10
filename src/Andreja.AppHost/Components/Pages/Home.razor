@@ -324,7 +324,7 @@
                             @if (task.DueAt is not null || !string.IsNullOrWhiteSpace(task.RecurrenceRule))
                             {
                                 <p class="task-meta">
-                                    @(task.DueAt is null ? "" : $"Due {task.DueAt.Value.ToLocalTime():g}")
+                                    @(task.DueAt is null ? "" : $"Due {ToDueDate(task.DueAt, BrowserTimeZoneId):d}")
                                     @(string.IsNullOrWhiteSpace(task.RecurrenceRule)
                                         ? ""
                                         : $" · {task.RecurrenceRule}")
@@ -642,11 +642,7 @@
     {
         await RunAsync(async () =>
         {
-            DateTimeOffset? dueAt = Manual.DueDate is { } dueDate
-                ? new DateTimeOffset(
-                    DateTime.SpecifyKind(dueDate, DateTimeKind.Unspecified),
-                    TimeSpan.Zero)
-                : (DateTimeOffset?)null;
+            var dueAt = ToDueAt(Manual.DueDate, BrowserTimeZoneId);
             TaskMutationOutcomeDto result;
             if (EditingTask is null)
             {
@@ -692,7 +688,7 @@
         EditingTask = task;
         Manual.Title = task.Title;
         Manual.Details = task.Details;
-        Manual.DueDate = task.DueAt?.UtcDateTime;
+        Manual.DueDate = ToDueDate(task.DueAt, BrowserTimeZoneId);
         Manual.Tags = string.Join(", ", task.Tags);
         Manual.RecurrenceRule = task.RecurrenceRule;
     }
@@ -831,6 +827,59 @@
                 .Distinct(StringComparer.OrdinalIgnoreCase)
                 .Take(12)
                 .ToArray();
+
+    internal static DateTimeOffset? ToDueAt(
+        DateTime? dueDate,
+        string? timeZoneId)
+    {
+        if (dueDate is null)
+        {
+            return null;
+        }
+
+        var localDate = DateTime.SpecifyKind(
+            dueDate.Value.Date,
+            DateTimeKind.Unspecified);
+        var utcDate = TimeZoneInfo.ConvertTimeToUtc(
+            localDate,
+            ResolveBrowserTimeZone(timeZoneId));
+        return new DateTimeOffset(utcDate, TimeSpan.Zero);
+    }
+
+    internal static DateTime? ToDueDate(
+        DateTimeOffset? dueAt,
+        string? timeZoneId)
+    {
+        if (dueAt is null)
+        {
+            return null;
+        }
+
+        var localDate = TimeZoneInfo.ConvertTime(
+            dueAt.Value,
+            ResolveBrowserTimeZone(timeZoneId));
+        return DateTime.SpecifyKind(
+            localDate.DateTime.Date,
+            DateTimeKind.Unspecified);
+    }
+
+    private static TimeZoneInfo ResolveBrowserTimeZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (Exception exception) when (
+            exception is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+    }
 
     private static string NewIdempotencyKey(string operation) =>
         $"{operation}-{Guid.CreateVersion7():N}";

@@ -302,7 +302,8 @@ loopback endpoint (`http://127.0.0.1:11434/v1` by default). Set a model and run 
 Ollama/Foundry Local-compatible service in the same network namespace. It sends a
 non-secret `local-loopback-only` key marker because the standard OpenAI client
 expects an authorization value; that marker is not a provider credential. The
-handler has cookies/default credentials and automatic redirects disabled.
+handler has proxy use, cookies/default credentials, and automatic redirects
+disabled.
 
 This local profile keeps `ApprovedExternalTotalUnits` at `0`, rejects non-loopback
 HTTP, enforces per-request input/output limits, emits only usage/result-class
@@ -504,6 +505,7 @@ $approvedMigrations = @(
   '20260824154149_DurableProposalConfirmation'
   '20260825004005_ApplicationPortability'
   '20261207040625_SplitPersistenceSchemas'
+  '20261208152225_ExpandOpenLoopsTaskDetails'
 )
 & scripts\operations\migrate-database.ps1 `
   -BackupDumpPath backups\postgres\andreja-<timestamp>.dump `

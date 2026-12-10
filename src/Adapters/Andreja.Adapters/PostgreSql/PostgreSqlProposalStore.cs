@@ -150,8 +150,7 @@ public sealed class PostgreSqlProposalStore
         ProposalTransitionRequest request,
         CancellationToken cancellationToken)
     {
-        var context = RequireCurrent(request.TenantId, request.ActorId, OpenLoopsPolicy.Purpose);
-        OpenLoopsPolicy.Require(context);
+        var context = RequireCurrent(request.TenantId, request.ActorId);
         ValidateIdempotencyKey(request.IdempotencyKey);
         if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
         {
@@ -177,7 +176,7 @@ public sealed class PostgreSqlProposalStore
             return new(ProposalTransitionOutcome.NotFound, null);
         }
 
-        if (proposal.ActorAppUserId != context.AppUserId)
+        if (!CanAccessStoredProposal(context, proposal))
         {
             return new(ProposalTransitionOutcome.Denied, null);
         }
@@ -267,7 +266,7 @@ public sealed class PostgreSqlProposalStore
                 return new(ProposalTransitionOutcome.NotFound, null, null);
             }
 
-            if (proposal.ActorAppUserId != context.AppUserId)
+            if (!CanAccessStoredProposal(context, proposal))
             {
                 await transaction.RollbackAsync(cancellationToken).ConfigureAwait(false);
                 return new(ProposalTransitionOutcome.Denied, null, null);
@@ -282,6 +281,15 @@ public sealed class PostgreSqlProposalStore
                 idempotencyKey,
                 occurredAt);
             var invalid = ValidateTransition(proposal, request);
+            if (invalid is null
+                && !string.Equals(
+                    proposal.Operation,
+                    "open-loops.create-task",
+                    StringComparison.Ordinal))
+            {
+                invalid = ProposalTransitionOutcome.Conflict;
+            }
+
             if (invalid is not null)
             {
                 if (invalid == ProposalTransitionOutcome.Expired
@@ -406,6 +414,11 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == receipt.ProposalId, cancellationToken)
             .ConfigureAwait(false);
+        if (proposal is not null && !CanAccessStoredProposal(context, proposal))
+        {
+            return new(ProposalTransitionOutcome.Denied, null);
+        }
+
         if (!string.Equals(receipt.Intent, intent, StringComparison.Ordinal))
         {
             return new(ProposalTransitionOutcome.Conflict, proposal?.ToDomain());
@@ -435,6 +448,11 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(candidate => candidate.Id == receipt.ProposalId, cancellationToken)
             .ConfigureAwait(false);
+        if (proposal is not null && !CanAccessStoredProposal(context, proposal))
+        {
+            return new(ProposalTransitionOutcome.Denied, null, null);
+        }
+
         OpenLoopTask? task = null;
         if (receipt.TaskId is Guid taskId)
         {
@@ -529,10 +547,8 @@ public sealed class PostgreSqlProposalStore
         Guid actorId,
         string purpose)
     {
-        var current = TenantPrincipalContext.Require(contextAccessor);
-        if (current.TenantId.Value != tenantId
-            || current.PrincipalId.Value != actorId
-            || !string.Equals(current.Purpose, purpose, StringComparison.Ordinal))
+        var current = RequireCurrent(tenantId, actorId);
+        if (!string.Equals(current.Purpose, purpose, StringComparison.Ordinal))
         {
             throw new IdentityAccessDeniedException(
                 "The proposal does not match the resolved request context.");
@@ -540,6 +556,26 @@ public sealed class PostgreSqlProposalStore
 
         return current;
     }
+
+    private TenantPrincipalContext RequireCurrent(Guid tenantId, Guid actorId)
+    {
+        var current = TenantPrincipalContext.Require(contextAccessor);
+        if (current.TenantId.Value != tenantId
+            || current.PrincipalId.Value != actorId)
+        {
+            throw new IdentityAccessDeniedException(
+                "The proposal does not match the resolved request context.");
+        }
+
+        return current;
+    }
+
+    private static bool CanAccessStoredProposal(
+        TenantPrincipalContext context,
+        ProposalRecord proposal) =>
+        proposal.ActorAppUserId == context.AppUserId
+        && proposal.ActorId == context.PrincipalId
+        && CanAccessOperation(context, proposal.ToDomain());
 
     private static bool CanAccessOperation(
         TenantPrincipalContext context,

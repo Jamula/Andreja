@@ -433,9 +433,12 @@ public sealed class OpenAiCompatibleTransport(
                 writer.WriteStartObject();
                 writer.WriteString(
                     "role",
-                    message.Role == AssistantMessageRole.Assistant
-                        ? "assistant"
-                        : "user");
+                    message.Role switch
+                    {
+                        AssistantMessageRole.System => "system",
+                        AssistantMessageRole.Assistant => "assistant",
+                        _ => "user",
+                    });
                 writer.WriteString("content", message.Content);
                 writer.WriteEndObject();
             }

@@ -1,4 +1,5 @@
 using Andreja.Platform.Contracts.OpenLoops;
+using Andreja.Modules.OpenLoops;
 using Ical.Net;
 using MimeKit;
 using NodaTime;
@@ -13,6 +14,7 @@ namespace Andreja.Adapters.OpenLoops;
 public sealed partial class LocalOpenLoopsImportParser
     : ILocalOpenLoopsImportParser
 {
+    private static readonly IcalRecurringTaskScheduler RecurrenceScheduler = new();
     private const int MaximumContentBytes = 1024 * 1024;
     private const int MaximumItems = 100;
     private const int MaximumTitleLength = 200;
@@ -47,7 +49,8 @@ public sealed partial class LocalOpenLoopsImportParser
                 sourceReference),
             ".ics" => ParseCalendar(
                 request.Content,
-                sourceReference),
+                sourceReference,
+                cancellationToken),
             ".eml" => await ParseEmailAsync(
                 request.Content,
                 sourceReference,
@@ -94,6 +97,12 @@ public sealed partial class LocalOpenLoopsImportParser
                 continue;
             }
 
+            if (entries.Count >= MaximumItems)
+            {
+                throw new InvalidDataException(
+                    $"The Markdown contains more than {MaximumItems} items.");
+            }
+
             entries.Add(Item(
                 StripMarkdown(line),
                 null,
@@ -109,7 +118,8 @@ public sealed partial class LocalOpenLoopsImportParser
 
     private static List<LocalOpenLoopsImportItem> ParseCalendar(
         ReadOnlyMemory<byte> content,
-        string sourceReference)
+        string sourceReference,
+        CancellationToken cancellationToken)
     {
         using var stream = new MemoryStream(
             content.ToArray(),
@@ -165,7 +175,8 @@ public sealed partial class LocalOpenLoopsImportParser
                 : CreateRecurrenceSchedule(
                     recurrence,
                     calendarStart,
-                    calendarEvent.DtStart);
+                    calendarEvent.DtStart,
+                    cancellationToken);
             var eventReference = string.IsNullOrWhiteSpace(calendarEvent.Uid)
                 ? entries.Count.ToString(CultureInfo.InvariantCulture)
                 : Convert.ToHexString(
@@ -282,7 +293,8 @@ public sealed partial class LocalOpenLoopsImportParser
     private static RecurringTaskSchedule CreateRecurrenceSchedule(
         string recurrenceRule,
         DateTimeOffset? seriesStartAt,
-        Ical.Net.DataTypes.CalDateTime? start)
+        Ical.Net.DataTypes.CalDateTime? start,
+        CancellationToken cancellationToken)
     {
         if (seriesStartAt is not { } resolvedStart || start is null)
         {
@@ -309,7 +321,22 @@ public sealed partial class LocalOpenLoopsImportParser
                 "A recurring iCalendar event must use a known IANA timezone.");
         }
 
-        return new(recurrenceRule, resolvedStart, timeZoneId);
+        var schedule = new RecurringTaskSchedule(
+            recurrenceRule,
+            resolvedStart,
+            timeZoneId);
+        try
+        {
+            RecurrenceScheduler.ValidateRecurrence(schedule, cancellationToken);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException(
+                "An iCalendar event recurrence schedule is invalid.",
+                exception);
+        }
+
+        return schedule;
     }
 
     private static LocalOpenLoopsImportItem Item(
@@ -320,22 +347,31 @@ public sealed partial class LocalOpenLoopsImportParser
         string? recurrenceRule,
         string sourceKind,
         string sourceReference,
-        RecurringTaskSchedule? recurrence = null) =>
-        new(
+        RecurringTaskSchedule? recurrence = null)
+    {
+        string[] normalizedTags;
+        try
+        {
+            normalizedTags = OpenLoopTask.NormalizeTags(tags);
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException(
+                "An imported item's tags are invalid.",
+                exception);
+        }
+
+        return new(
             Normalize(title, MaximumTitleLength)
                 ?? throw new InvalidDataException("An imported item needs a title."),
             Normalize(details, MaximumDetailsLength),
             dueAt,
-            tags
-                .Where(tag => !string.IsNullOrWhiteSpace(tag))
-                .Select(tag => tag.Trim().ToLowerInvariant())
-                .Distinct(StringComparer.Ordinal)
-                .Take(12)
-                .ToArray(),
+            normalizedTags,
             recurrenceRule,
             sourceKind,
             sourceReference,
             recurrence);
+    }
 
     private static string StrictUtf8(ReadOnlySpan<byte> bytes)
     {

@@ -1,6 +1,7 @@
 using Docker.DotNet;
 using DotNet.Testcontainers.Builders;
 using DotNet.Testcontainers.Configurations;
+using DotNet.Testcontainers.Images;
 using Npgsql;
 using Testcontainers.PostgreSql;
 
@@ -11,6 +12,8 @@ public static class PostgreSqlTestDatabase
 {
     internal const string ApprovedImage =
         "postgres:17.6-bookworm@sha256:f3bd19c606e442c3d7bdfa8002e03fe260a1023351e0ea4598032022b68dd6e3";
+    internal const string ApprovedResourceReaperImage =
+        "testcontainers/ryuk:0.14.0@sha256:7c1a8a9a47c780ed0f983770a662f80deb115d95cce3e2daa3d12115b8cd28f0";
 
     private static PostgreSqlContainer? container;
     private static string? injectedConnectionString;
@@ -26,7 +29,9 @@ public static class PostgreSqlTestDatabase
             return;
         }
 
-        TestcontainersSettings.ResourceReaperEnabled = false;
+        TestcontainersSettings.ResourceReaperEnabled = true;
+        TestcontainersSettings.ResourceReaperImage =
+            new DockerImage(ApprovedResourceReaperImage);
         var suffix = Guid.NewGuid().ToString("N")[..12];
         var password = Convert.ToBase64String(
             System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));

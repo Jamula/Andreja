@@ -152,8 +152,15 @@ try {
     [IO.Directory]::CreateDirectory($workRoot) | Out-Null
     Set-OwnerOnlyDirectory -Path $workRoot
     [IO.Directory]::CreateDirectory($keyTarget) | Out-Null
-    Copy-Item -LiteralPath $resolvedDump -Destination (Join-Path $archiveRoot 'postgres.dump')
-    "$actualDumpHash  postgres.dump" |
+    $stagedDump = Join-Path $archiveRoot 'postgres.dump'
+    Copy-Item -LiteralPath $resolvedDump -Destination $stagedDump
+    $stagedDumpHash = (Get-FileHash `
+        -LiteralPath $stagedDump `
+        -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($stagedDumpHash -ne $actualDumpHash) {
+        throw 'The staged PostgreSQL dump checksum does not match.'
+    }
+    "$stagedDumpHash  postgres.dump" |
         Set-Content -LiteralPath (Join-Path $archiveRoot 'postgres.dump.sha256') `
             -Encoding ascii
     $keyEntries | Copy-Item -Destination $keyTarget -Recurse -Force

@@ -363,6 +363,11 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             mutation(task);
             if (successor is not null && addSuccessor)
             {
+                successor = OpenLoopTask.FromSnapshot(
+                    successor.Snapshot() with
+                    {
+                        Version = OpenLoopTask.GetSuccessorVersion(task),
+                    });
                 database.OpenLoopTasks.Add(successor);
                 database.OpenLoopTaskAudits.Add(new(
                     Guid.CreateVersion7(),
@@ -377,6 +382,9 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             }
             if (successorToRemove is not null)
             {
+                await DetachTaskReceiptsAsync(
+                    successorToRemove.Id,
+                    cancellationToken).ConfigureAwait(false);
                 database.OpenLoopTasks.Remove(successorToRemove);
                 database.OpenLoopTaskAudits.Add(new(
                     Guid.CreateVersion7(),
@@ -405,10 +413,12 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 idempotencyKey,
                 intent,
                 TaskMutationOutcome.Applied,
-                task.Id,
-                task.Version));
+                delete ? null : task.Id,
+                delete ? null : task.Version));
             if (delete)
             {
+                await DetachTaskReceiptsAsync(task.Id, cancellationToken)
+                    .ConfigureAwait(false);
                 var proposals = await database.Proposals
                     .Where(proposal => proposal.ActiveTaskId == task.Id)
                     .ToArrayAsync(cancellationToken)
@@ -453,6 +463,20 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                     cancellationToken).ConfigureAwait(false);
                 return concurrent ?? new(TaskMutationOutcome.Conflict, null);
             }
+        }
+    }
+
+    private async Task DetachTaskReceiptsAsync(
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
+        var receipts = await database.OpenLoopTaskReceipts
+            .Where(receipt => receipt.TaskId == taskId)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var receipt in receipts)
+        {
+            receipt.DetachTask();
         }
     }
 

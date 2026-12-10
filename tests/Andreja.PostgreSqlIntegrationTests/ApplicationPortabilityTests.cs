@@ -19,8 +19,6 @@ public sealed class ApplicationPortabilityTests
 {
     private static readonly string[] ExpectedReauthorizationProviderReferences =
         ["https://issuer.example/realm-a", "https://issuer.example/realm-b"];
-    private static readonly string[] ExpectedRecurringTags = ["operations", "weekly"];
-    private static readonly string[] ExpectedLiteralMarkerTags = ["trusted"];
 
     private string adminConnectionString = string.Empty;
     private string sourceConnectionString = string.Empty;
@@ -353,9 +351,10 @@ public sealed class ApplicationPortabilityTests
     }
 
     [TestMethod]
-    public async Task ExportImportRoundTripPreservesTaggedRecurringTaskMetadata()
+    public async Task ExportImportRoundTripUsesV1DetailsWithinLegacyStorageLimit()
     {
         var dueAt = new DateTimeOffset(2026, 12, 15, 8, 0, 0, TimeSpan.Zero);
+        var visibleDetails = new string('x', 3600);
         var recurrence = new TaskRecurrenceSnapshot(
             Guid.CreateVersion7().ToString("D"),
             dueAt,
@@ -364,10 +363,11 @@ public sealed class ApplicationPortabilityTests
             "occurrence-1",
             1);
         var details = OpenLoopTask.EncodeDetails(
-            "Bring the tagged recurring task forward.",
+            visibleDetails,
             ["operations", "weekly"],
             recurrence.RecurrenceRule,
             recurrence);
+        Assert.IsTrue(details!.Length > 4000);
         var tenant = await SeedPortableTenantAsync(
             "PORTABLE-RECURRENCE",
             "Tagged recurring task",
@@ -383,6 +383,26 @@ public sealed class ApplicationPortabilityTests
                 archive,
                 key,
                 "recurrence-round-trip");
+            string? schemaVersion = null;
+            string? archivedDetails = null;
+            await RewriteAuthenticatedArchiveAsync(
+                archive,
+                key,
+                files =>
+                {
+                    schemaVersion = ParseObject(files["manifest.json"])["schemaVersion"]!
+                        .GetValue<string>();
+                    archivedDetails = ParseRecords(files["records.ndjson"])
+                        .Single(record => record["type"]!.GetValue<string>() == "task")
+                        ["value"]!["Details"]!
+                        .GetValue<string>();
+                });
+            Assert.AreEqual("1.0.0", schemaVersion);
+            Assert.AreEqual(visibleDetails, archivedDetails);
+            Assert.IsLessThanOrEqualTo(4000, archivedDetails!.Length);
+            await ExecuteAsync(
+                targetConnectionString,
+                """ALTER TABLE open_loops.tasks ALTER COLUMN "Details" TYPE character varying(4000)""");
             await PostgreSqlApplicationPortability.ImportAsync(
                 targetConnectionString,
                 archive,
@@ -391,14 +411,11 @@ public sealed class ApplicationPortabilityTests
                 exported.ExportId);
 
             var restored = await ReadPortableTaskAsync(tenant);
-            Assert.AreEqual(details, restored.Details);
-            Assert.AreEqual("Bring the tagged recurring task forward.", restored.DisplayDetails);
-            CollectionAssert.AreEqual(
-                ExpectedRecurringTags,
-                restored.Tags.ToArray());
-            Assert.AreEqual(recurrence.RecurrenceRule, restored.RecurrenceRule);
-            Assert.AreEqual(recurrence, restored.Recurrence);
-            Assert.IsNotNull(OpenLoopTask.GetNextSuccessorIdentity(restored));
+            Assert.AreEqual(visibleDetails, restored.Details);
+            Assert.AreEqual(visibleDetails, restored.DisplayDetails);
+            Assert.IsEmpty(restored.Tags);
+            Assert.IsNull(restored.RecurrenceRule);
+            Assert.IsNull(restored.Recurrence);
         }
         finally
         {
@@ -408,7 +425,7 @@ public sealed class ApplicationPortabilityTests
     }
 
     [TestMethod]
-    public async Task ExportImportRoundTripDoesNotInterpretLiteralTaskMetadataMarker()
+    public async Task ExportImportRoundTripTreatsMarkerLikeV1DetailsAsLiteralNotes()
     {
         var literalMarker = OpenLoopTask.EncodeDetails(
             "This is literal note text.",
@@ -449,11 +466,10 @@ public sealed class ApplicationPortabilityTests
                 exported.ExportId);
 
             var restored = await ReadPortableTaskAsync(tenant);
-            Assert.AreEqual(details, restored.Details);
             Assert.AreEqual(literalMarker, restored.DisplayDetails);
-            CollectionAssert.AreEqual(ExpectedLiteralMarkerTags, restored.Tags.ToArray());
-            Assert.AreEqual(recurrence.RecurrenceRule, restored.RecurrenceRule);
-            Assert.AreEqual(recurrence, restored.Recurrence);
+            Assert.IsEmpty(restored.Tags);
+            Assert.IsNull(restored.RecurrenceRule);
+            Assert.IsNull(restored.Recurrence);
         }
         finally
         {

@@ -210,6 +210,11 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             if (successor is not null
                 && !tasks.ContainsKey(successor.Id))
             {
+                successor = OpenLoopTask.FromSnapshot(
+                    successor.Snapshot() with
+                    {
+                        Version = OpenLoopTask.GetSuccessorVersion(task),
+                    });
                 tasks.Add(successor.Id, successor);
                 auditEntries.Add(new(
                     Guid.CreateVersion7(),
@@ -322,6 +327,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             if (successor is not null)
             {
                 tasks.Remove(successor.Id);
+                DetachTaskReceipts(successor.Id);
                 auditEntries.Add(new(
                     Guid.CreateVersion7(),
                     context.TenantId.Value,
@@ -413,6 +419,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             }
 
             tasks.Remove(taskId);
+            DetachTaskReceipts(taskId);
             return Task.FromResult(StoreAndAudit(
                 context,
                 idempotencyKey,
@@ -421,7 +428,8 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                 "delete",
                 "user",
                 context.PrincipalId.Value.ToString("D"),
-                occurredAt));
+                occurredAt,
+                retainTaskReference: false));
         }
     }
 
@@ -520,13 +528,17 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         string operation,
         string sourceKind,
         string sourceReference,
-        DateTimeOffset occurredAt)
+        DateTimeOffset occurredAt,
+        bool retainTaskReference = true)
     {
-        var result = StoreReceipt(
+        var applied = new TaskMutationResult(TaskMutationOutcome.Applied, task);
+        var stored = StoreReceipt(
             context,
             idempotencyKey,
             intent,
-            new(TaskMutationOutcome.Applied, task));
+            retainTaskReference
+                ? applied
+                : applied with { Task = null });
         auditEntries.Add(new(
             Guid.CreateVersion7(),
             context.TenantId.Value,
@@ -537,7 +549,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             sourceKind,
             sourceReference,
             occurredAt));
-        return result;
+        return retainTaskReference ? stored : applied;
     }
 
     private TaskMutationResult StoreReceipt(
@@ -558,6 +570,22 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                 });
         return receipts[
             (context.TenantId.Value, context.PrincipalId.Value, idempotencyKey)].Result;
+    }
+
+    private void DetachTaskReceipts(Guid taskId)
+    {
+        var matching = receipts
+            .Where(pair => pair.Value.Result.Task?.Id == taskId)
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in matching)
+        {
+            var receipt = receipts[key];
+            receipts[key] = receipt with
+            {
+                Result = receipt.Result with { Task = null },
+            };
+        }
     }
 
     private static void ValidateContext(TenantPrincipalContext context)

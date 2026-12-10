@@ -53,7 +53,7 @@ public sealed class LocalOpenLoopsImportParserTests
                 DTSTART;TZID=America/Los_Angeles:20260315T090000
                 SUMMARY:Quarterly review
                 DESCRIPTION:Review local evidence.
-                CATEGORIES:work,quarterly
+                CATEGORIES:#work,quarterly
                 RRULE:FREQ=MONTHLY;COUNT=3
                 END:VEVENT
                 END:VCALENDAR
@@ -116,6 +116,66 @@ public sealed class LocalOpenLoopsImportParserTests
         await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
             await parser.ParseAsync(
                 attached,
+                CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task MarkdownRejectsItemCountWhileParsing()
+    {
+        var content = string.Join(
+            "\n",
+            Enumerable.Range(1, 101).Select(index => $"- Item {index}"));
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await parser.ParseAsync(
+                Request("too-many.md", content),
+                CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task ICalendarRejectsAmbiguousGeneratedRecurrence()
+    {
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await parser.ParseAsync(
+                Request(
+                    "ambiguous-recurrence.ics",
+                    """
+                    BEGIN:VCALENDAR
+                    VERSION:2.0
+                    PRODID:-//Andreja Tests//EN
+                    BEGIN:VEVENT
+                    UID:ambiguous-recurrence
+                    DTSTART;TZID=America/Los_Angeles:20261031T013000
+                    SUMMARY:Ambiguous recurrence
+                    RRULE:FREQ=DAILY;COUNT=3
+                    END:VEVENT
+                    END:VCALENDAR
+                    """),
+                CancellationToken.None));
+    }
+
+    [TestMethod]
+    [DataRow("#")]
+    [DataRow("abcdefghijklmnopqrstuvwxyz1234567")]
+    public async Task ICalendarRejectsCategoriesInvalidAfterDomainNormalization(
+        string category)
+    {
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(async () =>
+            await parser.ParseAsync(
+                Request(
+                    "invalid-category.ics",
+                    $"""
+                    BEGIN:VCALENDAR
+                    VERSION:2.0
+                    PRODID:-//Andreja Tests//EN
+                    BEGIN:VEVENT
+                    UID:invalid-category
+                    DTSTART:20260315T090000Z
+                    SUMMARY:Invalid category
+                    CATEGORIES:{category}
+                    END:VEVENT
+                    END:VCALENDAR
+                    """),
                 CancellationToken.None));
     }
 

@@ -66,6 +66,7 @@ public sealed partial class ExtensionsAiAssistantAdapter(
             AllowAutoRedirect = false,
             UseCookies = false,
             UseDefaultCredentials = false,
+            UseProxy = false,
         };
     }
 

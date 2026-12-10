@@ -19,9 +19,10 @@ idempotent, and audited.
 The page shows the assistant provider and model selected by the self-host operator,
 whether it is ready, who receives submitted content, and the operator-recorded
 retention disclosure. The deterministic provider is local, offline, and ready by
-default. A configured `openai-compatible` profile sends only the current request and
-the exact typed tool schema to its one allowlisted endpoint. It does not send the
-credential in the JSON body or expose it to the skill.
+default. A configured `openai-compatible` profile sends the current request, up to
+20 prior user or assistant conversation turns (2,000 characters each), and the exact
+typed tool schema to its one allowlisted endpoint. It does not send the credential
+in the JSON body or expose it to the skill.
 
 The assistant is allowed to call only the versioned
 `open-loops.propose-task` tool. Preparing or dismissing a proposal does not create

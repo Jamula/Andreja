@@ -17,6 +17,13 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
 
     internal TimeSpan StreamTimeout { get; init; } = DefaultStreamTimeout;
 
+    internal TimeSpan RequestTimeout => httpClient.Timeout;
+
+    internal TimeSpan EffectiveStreamTimeout =>
+        RequestTimeout == Timeout.InfiniteTimeSpan
+            ? StreamTimeout
+            : RequestTimeout;
+
     public OpenLoopsApiClient(
         HttpClient httpClient,
         AuthenticationStateProvider authenticationStateProvider,
@@ -86,10 +93,7 @@ public sealed class OpenLoopsApiClient : IOpenLoopsApiClient, IDisposable
         antiforgeryToken ??= await GetAntiforgeryTokenAsync(cancellationToken);
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(
             cancellationToken);
-        deadline.CancelAfter(
-            httpClient.Timeout == Timeout.InfiniteTimeSpan
-                ? StreamTimeout
-                : httpClient.Timeout);
+        deadline.CancelAfter(EffectiveStreamTimeout);
 
         using var request = new HttpRequestMessage(
             HttpMethod.Post,

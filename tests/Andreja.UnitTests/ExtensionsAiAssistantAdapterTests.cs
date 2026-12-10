@@ -8,6 +8,7 @@ using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
 using Microsoft.Extensions.AI;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.FileProviders;
@@ -329,6 +330,7 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.IsFalse(handler.AllowAutoRedirect);
         Assert.IsFalse(handler.UseCookies);
         Assert.IsFalse(handler.UseDefaultCredentials);
+        Assert.IsFalse(handler.UseProxy);
     }
 
     [TestMethod]
@@ -368,6 +370,24 @@ public sealed class ExtensionsAiAssistantAdapterTests
                         "Review the configured provider retention policy before use.",
                     ApprovedExternalTotalUnits =
                         external.MaximumInputUnits + external.MaximumOutputUnits,
+                }));
+        Assert.IsTrue(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(
+                new()
+                {
+                    Endpoint = "https://localhost:11434/v1",
+                    Model = "local-model",
+                    ProviderDisclosure = "The configured HTTPS client receives task content.",
+                    RetentionDisclosure = "The provider retention policy was reviewed.",
+                }));
+        Assert.IsFalse(
+            OpenLoopsServiceCollectionExtensions.IsValidExtensionsAiConfiguration(
+                new()
+                {
+                    Endpoint = "ftp://127.0.0.1/v1",
+                    Model = "local-model",
+                    ProviderDisclosure = "Local provider.",
+                    RetentionDisclosure = "Local retention.",
                 }));
     }
 
@@ -484,6 +504,68 @@ public sealed class ExtensionsAiAssistantAdapterTests
             externalProvider.GetRequiredService<IChatClient>());
         Assert.IsInstanceOfType<ExtensionsAiAssistantAdapter>(
             externalProvider.GetRequiredService<IAssistantProvider>());
+
+        var loopbackHttpsServices = new ServiceCollection();
+        loopbackHttpsServices.AddLogging();
+        using var loopbackHttpsClient = new RecordingChatClient();
+        loopbackHttpsServices.AddSingleton<IChatClient>(loopbackHttpsClient);
+        loopbackHttpsServices.AddAndrejaOpenLoops(
+            ExtensionsConfiguration("https://localhost:11434/v1"),
+            new TestEnvironment());
+        using var loopbackHttpsProvider = loopbackHttpsServices.BuildServiceProvider();
+
+        Assert.AreSame(
+            loopbackHttpsClient,
+            loopbackHttpsProvider.GetRequiredService<IChatClient>());
+
+        var missingLoopbackHttpsClient = new ServiceCollection();
+        missingLoopbackHttpsClient.AddLogging();
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            missingLoopbackHttpsClient.AddAndrejaOpenLoops(
+                ExtensionsConfiguration("https://localhost:11434/v1"),
+                new TestEnvironment()));
+    }
+
+    [TestMethod]
+    public void ApiClientTimeoutFollowsTheSelectedProviderPolicy()
+    {
+        var openAiOptions = new OpenLoopsOptions
+        {
+            AssistantProvider = "openai-compatible",
+            OpenAiCompatible = new() { TimeoutSeconds = 173 },
+        };
+        var extensionsAiOptions = new OpenLoopsOptions
+        {
+            AssistantProvider = "microsoft-extensions-ai",
+            ExtensionsAi = new() { TimeoutSeconds = 281 },
+        };
+
+        Assert.AreEqual(
+            TimeSpan.FromSeconds(173),
+            OpenLoopsServiceCollectionExtensions.GetApiClientTimeout(openAiOptions));
+        Assert.AreEqual(
+            TimeSpan.FromSeconds(281),
+            OpenLoopsServiceCollectionExtensions.GetApiClientTimeout(extensionsAiOptions));
+        Assert.AreEqual(
+            TimeSpan.FromSeconds(30),
+            OpenLoopsServiceCollectionExtensions.GetApiClientTimeout(
+                new OpenLoopsOptions()));
+
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddAndrejaOpenLoops(
+            ExtensionsConfiguration(
+                "http://127.0.0.1:11434/v1",
+                timeoutSeconds: 287),
+            new TestEnvironment());
+        services.AddScoped<AuthenticationStateProvider, TestAuthenticationStateProvider>();
+        using var provider = services.BuildServiceProvider();
+        using var scope = provider.CreateScope();
+        var apiClient = Assert.IsInstanceOfType<OpenLoopsApiClient>(
+            scope.ServiceProvider.GetRequiredService<IOpenLoopsApiClient>());
+
+        Assert.AreEqual(TimeSpan.FromSeconds(287), apiClient.RequestTimeout);
+        Assert.AreEqual(TimeSpan.FromSeconds(287), apiClient.EffectiveStreamTimeout);
     }
 
     [TestMethod]
@@ -555,11 +637,17 @@ public sealed class ExtensionsAiAssistantAdapterTests
         }
 
         Assert.AreEqual("usage-unavailable", updates[^1].Failure?.Code);
-        await foreach (var _ in session.CompleteStreamingAsync(
+        var blockedUpdates = new List<AssistantStreamUpdate>();
+        await foreach (var update in session.CompleteStreamingAsync(
             Request() with { RequestId = Guid.CreateVersion7() },
             CancellationToken.None))
         {
+            blockedUpdates.Add(update);
         }
+        Assert.HasCount(1, blockedUpdates);
+        Assert.AreEqual(
+            "external-usage-budget-exhausted",
+            blockedUpdates[0].Failure?.Code);
         Assert.AreEqual(1, client.ProviderCalls);
     }
 
@@ -759,7 +847,8 @@ public sealed class ExtensionsAiAssistantAdapterTests
 
     private static IConfiguration ExtensionsConfiguration(
         string endpoint,
-        long approvedExternalTotalUnits = 0)
+        long approvedExternalTotalUnits = 0,
+        int timeoutSeconds = 30)
     {
         var prefix = $"{OpenLoopsOptions.SectionName}:ExtensionsAi";
         return new ConfigurationBuilder()
@@ -773,6 +862,9 @@ public sealed class ExtensionsAiAssistantAdapterTests
                     "microsoft-extensions-ai",
                 [$"{prefix}:Endpoint"] = endpoint,
                 [$"{prefix}:Model"] = "policy-model",
+                [$"{prefix}:TimeoutSeconds"] =
+                    timeoutSeconds.ToString(
+                        System.Globalization.CultureInfo.InvariantCulture),
                 [$"{prefix}:ProviderDisclosure"] =
                     endpoint.StartsWith("https:", StringComparison.Ordinal)
                         ? "The configured external provider receives task content."
@@ -797,5 +889,14 @@ public sealed class ExtensionsAiAssistantAdapterTests
         public string ContentRootPath { get; set; } = AppContext.BaseDirectory;
         public IFileProvider ContentRootFileProvider { get; set; } =
             new PhysicalFileProvider(AppContext.BaseDirectory);
+    }
+
+    private sealed class TestAuthenticationStateProvider
+        : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new AuthenticationState(
+                new System.Security.Claims.ClaimsPrincipal(
+                    new System.Security.Claims.ClaimsIdentity())));
     }
 }

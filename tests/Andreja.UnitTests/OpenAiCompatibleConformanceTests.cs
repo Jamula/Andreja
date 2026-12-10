@@ -67,7 +67,7 @@ public sealed class OpenAiCompatibleConformanceTests
     }
 
     [TestMethod]
-    public async Task SerializesConversationHistoryBeforeTheCurrentMessage()
+    public async Task SerializesConversationHistoryRolesBeforeTheCurrentMessage()
     {
         await using var server = await ConformanceServer.StartAsync(async (context, _) =>
         {
@@ -77,15 +77,19 @@ public sealed class OpenAiCompatibleConformanceTests
                 .Deserialize<JsonElement>(body)
                 .GetProperty("messages");
 
-            Assert.AreEqual(3, messages.GetArrayLength());
-            Assert.AreEqual("user", messages[0].GetProperty("role").GetString());
-            Assert.AreEqual("Earlier request", messages[0].GetProperty("content").GetString());
-            Assert.AreEqual("assistant", messages[1].GetProperty("role").GetString());
-            Assert.AreEqual("Earlier response", messages[1].GetProperty("content").GetString());
-            Assert.AreEqual("user", messages[2].GetProperty("role").GetString());
+            Assert.AreEqual(4, messages.GetArrayLength());
+            Assert.AreEqual("system", messages[0].GetProperty("role").GetString());
+            Assert.AreEqual(
+                "Server-provided instructions",
+                messages[0].GetProperty("content").GetString());
+            Assert.AreEqual("user", messages[1].GetProperty("role").GetString());
+            Assert.AreEqual("Earlier request", messages[1].GetProperty("content").GetString());
+            Assert.AreEqual("assistant", messages[2].GetProperty("role").GetString());
+            Assert.AreEqual("Earlier response", messages[2].GetProperty("content").GetString());
+            Assert.AreEqual("user", messages[3].GetProperty("role").GetString());
             Assert.AreEqual(
                 "Prepare a task proposal.",
-                messages[2].GetProperty("content").GetString());
+                messages[3].GetProperty("content").GetString());
 
             await WriteCompletionAsync(
                 context,
@@ -105,6 +109,7 @@ public sealed class OpenAiCompatibleConformanceTests
             {
                 History =
                 [
+                    new(AssistantMessageRole.System, "Server-provided instructions"),
                     new(AssistantMessageRole.User, "Earlier request"),
                     new(AssistantMessageRole.Assistant, "Earlier response"),
                 ],

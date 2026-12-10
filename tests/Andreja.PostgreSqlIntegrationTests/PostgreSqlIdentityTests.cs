@@ -796,6 +796,100 @@ public sealed class PostgreSqlIdentityTests
     }
 
     [TestMethod]
+    public async Task RecurringUndoDetachesReceiptsAndAdvancesSuccessorIncarnation()
+    {
+        var identity = await SeedTenantAsync("RECURRING-INCARNATION");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var taskId = Guid.CreateVersion7();
+
+        await using var scope = CreateScope(context);
+        var application = scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+        var store = scope.ServiceProvider.GetRequiredService<IOpenLoopsTaskStore>();
+        var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+        var created = await application.CreateManualAsync(
+            context,
+            taskId,
+            new(
+                "Original recurring task",
+                "Original notes.",
+                new DateTimeOffset(2026, 9, 1, 9, 0, 0, TimeSpan.Zero),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=3"),
+            "incarnation-pg-create");
+        var original = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        var completed = await application.CompleteAsync(
+            context,
+            original.Id,
+            original.Version,
+            "incarnation-pg-complete-1");
+        var firstSuccessor = (await application.ListAsync(context))
+            .Single(task => task.Id != original.Id);
+        var staleVersion = firstSuccessor.Version;
+        var staleReceipt = await store.UpdateAsync(
+            context,
+            firstSuccessor.Id,
+            staleVersion + 10,
+            new(
+                "Stale update",
+                firstSuccessor.DisplayDetails,
+                firstSuccessor.DueAt,
+                firstSuccessor.Tags,
+                firstSuccessor.RecurrenceRule),
+            "incarnation-pg-stale-receipt",
+            DateTimeOffset.UtcNow);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, staleReceipt.Outcome);
+
+        var reopened = await application.ReopenAsync(
+            context,
+            original.Id,
+            completed.Task!.Version,
+            "incarnation-pg-reopen");
+        var detached = await database.OpenLoopTaskReceipts
+            .SingleAsync(receipt =>
+                receipt.IdempotencyKey == "incarnation-pg-stale-receipt");
+        Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+        Assert.IsNull(detached.TaskId);
+        Assert.IsNull(detached.TaskVersion);
+
+        var updated = await application.UpdateAsync(
+            context,
+            original.Id,
+            reopened.Task!.Version,
+            new(
+                "Renamed recurring task",
+                "Updated notes.",
+                original.DueAt,
+                original.Tags,
+                original.RecurrenceRule),
+            "incarnation-pg-update");
+        var recompleted = await application.CompleteAsync(
+            context,
+            original.Id,
+            updated.Task!.Version,
+            "incarnation-pg-complete-2");
+        var replacement = (await application.ListAsync(context))
+            .Single(task => task.Id == firstSuccessor.Id);
+        var staleUpdate = await store.UpdateAsync(
+            context,
+            replacement.Id,
+            staleVersion,
+            new(
+                "Stale replacement",
+                replacement.DisplayDetails,
+                replacement.DueAt,
+                replacement.Tags,
+                replacement.RecurrenceRule),
+            "incarnation-pg-stale-update",
+            DateTimeOffset.UtcNow);
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, recompleted.Outcome);
+        Assert.IsGreaterThan(staleVersion, replacement.Version);
+        Assert.AreEqual("Renamed recurring task", replacement.Title);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, staleUpdate.Outcome);
+        Assert.AreEqual("Renamed recurring task", staleUpdate.Task?.Title);
+    }
+
+    [TestMethod]
     public async Task CockpitMetadataAndWaitingLifecycleRoundTripInPostgreSql()
     {
         var identity = await SeedTenantAsync("COCKPIT-TENANT");
@@ -971,6 +1065,100 @@ public sealed class PostgreSqlIdentityTests
 
         Assert.AreEqual(proposal, persisted);
         Assert.IsEmpty(await database.OpenLoopTasks.AsNoTracking().ToArrayAsync());
+    }
+
+    [TestMethod]
+    [DataRow(ProposalAction.Reject, ProposalState.Rejected)]
+    [DataRow(ProposalAction.Cancel, ProposalState.Cancelled)]
+    public async Task McpProposalTransitionsUseStoredPurposeAndKeepExecutionBlocked(
+        ProposalAction action,
+        ProposalState expectedState)
+    {
+        var identity = await SeedTenantAsync($"PROPOSAL-MCP-{action.ToString().ToUpperInvariant()}");
+        var context = identity.Context with { Purpose = "mcp.review" };
+        var createdAt = new DateTimeOffset(
+            DateTimeOffset.UtcNow.UtcTicks / TimeSpan.TicksPerMicrosecond
+                * TimeSpan.TicksPerMicrosecond,
+            TimeSpan.Zero);
+        var canonical = """{"serverId":"local.review","toolName":"review","arguments":{}}""";
+        var proposal = new Proposal(
+            Guid.CreateVersion7(),
+            1,
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            context.Purpose,
+            new("mcp", "local.review/review", context.PrincipalId.Value),
+            new(
+                "mcp.call-tool",
+                "open-loops/tasks",
+                canonical,
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))),
+            new("{}", canonical),
+            createdAt,
+            createdAt.AddMinutes(10),
+            ProposalState.Pending);
+
+        ProposalTransitionRequest transition;
+        await using (var scope = CreateScope(context))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            Assert.IsTrue(await store.TryCreateAsync(proposal, CancellationToken.None));
+            var blocked = await store.TryTransitionAsync(
+                new(
+                    proposal.ProposalId,
+                    proposal.Version,
+                    proposal.TenantId,
+                    proposal.ActorId,
+                    ProposalAction.Confirm,
+                    "mcp-confirm-blocked",
+                    createdAt.AddMinutes(1)),
+                CancellationToken.None);
+            transition = new(
+                proposal.ProposalId,
+                proposal.Version,
+                proposal.TenantId,
+                proposal.ActorId,
+                action,
+                $"mcp-{action.ToString().ToLowerInvariant()}-transition",
+                createdAt.AddMinutes(2));
+            var applied = await store.TryTransitionAsync(
+                transition,
+                CancellationToken.None);
+            var replay = await store.TryTransitionAsync(
+                transition with { OccurredAt = transition.OccurredAt.AddSeconds(1) },
+                CancellationToken.None);
+
+            Assert.AreEqual(ProposalTransitionOutcome.Conflict, blocked.Outcome);
+            Assert.AreEqual(ProposalState.Pending, blocked.Proposal?.State);
+            Assert.AreEqual(ProposalTransitionOutcome.Applied, applied.Outcome);
+            Assert.AreEqual(expectedState, applied.Proposal?.State);
+            Assert.AreEqual(ProposalTransitionOutcome.IdempotentReplay, replay.Outcome);
+            Assert.IsEmpty(await scope.ServiceProvider
+                .GetRequiredService<AndrejaIdentityDbContext>()
+                .OpenLoopTasks
+                .AsNoTracking()
+                .ToArrayAsync());
+        }
+
+        await using (var scope = CreateScope(
+                         context with { Purpose = OpenLoopsPolicy.Purpose }))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            var wrongPurpose = await store.TryTransitionAsync(
+                transition with
+                {
+                    IdempotencyKey = "mcp-wrong-purpose-transition",
+                },
+                CancellationToken.None);
+            var wrongPurposeReplay = await store.TryTransitionAsync(
+                transition,
+                CancellationToken.None);
+
+            Assert.AreEqual(ProposalTransitionOutcome.Denied, wrongPurpose.Outcome);
+            Assert.IsNull(wrongPurpose.Proposal);
+            Assert.AreEqual(ProposalTransitionOutcome.Denied, wrongPurposeReplay.Outcome);
+            Assert.IsNull(wrongPurposeReplay.Proposal);
+        }
     }
 
     [TestMethod]

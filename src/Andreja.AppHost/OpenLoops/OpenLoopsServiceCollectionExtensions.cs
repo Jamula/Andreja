@@ -177,13 +177,16 @@ public static class OpenLoopsServiceCollectionExtensions
             var extensionsAiEndpoint = new Uri(
                 openLoops.ExtensionsAi.Endpoint,
                 UriKind.Absolute);
-            if (!extensionsAiEndpoint.IsLoopback && !hasPreRegisteredClient)
+            var usesOwnedLocalTransport =
+                extensionsAiEndpoint.IsLoopback
+                && extensionsAiEndpoint.Scheme == Uri.UriSchemeHttp;
+            if (!usesOwnedLocalTransport && !hasPreRegisteredClient)
             {
                 throw new InvalidOperationException(
-                    "An explicitly registered IChatClient is required for external Extensions.AI transports.");
+                    "An explicitly registered IChatClient is required for HTTPS or non-loopback Extensions.AI transports.");
             }
 
-            if (extensionsAiEndpoint.IsLoopback)
+            if (usesOwnedLocalTransport)
             {
                 services.RemoveAll<IChatClient>();
                 services.AddSingleton<IChatClient>(provider =>
@@ -220,7 +223,7 @@ public static class OpenLoopsServiceCollectionExtensions
                 {
                     var options = provider.GetRequiredService<IOptions<OpenLoopsOptions>>().Value;
                     client.BaseAddress = new Uri(options.PublicOrigin, UriKind.Absolute);
-                    client.Timeout = TimeSpan.FromSeconds(30);
+                    client.Timeout = GetApiClientTimeout(options);
                 })
             .ConfigurePrimaryHttpMessageHandler(
                 () => CreateSameOriginHandler(environment));
@@ -291,6 +294,19 @@ public static class OpenLoopsServiceCollectionExtensions
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
         };
 
+    internal static TimeSpan GetApiClientTimeout(OpenLoopsOptions options)
+    {
+        ArgumentNullException.ThrowIfNull(options);
+        return options.AssistantProvider switch
+        {
+            "openai-compatible" =>
+                TimeSpan.FromSeconds(options.OpenAiCompatible.TimeoutSeconds),
+            "microsoft-extensions-ai" =>
+                TimeSpan.FromSeconds(options.ExtensionsAi.TimeoutSeconds),
+            _ => TimeSpan.FromSeconds(30),
+        };
+    }
+
     private static OpenAiCompatibleProviderOptions GetValidatedOpenAiOptions(
         IServiceProvider provider) =>
         provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
@@ -360,6 +376,8 @@ public static class OpenLoopsServiceCollectionExtensions
         if (options is null
             || string.IsNullOrWhiteSpace(options.Endpoint)
             || !Uri.TryCreate(options.Endpoint, UriKind.Absolute, out var endpoint)
+            || endpoint.Scheme != Uri.UriSchemeHttps
+                && !(endpoint.Scheme == Uri.UriSchemeHttp && endpoint.IsLoopback)
             || string.IsNullOrWhiteSpace(options.Model)
             || options.TimeoutSeconds is < 1 or > 300
             || options.MaximumInputUnits <= 0

@@ -392,6 +392,7 @@ $approvedMigrations = @(
   "20260824154149_DurableProposalConfirmation"
   "20260825004005_ApplicationPortability"
   "20261207040625_SplitPersistenceSchemas"
+  "20261208152225_ExpandOpenLoopsTaskDetails"
 )
 
 pwsh -NoProfile -File scripts\operations\migrate-database.ps1 `

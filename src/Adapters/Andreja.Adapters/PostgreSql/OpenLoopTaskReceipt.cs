@@ -40,4 +40,10 @@ internal sealed class OpenLoopTaskReceipt
     public Guid? TaskId { get; private set; }
 
     public long? TaskVersion { get; private set; }
+
+    public void DetachTask()
+    {
+        TaskId = null;
+        TaskVersion = null;
+    }
 }

@@ -6,6 +6,7 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using System.Text.Json.Nodes;
 using Andreja.Modules.Identity;
+using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Portability;
 using Npgsql;
 
@@ -452,8 +453,9 @@ public static class PostgreSqlApplicationPortability
     {
         var root = JsonNode.Parse(record)?.AsObject()
             ?? throw new InvalidDataException("The task export row is invalid.");
-        _ = root["value"]?.AsObject()
+        var value = root["value"]?.AsObject()
             ?? throw new InvalidDataException("The task export value is invalid.");
+        value["Details"] = OpenLoopTask.GetVisibleDetails(value["Details"]?.GetValue<string?>());
         return root.ToJsonString();
     }
 
@@ -788,11 +790,37 @@ public static class PostgreSqlApplicationPortability
 
                 var value = root.GetProperty("value");
                 RequireProperties(value, fields);
+                if (type == "task")
+                {
+                    value = ProtectPortableTaskDetails(value);
+                }
+
                 result[type].Add(value.Clone());
             }
         }
 
         return result;
+    }
+
+    private static JsonElement ProtectPortableTaskDetails(JsonElement task)
+    {
+        if (!task.TryGetProperty("Details", out var detailsElement)
+            || detailsElement.ValueKind is JsonValueKind.Null)
+        {
+            return task;
+        }
+
+        var details = detailsElement.GetString()
+            ?? throw new InvalidDataException("A task detail value is invalid.");
+        var visibleDetails = OpenLoopTask.GetVisibleDetails(details);
+        if (string.Equals(details, visibleDetails, StringComparison.Ordinal))
+        {
+            return task;
+        }
+
+        var portableTask = JsonNode.Parse(task.GetRawText())!.AsObject();
+        portableTask["Details"] = OpenLoopTask.EncodeDetails(details, [], null);
+        return JsonSerializer.SerializeToElement(portableTask, JsonOptions);
     }
 
     private static void ValidateLineage(

@@ -9,6 +9,8 @@ public sealed class OpenLoopsAssistantService(
     IAssistantProvider assistantProvider,
     ISkillHost skillHost)
 {
+    private const int MaximumStreamingContentLength = 40_000;
+
     public async IAsyncEnumerable<AssistantTaskStreamResult> ProposeTaskStreamingAsync(
         TenantPrincipalContext context,
         string message,
@@ -42,6 +44,7 @@ public sealed class OpenLoopsAssistantService(
         AssistantStreamUpdate? final = null;
         await using (session.ConfigureAwait(false))
         {
+            var contentLength = 0;
             await foreach (var update in session.CompleteStreamingAsync(
                 new(
                     Guid.CreateVersion7(),
@@ -50,6 +53,19 @@ public sealed class OpenLoopsAssistantService(
                     history),
                 cancellationToken).ConfigureAwait(false))
             {
+                if (!string.IsNullOrEmpty(update.ContentDelta))
+                {
+                    if (update.ContentDelta.Length
+                        > MaximumStreamingContentLength - contentLength)
+                    {
+                        await session.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                        yield return new(null, null, true, "provider-response-too-large");
+                        yield break;
+                    }
+
+                    contentLength += update.ContentDelta.Length;
+                }
+
                 if (update.IsFinal)
                 {
                     if (!string.IsNullOrEmpty(update.ContentDelta))

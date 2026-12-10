@@ -287,7 +287,7 @@ public sealed class OpenLoopTask
         return successor.Id == identity.TaskId
             && successor.TenantId == source.TenantId
             && successor.OwnerPrincipalId == source.OwnerPrincipalId
-            && successor.Version == 1
+            && successor.Version == GetSuccessorVersion(source)
             && successor.Status == OpenLoopTaskStatus.Open
             && string.Equals(
                 successor.SourceKind,
@@ -297,6 +297,12 @@ public sealed class OpenLoopTask
                 successor.SourceReference,
                 identity.SourceReference,
                 StringComparison.Ordinal);
+    }
+
+    public static long GetSuccessorVersion(OpenLoopTask completedSource)
+    {
+        ArgumentNullException.ThrowIfNull(completedSource);
+        return completedSource.Version == 2 ? 1 : completedSource.Version;
     }
 
     public static bool HasSameCreationContent(OpenLoopTask left, OpenLoopTask right)
@@ -539,7 +545,7 @@ public sealed class OpenLoopTask
         }
     }
 
-    private static string[] NormalizeTags(IEnumerable<string>? tags)
+    public static string[] NormalizeTags(IEnumerable<string>? tags)
     {
         if (tags is null)
         {
