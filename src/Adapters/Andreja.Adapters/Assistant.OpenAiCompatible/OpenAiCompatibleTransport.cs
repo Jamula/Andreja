@@ -428,6 +428,21 @@ public sealed class OpenAiCompatibleTransport(
             writer.WriteString("model", profile.Model);
             writer.WriteNumber("n", 1);
             writer.WriteStartArray("messages");
+            foreach (var message in request.History ?? [])
+            {
+                writer.WriteStartObject();
+                writer.WriteString(
+                    "role",
+                    message.Role switch
+                    {
+                        AssistantMessageRole.System => "system",
+                        AssistantMessageRole.Assistant => "assistant",
+                        _ => "user",
+                    });
+                writer.WriteString("content", message.Content);
+                writer.WriteEndObject();
+            }
+
             writer.WriteStartObject();
             writer.WriteString("role", "user");
             writer.WriteString("content", request.Content);

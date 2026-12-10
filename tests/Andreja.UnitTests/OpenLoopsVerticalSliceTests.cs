@@ -1,16 +1,21 @@
 using Andreja.Adapters.OpenTelemetry;
+using Andreja.Adapters.OpenLoops;
+using Andreja.Adapters.PostgreSql;
 using Andreja.Api.Contracts.OpenLoops;
+using Andreja.AppHost.Components.Pages;
 using Andreja.AppHost.OpenLoops;
 using Andreja.Modules.Assistant;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Assistant;
+using Andreja.Platform.Contracts.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
 using System.Diagnostics;
 using System.Net;
 using System.Net.Http.Json;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Components.Authorization;
 using Microsoft.AspNetCore.DataProtection;
@@ -23,6 +28,10 @@ public sealed class OpenLoopsVerticalSliceTests
 {
     private static readonly string[] ExpectedAuditOperations =
         ["create", "complete", "delete"];
+    private static readonly string[] ExpectedManualAuditOperations =
+        ["create", "update", "wait", "reopen", "complete"];
+    private static readonly string[] ExpectedManualTags = ["quarterly", "work"];
+    private static readonly string[] ExpectedReadableTags = ["project alpha", "研发"];
 
     private static readonly DateTimeOffset Now =
         new(2026, 8, 24, 4, 30, 0, TimeSpan.Zero);
@@ -90,8 +99,22 @@ public sealed class OpenLoopsVerticalSliceTests
             task.Id,
             completed.Task!.Version,
             "delete-0001");
+        var staleCompletionReplay = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            openVersion,
+            "complete-0001");
+        var changedVersionReuse = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            openVersion + 1,
+            "complete-0001");
 
         Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
+        Assert.AreEqual(
+            TaskMutationOutcome.IdempotentReplay,
+            staleCompletionReplay.Outcome);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, changedVersionReuse.Outcome);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
         CollectionAssert.AreEqual(
             ExpectedAuditOperations,
@@ -100,6 +123,653 @@ public sealed class OpenLoopsVerticalSliceTests
         {
             Assert.DoesNotContain("Renew", entry.SourceReference, StringComparison.Ordinal);
         }
+    }
+
+    [TestMethod]
+    public async Task ManualTaskSupportsHorizonEditingWaitingAndReopenLifecycle()
+    {
+        var fixture = CreateFixture();
+        var taskId = Guid.CreateVersion7();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            taskId,
+            new(
+                "Prepare quarterly review",
+                "Collect the local notes.",
+                Now.AddDays(2),
+                ["work", "quarterly"],
+                "FREQ=MONTHLY;COUNT=1"),
+            "manual-create-0001");
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
+        Assert.IsNotNull(created.Task);
+        var task = created.Task ?? throw new InvalidOperationException();
+        Assert.AreEqual(OpenLoopTaskHorizon.Upcoming, task.GetHorizon(Now));
+        CollectionAssert.AreEqual(
+            ExpectedManualTags,
+            task.Tags.Order(StringComparer.Ordinal).ToArray());
+        Assert.AreEqual("Collect the local notes.", task.DisplayDetails);
+        Assert.AreEqual("FREQ=MONTHLY;COUNT=1", task.RecurrenceRule);
+        var changedCreate = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            task.Id,
+            new(
+                "Changed reuse",
+                "Different content.",
+                Now.AddDays(3),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=2"),
+            "manual-create-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, changedCreate.Outcome);
+
+        var updated = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            new(
+                "Prepare quarterly review today",
+                "Collect the latest local notes.",
+                Now,
+                ["urgent", "work"],
+                "FREQ=MONTHLY;COUNT=1"),
+            "manual-update-0001");
+        Assert.IsNotNull(updated.Task);
+        var updatedTask = updated.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.Today, updatedTask.GetHorizon(Now));
+        Assert.AreEqual("Prepare quarterly review today", updatedTask.Title);
+        var changedUpdate = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            new(
+                "A different update",
+                "Different notes.",
+                Now,
+                ["changed"],
+                "FREQ=MONTHLY;COUNT=1"),
+            "manual-update-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, changedUpdate.Outcome);
+
+        var waiting = await fixture.Application.WaitAsync(
+            fixture.Context,
+            updatedTask.Id,
+            updatedTask.Version,
+            "manual-wait-0001");
+        Assert.IsNotNull(waiting.Task);
+        var waitingTask = waiting.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.WaitingFor, waitingTask.GetHorizon(Now));
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            waitingTask.Id,
+            waitingTask.Version,
+            "manual-reopen-0001");
+        Assert.IsNotNull(reopened.Task);
+        var reopenedTask = reopened.Task;
+        Assert.AreEqual(OpenLoopTaskHorizon.Today, reopenedTask.GetHorizon(Now));
+
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            reopenedTask.Id,
+            reopenedTask.Version,
+            "manual-complete-0001");
+        Assert.AreEqual(OpenLoopTaskStatus.Completed, completed.Task?.Status);
+        Assert.AreEqual(
+            OpenLoopTaskHorizon.Completed,
+            completed.Task?.GetHorizon(Now));
+        CollectionAssert.AreEqual(
+            ExpectedManualAuditOperations,
+            fixture.TaskStore.AuditEntries.Select(entry => entry.Operation).ToArray());
+    }
+
+    [TestMethod]
+    public async Task ProposalPayloadKeepsNotesTagsAndRecurrenceReadable()
+    {
+        var fixture = CreateFixture();
+        var proposal = await fixture.Application.ProposeAsync(
+            fixture.Context,
+            new(
+                "Review local proposal",
+                "Visible notes before approval.",
+                Now.AddDays(2),
+                ["project alpha", "研发"],
+                "FREQ=WEEKLY;COUNT=2"),
+            "assistant:readable-proposal");
+
+        var root = JsonNode.Parse(proposal.Diff.AfterCanonical)!.AsObject();
+        Assert.AreEqual("Visible notes before approval.", root["details"]!.GetValue<string>());
+        CollectionAssert.AreEqual(
+            ExpectedReadableTags,
+            root["tags"]!.AsArray()
+                .Select(node => node!.GetValue<string>())
+                .ToArray());
+        Assert.AreEqual(
+            "FREQ=WEEKLY;COUNT=2",
+            root["recurrenceRule"]!.GetValue<string>());
+        Assert.DoesNotContain(
+            "[andreja-task.v2:",
+            proposal.Diff.AfterCanonical,
+            StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public async Task ManualTaskPreservesSupportedTagsAndMaximumNotes()
+    {
+        var fixture = CreateFixture();
+        var tags = new[] { "project alpha", "研发", "release!" };
+        var notes = new string('x', 3600);
+
+        var result = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Long local notes",
+                notes,
+                Now.AddDays(1),
+                tags,
+                "FREQ=DAILY;COUNT=2"),
+            "large-details-0001");
+
+        var task = Assert.IsInstanceOfType<OpenLoopTask>(result.Task);
+        Assert.AreEqual(TaskMutationOutcome.Applied, result.Outcome);
+        Assert.AreEqual(notes, task.DisplayDetails);
+        CollectionAssert.AreEquivalent(tags, task.Tags.ToArray());
+    }
+
+    [TestMethod]
+    public async Task IndependentRecurringTasksCreateTenantAndTaskScopedSuccessors()
+    {
+        var fixture = CreateFixture();
+        var dueAt = Now.AddDays(1);
+        var first = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new("First review", "Same schedule.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=2"),
+            "independent-create-0001");
+        var second = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new("Second review", "Same schedule.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=2"),
+            "independent-create-0002");
+        var firstTask = Assert.IsInstanceOfType<OpenLoopTask>(first.Task);
+        var secondTask = Assert.IsInstanceOfType<OpenLoopTask>(second.Task);
+
+        await fixture.Application.CompleteAsync(
+            fixture.Context,
+            firstTask.Id,
+            firstTask.Version,
+            "independent-complete-0001");
+        await fixture.Application.CompleteAsync(
+            fixture.Context,
+            secondTask.Id,
+            secondTask.Version,
+            "independent-complete-0002");
+
+        var tasks = await fixture.Application.ListAsync(fixture.Context);
+        var successors = tasks
+            .Where(task => task.SourceKind == "recurrence")
+            .ToArray();
+        Assert.HasCount(2, successors);
+        Assert.AreNotEqual(successors[0].Id, successors[1].Id);
+        Assert.AreNotEqual(
+            successors[0].Recurrence!.SeriesId,
+            successors[1].Recurrence!.SeriesId);
+    }
+
+    [TestMethod]
+    public async Task TaskHorizonUsesTheExplicitBrowserTimeZoneAcrossUtcMidnight()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Timezone boundary task",
+                null,
+                new DateTimeOffset(2026, 8, 24, 0, 30, 0, TimeSpan.Zero),
+                [],
+                null),
+            "manual-timezone-0001");
+        var task = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        var utcNow = new DateTimeOffset(
+            2026, 8, 23, 23, 30, 0, TimeSpan.Zero);
+
+        Assert.AreEqual(
+            OpenLoopTaskHorizon.Upcoming,
+            task.GetHorizon(utcNow, TimeZoneInfo.Utc));
+        Assert.AreEqual(
+            OpenLoopTaskHorizon.Today,
+            task.GetHorizon(
+                utcNow,
+                TimeZoneInfo.FindSystemTimeZoneById("Europe/Paris")));
+    }
+
+    [TestMethod]
+    public void ManualDueDateRoundTripsBrowserCalendarDate()
+    {
+        var selectedDate = new DateTime(2026, 12, 9);
+
+        var losAngelesDueAt = Home.ToDueAt(
+            selectedDate,
+            "America/Los_Angeles");
+        var tokyoDueAt = Home.ToDueAt(
+            selectedDate,
+            "Asia/Tokyo");
+
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 12, 9, 8, 0, 0, TimeSpan.Zero),
+            losAngelesDueAt);
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 12, 8, 15, 0, 0, TimeSpan.Zero),
+            tokyoDueAt);
+        Assert.AreEqual(
+            selectedDate,
+            Home.ToDueDate(losAngelesDueAt, "America/Los_Angeles"));
+        Assert.AreEqual(
+            selectedDate,
+            Home.ToDueDate(tokyoDueAt, "Asia/Tokyo"));
+    }
+
+    [TestMethod]
+    public async Task CompletingRecurringTaskCreatesOneAuditedNextInstance()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Monthly review",
+                "Review the local evidence.",
+                new DateTimeOffset(2026, 8, 24, 4, 30, 0, TimeSpan.Zero),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=2"),
+            "recurrence-create-0001");
+        Assert.IsNotNull(created.Task);
+        var task = created.Task;
+        var originalVersion = task.Version;
+
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            originalVersion,
+            "recurrence-complete-0001");
+        var replay = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            originalVersion,
+            "recurrence-complete-0001");
+        var tasks = await fixture.Application.ListAsync(fixture.Context);
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, completed.Outcome);
+        Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, replay.Outcome);
+        Assert.HasCount(2, tasks);
+        var next = tasks.Single(candidate => candidate.Id != task.Id);
+        Assert.AreEqual(OpenLoopTaskStatus.Open, next.Status);
+        Assert.AreEqual("recurrence", next.SourceKind);
+        Assert.AreEqual(
+            new DateTimeOffset(2026, 9, 24, 4, 30, 0, TimeSpan.Zero),
+            next.DueAt);
+        Assert.AreEqual(
+            1,
+            fixture.TaskStore.AuditEntries.Count(entry =>
+                entry.Operation == "create"
+                && entry.SourceKind == "recurrence"));
+
+        var exhausted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            next.Id,
+            next.Version,
+            "recurrence-complete-0002");
+        Assert.AreEqual(TaskMutationOutcome.Applied, exhausted.Outcome);
+        Assert.HasCount(2, await fixture.Application.ListAsync(fixture.Context));
+
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            task.Id,
+            completed.Task!.Version,
+            "recurrence-reopen-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, reopened.Outcome);
+        Assert.HasCount(2, await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
+    public async Task ReopeningRecurringCompletionRemovesOnlyUnchangedSuccessor()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Monthly review",
+                "Review local evidence.",
+                Now.AddDays(1),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=3"),
+            "undo-create-0001");
+        var original = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            original.Id,
+            original.Version,
+            "undo-complete-0001");
+
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            original.Id,
+            completed.Task!.Version,
+            "undo-reopen-0001");
+        Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+        Assert.HasCount(1, await fixture.Application.ListAsync(fixture.Context));
+
+        var recompleted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            original.Id,
+            reopened.Task!.Version,
+            "undo-complete-0002");
+        var second = (await fixture.Application.ListAsync(fixture.Context))
+            .Single(task => task.Id != original.Id);
+        await fixture.Application.CompleteAsync(
+            fixture.Context,
+            second.Id,
+            second.Version,
+            "undo-complete-second-0001");
+
+        var blockedUndo = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            original.Id,
+            recompleted.Task!.Version,
+            "undo-reopen-changed-0001");
+        Assert.AreEqual(TaskMutationOutcome.Conflict, blockedUndo.Outcome);
+        Assert.HasCount(3, await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
+    public async Task RecreatedRecurringSuccessorRejectsStaleIncarnationUpdates()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Original recurring task",
+                "Original notes.",
+                Now.AddDays(1),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=3"),
+            "incarnation-create-0001");
+        var original = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            original.Id,
+            original.Version,
+            "incarnation-complete-0001");
+        var firstSuccessor = (await fixture.Application.ListAsync(fixture.Context))
+            .Single(task => task.Id != original.Id);
+        var staleVersion = firstSuccessor.Version;
+
+        var reopened = await fixture.Application.ReopenAsync(
+            fixture.Context,
+            original.Id,
+            completed.Task!.Version,
+            "incarnation-reopen-0001");
+        var updated = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            original.Id,
+            reopened.Task!.Version,
+            new(
+                "Renamed recurring task",
+                "Updated notes.",
+                original.DueAt,
+                original.Tags,
+                original.RecurrenceRule),
+            "incarnation-update-0001");
+        var recompleted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            original.Id,
+            updated.Task!.Version,
+            "incarnation-complete-0002");
+        var replacement = (await fixture.Application.ListAsync(fixture.Context))
+            .Single(task => task.Id == firstSuccessor.Id);
+
+        var staleUpdate = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            replacement.Id,
+            staleVersion,
+            new(
+                "Stale replacement",
+                replacement.DisplayDetails,
+                replacement.DueAt,
+                replacement.Tags,
+                replacement.RecurrenceRule),
+            "incarnation-stale-update");
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, recompleted.Outcome);
+        Assert.IsGreaterThan(staleVersion, replacement.Version);
+        Assert.AreEqual("Renamed recurring task", replacement.Title);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, staleUpdate.Outcome);
+        Assert.AreEqual("Renamed recurring task", staleUpdate.Task?.Title);
+    }
+
+    [TestMethod]
+    public async Task EditingRecurringSuccessorPreservesOriginalSnapshotAndCount()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Weekly review",
+                "Original notes.",
+                Now.AddDays(1),
+                ["work"],
+                "FREQ=WEEKLY;COUNT=2"),
+            "snapshot-create-0001");
+        var original = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        await fixture.Application.CompleteAsync(
+            fixture.Context,
+            original.Id,
+            original.Version,
+            "snapshot-complete-0001");
+        var successor = (await fixture.Application.ListAsync(fixture.Context))
+            .Single(task => task.Id != original.Id);
+        var snapshot = successor.Recurrence;
+
+        var updated = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            successor.Id,
+            successor.Version,
+            new(
+                "Renamed weekly review",
+                "Updated notes.",
+                successor.DueAt,
+                successor.Tags,
+                successor.RecurrenceRule),
+            "snapshot-update-0001");
+        Assert.AreEqual(snapshot, updated.Task?.Recurrence);
+
+        var exhausted = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            successor.Id,
+            updated.Task!.Version,
+            "snapshot-complete-0002");
+        Assert.AreEqual(TaskMutationOutcome.Applied, exhausted.Outcome);
+        Assert.HasCount(2, await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
+    public async Task RecurrencePlanningFailureLeavesTaskOpenForExplicitCorrection()
+    {
+        var fixture = CreateFixture(new ThrowingRecurrenceScheduler());
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new(
+                "Unplannable recurrence",
+                null,
+                Now.AddDays(1),
+                [],
+                "FREQ=DAILY;COUNT=2"),
+            "planning-failure-create");
+        var task = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+
+        var failed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            "planning-failure-complete");
+        Assert.AreEqual(TaskMutationOutcome.RecurrencePlanningFailed, failed.Outcome);
+        Assert.AreEqual(OpenLoopTaskStatus.Open, failed.Task?.Status);
+
+        var corrected = await fixture.Application.UpdateAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            new(task.Title, task.DisplayDetails, task.DueAt, task.Tags, null),
+            "planning-failure-correct");
+        var completed = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            corrected.Task!.Version,
+            "planning-failure-complete-once");
+        Assert.AreEqual(TaskMutationOutcome.Applied, completed.Outcome);
+        Assert.AreEqual(OpenLoopTaskStatus.Completed, completed.Task?.Status);
+    }
+
+    [TestMethod]
+    public void PortableTaskJsonUsesReadableV1Details()
+    {
+        var encoded = OpenLoopTask.EncodeDetails(
+            "Portable notes.",
+            ["work"],
+            "FREQ=DAILY;COUNT=2");
+        var record = JsonSerializer.Serialize(new
+        {
+            type = "task",
+            value = new
+            {
+                Id = Guid.CreateVersion7(),
+                Details = encoded,
+            },
+        });
+
+        var portable = PostgreSqlApplicationPortability.CreatePortableTaskJson(record);
+        var details = JsonNode.Parse(portable)!
+            ["value"]!["Details"]!
+            .GetValue<string>();
+        Assert.AreEqual("Portable notes.", details);
+    }
+
+    [TestMethod]
+    public void PortableTaskJsonFitsMaximumVisibleNotesInLegacyStorage()
+    {
+        var visibleDetails = new string('x', 3600);
+        var encoded = OpenLoopTask.EncodeDetails(
+            visibleDetails,
+            ["work"],
+            "FREQ=DAILY;COUNT=2");
+        Assert.IsTrue(encoded!.Length > 4000);
+        var record = JsonSerializer.Serialize(new
+        {
+            type = "task",
+            value = new
+            {
+                Id = Guid.CreateVersion7(),
+                Details = encoded,
+            },
+        });
+
+        var portable = PostgreSqlApplicationPortability.CreatePortableTaskJson(record);
+        var details = JsonNode.Parse(portable)!
+            ["value"]!["Details"]!
+            .GetValue<string>();
+        Assert.AreEqual(visibleDetails, details);
+        Assert.IsLessThanOrEqualTo(4000, details.Length);
+    }
+
+    [TestMethod]
+    public async Task FailedUpdateDoesNotMutateRetainedTask()
+    {
+        var fixture = CreateFixture();
+        var created = await fixture.Application.CreateManualAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            new("Original title", "Original details", null, [], null),
+            "atomic-create-0001");
+        var task = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
+            () => fixture.Application.UpdateAsync(
+                fixture.Context,
+                task.Id,
+                task.Version,
+                new(
+                    "Changed title",
+                    new string('x', 4001),
+                    null,
+                    [],
+                    null),
+                "atomic-update-0001"));
+
+        var retained = Assert.ContainsSingle(
+            await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual("Original title", retained.Title);
+        Assert.AreEqual("Original details", retained.DisplayDetails);
+        Assert.AreEqual(1, retained.Version);
+    }
+
+    [TestMethod]
+    public void ReservedMetadataMarkerInNotesCannotCreateExecutableState()
+    {
+        var task = new OpenLoopTask(
+            Guid.CreateVersion7(),
+            new TenantId(Guid.CreateVersion7()),
+            new PrincipalId(Guid.CreateVersion7()),
+            "Untrusted notes",
+            "[andreja-task:W10=]",
+            null,
+            "manual",
+            "manual:metadata",
+            Now);
+
+        Assert.AreEqual("[andreja-task:W10=]", task.DisplayDetails);
+        Assert.IsEmpty(task.Tags);
+        Assert.IsNull(task.RecurrenceRule);
+        Assert.IsNull(task.Recurrence);
+    }
+
+    [TestMethod]
+    public async Task LegacyRecurringTaskWithoutDueDateIsNotCompleted()
+    {
+        var fixture = CreateFixture();
+        var task = new OpenLoopTask(
+            Guid.CreateVersion7(),
+            fixture.Context.TenantId,
+            fixture.Context.PrincipalId,
+            "Legacy recurrence",
+            OpenLoopTask.EncodeDetails(
+                null,
+                [],
+                "FREQ=WEEKLY;COUNT=2"),
+            null,
+            "legacy",
+            "legacy:recurrence",
+            Now);
+        await fixture.TaskStore.CreateAsync(
+            fixture.Context,
+            task,
+            task.Id,
+            "legacy-create-0001");
+
+        var result = await fixture.Application.CompleteAsync(
+            fixture.Context,
+            task.Id,
+            task.Version,
+            "legacy-complete-0001");
+        Assert.AreEqual(TaskMutationOutcome.RecurrencePlanningFailed, result.Outcome);
+
+        var retained = Assert.ContainsSingle(
+            await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual(OpenLoopTaskStatus.Open, retained.Status);
+        Assert.AreEqual(1, retained.Version);
     }
 
     [TestMethod]
@@ -208,6 +878,50 @@ public sealed class OpenLoopsVerticalSliceTests
         Assert.AreEqual("provider-temporarily-unavailable", failed.ErrorCode);
         Assert.AreEqual("cancelled", cancelled.ErrorCode);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
+    public async Task StreamingProposalBoundsCumulativeContentIncludingFinalUpdates()
+    {
+        var fixture = CreateFixture();
+        var provider = new StreamingAssistantProvider(
+            new AssistantStreamUpdate(
+                Guid.CreateVersion7(),
+                new string('x', 39_999),
+                [],
+                false,
+                null,
+                null,
+                null),
+            new AssistantStreamUpdate(
+                Guid.CreateVersion7(),
+                "xx",
+                [],
+                true,
+                AssistantResponseStatus.Completed,
+                new("stream-test", "stream-test", 1, 1, TimeSpan.Zero, "completed", 0, 0),
+                null));
+        var assistant = new OpenLoopsAssistantService(
+            provider,
+            OpenLoopsSkill.CreateHost(fixture.Application));
+
+        var updates = new List<AssistantTaskStreamResult>();
+        await foreach (var update in assistant.ProposeTaskStreamingAsync(
+            fixture.Context,
+            "Prepare a task",
+            [],
+            CancellationToken.None))
+        {
+            updates.Add(update);
+        }
+
+        Assert.HasCount(2, updates);
+        Assert.AreEqual(39_999, updates[0].ContentDelta?.Length);
+        Assert.IsFalse(updates[0].IsFinal);
+        Assert.AreEqual("provider-response-too-large", updates[1].ErrorCode);
+        Assert.IsTrue(updates[1].IsFinal);
+        Assert.IsNull(updates[1].ContentDelta);
+        Assert.AreEqual(1, provider.Session?.CancellationCount);
     }
 
     [TestMethod]
@@ -387,6 +1101,152 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task StreamingClientRejectsEofBeforeTheTerminalEvent()
+    {
+        var context = NewContext();
+        var principal = Principal(
+            (ClaimTypes.NameIdentifier, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.TenantId, context.TenantId.Value.ToString("D")),
+            (AndrejaClaimTypes.AppUserId, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.PrincipalId, context.PrincipalId.Value.ToString("D")));
+        var handler = new RecordingHandler
+        {
+            StreamBody =
+                "data: {\"contentDelta\":\"partial\",\"proposal\":null,"
+                + "\"isFinal\":false,\"errorCode\":null}\n\n",
+        };
+        using var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+        };
+        var client = new OpenLoopsApiClient(
+            httpClient,
+            new FixedAuthenticationStateProvider(principal),
+            new CircuitDelegationTokenService(
+                new EphemeralDataProtectionProvider(),
+                new MutableTimeProvider(Now)));
+        var updates = new List<AssistantTaskStreamDto>();
+
+        var exception = await Assert.ThrowsExactlyAsync<OpenLoopsApiException>(
+            async () =>
+            {
+                await foreach (var update in client.ProposeStreamingAsync(
+                    "Follow up",
+                    []))
+                {
+                    updates.Add(update);
+                }
+            });
+
+        Assert.HasCount(1, updates);
+        Assert.AreEqual("invalid-response", exception.Code);
+        Assert.Contains(
+            "terminal result",
+            exception.Message,
+            StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public async Task StreamingClientStopsAStalledBodyAfterItsDeadline()
+    {
+        var context = NewContext();
+        var principal = Principal(
+            (ClaimTypes.NameIdentifier, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.TenantId, context.TenantId.Value.ToString("D")),
+            (AndrejaClaimTypes.AppUserId, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.PrincipalId, context.PrincipalId.Value.ToString("D")));
+        var handler = new RecordingHandler { StallStream = true };
+        using var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+            Timeout = Timeout.InfiniteTimeSpan,
+        };
+        var client = new OpenLoopsApiClient(
+            httpClient,
+            new FixedAuthenticationStateProvider(principal),
+            new CircuitDelegationTokenService(
+                new EphemeralDataProtectionProvider(),
+                new MutableTimeProvider(Now)))
+        {
+            StreamTimeout = TimeSpan.FromMilliseconds(20),
+        };
+
+        await Assert.ThrowsAsync<OperationCanceledException>(
+            async () =>
+            {
+                await foreach (var _ in client.ProposeStreamingAsync(
+                    "Follow up",
+                    []))
+                {
+                    Assert.Fail("A stalled stream unexpectedly produced an update.");
+                }
+            });
+    }
+
+    [TestMethod]
+    public void StreamingClientDeadlineMatchesTheConfiguredHttpTimeout()
+    {
+        var principal = Principal();
+        using var httpClient = new HttpClient(new RecordingHandler())
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+            Timeout = TimeSpan.FromSeconds(73),
+        };
+        var client = new OpenLoopsApiClient(
+            httpClient,
+            new FixedAuthenticationStateProvider(principal),
+            new CircuitDelegationTokenService(
+                new EphemeralDataProtectionProvider(),
+                new MutableTimeProvider(Now)))
+        {
+            StreamTimeout = TimeSpan.FromSeconds(5),
+        };
+
+        Assert.AreEqual(
+            httpClient.Timeout,
+            client.RequestTimeout);
+        Assert.AreEqual(
+            httpClient.Timeout,
+            client.EffectiveStreamTimeout);
+    }
+
+    [TestMethod]
+    public async Task AuthenticationChangeClearsAntiforgeryTokenAndCookie()
+    {
+        var context = NewContext();
+        var principal = Principal(
+            (ClaimTypes.NameIdentifier, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.TenantId, context.TenantId.Value.ToString("D")),
+            (AndrejaClaimTypes.AppUserId, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.PrincipalId, context.PrincipalId.Value.ToString("D")));
+        var provider = new MutableAuthenticationStateProvider(principal);
+        var tokenService = new CircuitDelegationTokenService(
+            new EphemeralDataProtectionProvider(),
+            new MutableTimeProvider(Now));
+        var handler = new RecordingHandler();
+        using var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+        };
+        var client = new OpenLoopsApiClient(
+            httpClient,
+            provider,
+            tokenService);
+
+        await client.ProposeAsync("First request");
+        provider.Notify(principal);
+        await client.ProposeAsync("Second request");
+
+        Assert.AreEqual(4, handler.Requests.Count);
+        Assert.AreEqual(
+            OpenLoopsApi.AntiforgeryRoute,
+            handler.Requests[2].Path);
+        Assert.IsNull(handler.Requests[2].Antiforgery);
+        Assert.IsNull(handler.Requests[2].Cookie);
+        Assert.AreEqual("test-token", handler.Requests[3].Antiforgery);
+    }
+
+    [TestMethod]
     public void TaskContentIsRemovedFromTelemetry()
     {
         using var activity = new Activity("open-loops").Start();
@@ -444,12 +1304,17 @@ public sealed class OpenLoopsVerticalSliceTests
         }
     }
 
-    private static Fixture CreateFixture()
+    private static Fixture CreateFixture(
+        IRecurringTaskScheduler? recurrenceScheduler = null)
     {
         var time = new MutableTimeProvider(Now);
         var taskStore = new InMemoryOpenLoopsTaskStore();
         var proposalStore = new InMemoryProposalStore();
-        var application = new OpenLoopsTaskApplication(taskStore, proposalStore, time);
+        var application = new OpenLoopsTaskApplication(
+            taskStore,
+            proposalStore,
+            time,
+            recurrenceScheduler: recurrenceScheduler ?? new IcalRecurringTaskScheduler());
         var host = OpenLoopsSkill.CreateHost(application);
         var assistant = new OpenLoopsAssistantService(
             OpenLoopsSkill.CreateDeterministicProvider(),
@@ -473,6 +1338,66 @@ public sealed class OpenLoopsVerticalSliceTests
                 [],
                 new("failure-test", "failure-test", null, null, TimeSpan.Zero, "failed", 0, 0),
                 new("provider-failed", "Provider detail that must not escape.", true))));
+
+    private sealed class StreamingAssistantProvider(
+        params AssistantStreamUpdate[] updates)
+        : IAssistantProvider
+    {
+        public StreamingAssistantSession? Session { get; private set; }
+
+        public ValueTask<AssistantProviderCapabilities> GetCapabilitiesAsync(
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(
+                new AssistantProviderCapabilities(
+                    "stream-test",
+                    "stream-test",
+                    AssistantCapability.TextCompletion
+                    | AssistantCapability.TypedTools
+                    | AssistantCapability.Streaming));
+
+        public ValueTask<IAssistantSession> CreateSessionAsync(
+            AssistantSessionRequest request,
+            CancellationToken cancellationToken)
+        {
+            Session = new(updates);
+            return ValueTask.FromResult<IAssistantSession>(Session);
+        }
+    }
+
+    private sealed class StreamingAssistantSession(
+        IReadOnlyList<AssistantStreamUpdate> updates)
+        : IAssistantSession
+    {
+        public int CancellationCount { get; private set; }
+
+        public ValueTask<AssistantResponse> CompleteAsync(
+            AssistantRequest request,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public async IAsyncEnumerable<AssistantStreamUpdate> CompleteStreamingAsync(
+            AssistantRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            foreach (var update in updates)
+            {
+                cancellationToken.ThrowIfCancellationRequested();
+                yield return update;
+            }
+
+            await Task.CompletedTask;
+        }
+
+        public ValueTask CancelAsync(CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            CancellationCount++;
+            return ValueTask.CompletedTask;
+        }
+
+        public ValueTask DisposeAsync() => ValueTask.CompletedTask;
+    }
 
     private static System.Security.Claims.ClaimsPrincipal Principal(
         params (string Type, string Value)[] claims)
@@ -541,6 +1466,27 @@ public sealed class OpenLoopsVerticalSliceTests
         }
     }
 
+    private sealed class ThrowingRecurrenceScheduler : IRecurringTaskScheduler
+    {
+        public DateTimeOffset? GetNextOccurrence(
+            string recurrenceRule,
+            DateTimeOffset dueAt,
+            CancellationToken cancellationToken = default) =>
+            throw new ArgumentException("Cannot plan this recurrence.");
+
+        public RecurringTaskPlan? PlanNextOccurrence(
+            RecurringTaskSchedule schedule,
+            DateTimeOffset completedDueAt,
+            CancellationToken cancellationToken = default) =>
+            throw new ArgumentException("Cannot plan this recurrence.");
+
+        public void ValidateRecurrence(
+            RecurringTaskSchedule schedule,
+            CancellationToken cancellationToken = default)
+        {
+        }
+    }
+
     private sealed class FixedAuthenticationStateProvider(ClaimsPrincipal principal)
         : AuthenticationStateProvider
     {
@@ -548,11 +1494,29 @@ public sealed class OpenLoopsVerticalSliceTests
             Task.FromResult(new AuthenticationState(principal));
     }
 
+    private sealed class MutableAuthenticationStateProvider(
+        ClaimsPrincipal principal) : AuthenticationStateProvider
+    {
+        public override Task<AuthenticationState> GetAuthenticationStateAsync() =>
+            Task.FromResult(new AuthenticationState(principal));
+
+        public void Notify(ClaimsPrincipal next)
+        {
+            principal = next;
+            NotifyAuthenticationStateChanged(
+                Task.FromResult(new AuthenticationState(principal)));
+        }
+    }
+
     private sealed class RecordingHandler : HttpMessageHandler
     {
         public List<RecordedRequest> Requests { get; } = [];
 
         public string? ErrorBody { get; init; }
+
+        public string? StreamBody { get; init; }
+
+        public bool StallStream { get; init; }
 
         protected override async Task<HttpResponseMessage> SendAsync(
             HttpRequestMessage request,
@@ -590,6 +1554,31 @@ public sealed class OpenLoopsVerticalSliceTests
                 };
             }
 
+            if (request.RequestUri.AbsolutePath.EndsWith(
+                    "/assistant/proposals/stream",
+                    StringComparison.Ordinal)
+                && StreamBody is not null)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StringContent(
+                        StreamBody,
+                        System.Text.Encoding.UTF8,
+                        "text/event-stream"),
+                };
+            }
+
+            if (request.RequestUri.AbsolutePath.EndsWith(
+                    "/assistant/proposals/stream",
+                    StringComparison.Ordinal)
+                && StallStream)
+            {
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new StreamContent(new StalledReadStream()),
+                };
+            }
+
             var proposal = new TaskProposalDto(
                 Guid.CreateVersion7(),
                 1,
@@ -612,6 +1601,43 @@ public sealed class OpenLoopsVerticalSliceTests
 
         private static HttpResponseMessage Json<T>(HttpStatusCode status, T value) =>
             new(status) { Content = JsonContent.Create(value) };
+    }
+
+    private sealed class StalledReadStream : Stream
+    {
+        public override bool CanRead => true;
+        public override bool CanSeek => false;
+        public override bool CanWrite => false;
+        public override long Length => throw new NotSupportedException();
+        public override long Position
+        {
+            get => throw new NotSupportedException();
+            set => throw new NotSupportedException();
+        }
+
+        public override int Read(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override async ValueTask<int> ReadAsync(
+            Memory<byte> buffer,
+            CancellationToken cancellationToken = default)
+        {
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
+        }
+
+        public override long Seek(long offset, SeekOrigin origin) =>
+            throw new NotSupportedException();
+
+        public override void SetLength(long value) =>
+            throw new NotSupportedException();
+
+        public override void Write(byte[] buffer, int offset, int count) =>
+            throw new NotSupportedException();
+
+        public override void Flush()
+        {
+        }
     }
 
     private sealed record RecordedRequest(

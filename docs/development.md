@@ -2,12 +2,12 @@
 
 ## Prerequisites
 
-- .NET SDK 10.0.404, pinned by `global.json`
+- .NET SDK 11.0.100, pinned by `global.json`; .NET 11 is STS through 2028-11-14
 
 ## GitHub Codespaces
 
 The checked-in `.devcontainer/devcontainer.json` configures Codespaces with
-Node.js 26.12.1 and the pinned .NET SDK 10.0.404, and container creation
+Node.js 26.12.1 and the pinned .NET SDK 11.0.100, and container creation
 installs the latest `npm`.
 Rebuild the container after changing these versions. Codespaces use Linux, so
 Windows Package Manager (`winget`) is not available there.
@@ -32,7 +32,7 @@ or external services.
   verifier (`local-unpublished` loopback-only mode; public publication remains
   gated on [issue #93](https://github.com/Jamula/Andreja/issues/93)). See the
   [local build guide](public-website/local-build.md).
-- `src\Andreja.Docs`: the deterministic `.NET 10` documentation consistency,
+- `src\Andreja.Docs`: the deterministic `.NET 11` documentation consistency,
   feedback-readiness, and architecture-diagram CLI.
 - `tests\Andreja.ArchitectureTests`, `tests\Andreja.UnitTests`,
   `tests\Andreja.PublicSiteTests`, and `tests\Andreja.DocsTests`: dependency
@@ -56,11 +56,11 @@ boundary, as required by ADR 0001.
 SDK analyzers, nullable reference types, warnings-as-errors, package versions,
 and deterministic compilation are configured centrally.
 
-The pinned .NET 10 SDK selects Microsoft Testing Platform mode through
+The pinned .NET 11 SDK selects Microsoft Testing Platform mode through
 `global.json`. All five .NET test projects (`Andreja.UnitTests`,
 `Andreja.ArchitectureTests`, `Andreja.PublicSiteTests`, and `Andreja.DocsTests`
 in `Andreja.slnx`, plus separately compiled
-`Andreja.PostgreSqlIntegrationTests`) use `MSTest.Sdk` `4.5.1` and
+`Andreja.PostgreSqlIntegrationTests`) use `MSTest.Sdk` `4.5.3` and
 `Microsoft.Testing.Extensions.TrxReport` `2.5.3`. The SDK uses the `None`
 extension profile with only the MIT-licensed TRX report extension enabled, so
 retained CI reports do not pull unused coverage or CI-report extensions. MSTest
@@ -90,16 +90,16 @@ dotnet restore Andreja.slnx
 dotnet restore tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegrationTests.csproj
 dotnet build Andreja.slnx --configuration Debug --no-restore
 dotnet build tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegrationTests.csproj --configuration Debug --no-restore
-dotnet test --test-modules tests\Andreja.UnitTests\bin\Debug\net10.0\Andreja.UnitTests.dll --no-build
-dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Debug\net10.0\Andreja.ArchitectureTests.dll --no-build
-dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Debug\net10.0\Andreja.PublicSiteTests.dll --no-build
-dotnet test --test-modules tests\Andreja.DocsTests\bin\Debug\net10.0\Andreja.DocsTests.dll --no-build
+dotnet test --test-modules tests\Andreja.UnitTests\bin\Debug\net11.0\Andreja.UnitTests.dll --no-build
+dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Debug\net11.0\Andreja.ArchitectureTests.dll --no-build
+dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Debug\net11.0\Andreja.PublicSiteTests.dll --no-build
+dotnet test --test-modules tests\Andreja.DocsTests\bin\Debug\net11.0\Andreja.DocsTests.dll --no-build
 dotnet build Andreja.slnx --configuration Release --no-restore
 dotnet build tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegrationTests.csproj --configuration Release --no-restore
-dotnet test --test-modules tests\Andreja.UnitTests\bin\Release\net10.0\Andreja.UnitTests.dll --no-build
-dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Release\net10.0\Andreja.ArchitectureTests.dll --no-build
-dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Release\net10.0\Andreja.PublicSiteTests.dll --no-build
-dotnet test --test-modules tests\Andreja.DocsTests\bin\Release\net10.0\Andreja.DocsTests.dll --no-build
+dotnet test --test-modules tests\Andreja.UnitTests\bin\Release\net11.0\Andreja.UnitTests.dll --no-build
+dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Release\net11.0\Andreja.ArchitectureTests.dll --no-build
+dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Release\net11.0\Andreja.PublicSiteTests.dll --no-build
+dotnet test --test-modules tests\Andreja.DocsTests\bin\Release\net11.0\Andreja.DocsTests.dll --no-build
 dotnet format Andreja.slnx --verify-no-changes --no-restore
 dotnet format tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegrationTests.csproj --verify-no-changes --no-restore
 dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj --configuration Release --no-build -- check-consistency

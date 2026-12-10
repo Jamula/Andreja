@@ -296,7 +296,23 @@ cookies, and authorization headers must never be logged, exported, or copied int
 support evidence.
 
 `ANDREJA_ASSISTANT_PROVIDER` selects `deterministic`, the local offline and CI
-default. To opt into BYOK, use the separate override:
+default. The `microsoft-extensions-ai` profile uses the official
+`Microsoft.Extensions.AI.OpenAI` `IChatClient` against the configured OpenAI-compatible
+loopback endpoint (`http://127.0.0.1:11434/v1` by default). Set a model and run the
+Ollama/Foundry Local-compatible service in the same network namespace. It sends a
+non-secret `local-loopback-only` key marker because the standard OpenAI client
+expects an authorization value; that marker is not a provider credential. The
+handler has proxy use, cookies/default credentials, and automatic redirects
+disabled.
+
+This local profile keeps `ApprovedExternalTotalUnits` at `0`, rejects non-loopback
+HTTP, enforces per-request input/output limits, emits only usage/result-class
+telemetry, and returns tool calls as proposals without executing them. Operators
+who supply an HTTPS `IChatClient` must register that client explicitly before
+Andreja's composition step and separately approve a numeric external-unit envelope.
+No custom client registration or paid endpoint is active by default.
+
+To opt into the existing BYOK transport, use the separate override:
 
 ```powershell
 New-Item -ItemType Directory -Force deploy\secrets | Out-Null
@@ -399,6 +415,50 @@ metadata, configuration inventory, and key inventory as a recovery set after
 creation; plaintext staging artifacts must be access-restricted and removed after
 verification.
 
+For the combined Data Protection/database recovery artifact, create a separate
+operator-held passphrase file and bundle the verified custom dump with the key ring:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\New-EncryptedRecoveryBundle.ps1 `
+  -DumpPath backups\postgres\andreja-<timestamp>.dump `
+  -DataProtectionKeysPath .andreja\keys `
+  -PassphraseFile .andreja\recovery-passphrase.txt `
+  -OutputDirectory backups\recovery
+```
+
+The `.arb` bundle uses 600,000 PBKDF2-HMAC-SHA-256 iterations and bounded,
+1 MiB AES-256-GCM chunks, authenticates the format header and chunk identity,
+includes per-file SHA-256/length metadata, and emits a bundle checksum sidecar.
+The archive includes the renamed dump's `postgres.dump.sha256` so the normal
+restore command can verify it immediately after recovery. Creation and recovery
+workspaces are owner-only (Unix mode `0700`/`0600`, restricted current-user ACLs
+on Windows), and restored output retains that protection. The restore command
+continues to accept authenticated version-1 bundles with their valid 100,000 to
+1,000,000 iteration range; that legacy one-shot format requires correspondingly
+more memory during decryption. Version-2 creation and restore use bounded
+buffers. This is not a backup service: copy the bundle to approved offline
+custody, then remove plaintext staging material.
+
+On a clean host, verify/decrypt into an empty directory before any restore:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\Restore-EncryptedRecoveryBundle.ps1 `
+  -BundlePath backups\recovery\andreja-recovery-<timestamp>.arb `
+  -PassphraseFile .andreja\recovery-passphrase.txt `
+  -OutputDirectory .andreja\recovery-staging
+```
+
+Restore `postgres.dump` only into a clean compatible database with
+`restore-postgres.ps1`, mount the restored `data-protection-keys` directory read/write
+only to the pinned app process identity, start the exact app revision, and then
+record a real passkey sign-in plus task/audit read. The bundle scripts intentionally
+do not create databases, mount keys, start Compose, or claim sign-in/release
+authorization. Run the service-free cryptographic round-trip with:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\Test-EncryptedRecoveryBundle.ps1
+```
+
 These are logical recovery scripts, not PITR. WAL archiving, managed backups, and
 provider-specific restore are explicitly outside Phase 1A.
 
@@ -430,9 +490,11 @@ dotnet ef migrations script --idempotent `
 Get-FileHash .andreja\reviewed-migration.sql -Algorithm SHA256
 ```
 
-Keep PostgreSQL running, but do not start an unready app revision. Invoke the
-checked-in wrapper with the verified dump, reviewed SQL, database name, and exact
-pending migration IDs:
+Keep PostgreSQL running, but do not start an unready app revision. The approval
+list below is complete for a fresh database. For an existing deployment, replace
+it with only that database's actual pending migration IDs in application order.
+Invoke the checked-in wrapper with the verified dump, reviewed SQL, database name,
+and that exact list:
 
 ```powershell
 $approvedMigrations = @(
@@ -442,6 +504,8 @@ $approvedMigrations = @(
   '20260824102012_DurableRecentAuthenticationGrants'
   '20260824154149_DurableProposalConfirmation'
   '20260825004005_ApplicationPortability'
+  '20261207040625_SplitPersistenceSchemas'
+  '20261208152225_ExpandOpenLoopsTaskDetails'
 )
 & scripts\operations\migrate-database.ps1 `
   -BackupDumpPath backups\postgres\andreja-<timestamp>.dump `
@@ -482,6 +546,29 @@ result as the migration evidence set.
 5. Set the new digest, run static validation, start, and verify readiness, sign-in,
    persisted data, audit continuity, and telemetry canaries.
 6. Retain the prior image and recovery set until the rollback window closes.
+
+Before either revision is installed, prepare the two-revision signed evidence
+receipt without publishing or changing Compose:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\New-SignedRevisionPairPlan.ps1 `
+  -CurrentBundleDirectory D:\trusted\evidence\current `
+  -CandidateBundleDirectory D:\trusted\evidence\candidate `
+  -CurrentTrustedPolicyPath D:\trusted\current\supply-chain-policy.json `
+  -CandidateTrustedPolicyPath D:\trusted\candidate\supply-chain-policy.json `
+  -TrustedRootPath D:\trusted\sigstore-trusted-root.json `
+  -OutputPath artifacts\operations\signed-revision-pair.json
+```
+
+Both bundles must independently pass offline keyless Sigstore verification,
+identify distinct full source revisions and image digests, and be bound to `v*`
+tag refs. The plan records the rollback/current and candidate identities plus
+the required recovery, readiness, migration, audit, and continuity receipts. The
+receipt preserves each evidence manifest's `source.commit` as `sourceCommit`.
+It does not push a tag, publish transparency metadata, start/stop Compose, migrate
+a database, deploy, or authorize production startup. Run the non-mutating boundary
+and distinct-commit checks with
+`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`.
 
 If schemas are compatible, restore the prior app digest and restart. Otherwise stop
 the new revision and restore the complete pre-update database **and keys/config**

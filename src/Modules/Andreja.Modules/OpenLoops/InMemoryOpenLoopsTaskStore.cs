@@ -53,7 +53,8 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         ArgumentNullException.ThrowIfNull(task);
         lock (gate)
         {
-            var intent = $"create:{proposalId:D}";
+            var intent =
+                $"create:{proposalId:D}:{OpenLoopTask.GetCreatePayloadDigest(task)}";
             if (Replay(context, idempotencyKey, intent, out var replay))
             {
                 return Task.FromResult(replay);
@@ -100,9 +101,53 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
     {
         cancellationToken.ThrowIfCancellationRequested();
         ValidateContext(context);
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "complete",
+            task => task.Complete(occurredAt),
+            task => task.Status is OpenLoopTaskStatus.Open
+                or OpenLoopTaskStatus.WaitingFor);
+    }
+
+    public Task<TaskMutationResult?> GetCompletionReplayAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateContext(context);
         lock (gate)
         {
-            var intent = $"complete:{taskId:D}:{expectedVersion}";
+            return Replay(
+                context,
+                idempotencyKey,
+                OpenLoopTask.GetCompletionIntent(taskId, expectedVersion),
+                out var replay)
+                ? Task.FromResult<TaskMutationResult?>(replay)
+                : Task.FromResult<TaskMutationResult?>(null);
+        }
+    }
+
+    public Task<TaskMutationResult> CompleteWithSuccessorAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        OpenLoopTask? successor,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateContext(context);
+        lock (gate)
+        {
+            var intent = OpenLoopTask.GetCompletionIntent(taskId, expectedVersion);
             if (Replay(context, idempotencyKey, intent, out var replay))
             {
                 return Task.FromResult(replay);
@@ -127,7 +172,32 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                     new(TaskMutationOutcome.Denied, null)));
             }
 
-            if (task.Version != expectedVersion || task.Status != OpenLoopTaskStatus.Open)
+            if (task.Version != expectedVersion
+                || task.Status is not (
+                    OpenLoopTaskStatus.Open
+                    or OpenLoopTaskStatus.WaitingFor))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            if (successor is not null
+                && (successor.TenantId != context.TenantId
+                    || successor.OwnerPrincipalId != context.PrincipalId))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Denied, null)));
+            }
+
+            if (successor is not null
+                && tasks.TryGetValue(successor.Id, out var existing)
+                && !OpenLoopTask.HasSameCreationContent(existing, successor))
             {
                 return Task.FromResult(StoreReceipt(
                     context,
@@ -137,6 +207,27 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             }
 
             task.Complete(occurredAt);
+            if (successor is not null
+                && !tasks.ContainsKey(successor.Id))
+            {
+                successor = OpenLoopTask.FromSnapshot(
+                    successor.Snapshot() with
+                    {
+                        Version = OpenLoopTask.GetSuccessorVersion(task),
+                    });
+                tasks.Add(successor.Id, successor);
+                auditEntries.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId.Value,
+                    context.PrincipalId.Value,
+                    successor.Id,
+                    "create",
+                    "applied",
+                    successor.SourceKind,
+                    successor.SourceReference,
+                    successor.CreatedAt));
+            }
+
             return Task.FromResult(StoreAndAudit(
                 context,
                 idempotencyKey,
@@ -147,6 +238,138 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
                 context.PrincipalId.Value.ToString("D"),
                 occurredAt));
         }
+    }
+
+    public Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentNullException.ThrowIfNull(input);
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "update",
+            task => task.Update(input),
+            task => task.Status != OpenLoopTaskStatus.Completed,
+            OpenLoopTask.GetEditPayloadDigest(input));
+    }
+
+    public Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ValidateContext(context);
+        lock (gate)
+        {
+            var intent = $"reopen:{taskId:D}:{expectedVersion}";
+            if (Replay(context, idempotencyKey, intent, out var replay))
+            {
+                return Task.FromResult(replay);
+            }
+
+            if (!tasks.TryGetValue(taskId, out var task)
+                || task.TenantId != context.TenantId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.NotFound, null)));
+            }
+
+            if (task.OwnerPrincipalId != context.PrincipalId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Denied, null)));
+            }
+
+            if (task.Version != expectedVersion
+                || task.Status == OpenLoopTaskStatus.Open)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            OpenLoopTask? successor = null;
+            if (task.Status == OpenLoopTaskStatus.Completed
+                && OpenLoopTask.GetNextSuccessorIdentity(task) is { } identity
+                && tasks.TryGetValue(identity.TaskId, out successor)
+                && !OpenLoopTask.IsUnchangedSuccessor(task, successor, identity))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            task.Reopen();
+            if (successor is not null)
+            {
+                tasks.Remove(successor.Id);
+                DetachTaskReceipts(successor.Id);
+                auditEntries.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId.Value,
+                    context.PrincipalId.Value,
+                    successor.Id,
+                    "delete",
+                    "applied",
+                    "undo",
+                    context.PrincipalId.Value.ToString("D"),
+                    occurredAt));
+            }
+
+            return Task.FromResult(StoreAndAudit(
+                context,
+                idempotencyKey,
+                intent,
+                task,
+                "reopen",
+                "user",
+                context.PrincipalId.Value.ToString("D"),
+                occurredAt));
+        }
+    }
+
+    public Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        return MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "wait",
+            task => task.WaitFor(),
+            task => task.Status == OpenLoopTaskStatus.Open);
     }
 
     public Task<TaskMutationResult> DeleteAsync(
@@ -196,12 +419,78 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             }
 
             tasks.Remove(taskId);
+            DetachTaskReceipts(taskId);
             return Task.FromResult(StoreAndAudit(
                 context,
                 idempotencyKey,
                 intent,
                 task,
                 "delete",
+                "user",
+                context.PrincipalId.Value.ToString("D"),
+                occurredAt,
+                retainTaskReference: false));
+        }
+    }
+
+    private Task<TaskMutationResult> MutateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        string operation,
+        Action<OpenLoopTask> mutation,
+        Func<OpenLoopTask, bool> isApplicable,
+        string? payloadDigest = null)
+    {
+        ValidateContext(context);
+        lock (gate)
+        {
+            var intent = operation == "complete"
+                ? OpenLoopTask.GetCompletionIntent(taskId, expectedVersion)
+                : $"{operation}:{taskId:D}:{expectedVersion}"
+                    + (payloadDigest is null ? string.Empty : $":{payloadDigest}");
+            if (Replay(context, idempotencyKey, intent, out var replay))
+            {
+                return Task.FromResult(replay);
+            }
+
+            if (!tasks.TryGetValue(taskId, out var task)
+                || task.TenantId != context.TenantId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.NotFound, null)));
+            }
+
+            if (task.OwnerPrincipalId != context.PrincipalId)
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Denied, null)));
+            }
+
+            if (task.Version != expectedVersion || !isApplicable(task))
+            {
+                return Task.FromResult(StoreReceipt(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    new(TaskMutationOutcome.Conflict, task)));
+            }
+
+            mutation(task);
+            return Task.FromResult(StoreAndAudit(
+                context,
+                idempotencyKey,
+                intent,
+                task,
+                operation,
                 "user",
                 context.PrincipalId.Value.ToString("D"),
                 occurredAt));
@@ -239,13 +528,17 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
         string operation,
         string sourceKind,
         string sourceReference,
-        DateTimeOffset occurredAt)
+        DateTimeOffset occurredAt,
+        bool retainTaskReference = true)
     {
-        var result = StoreReceipt(
+        var applied = new TaskMutationResult(TaskMutationOutcome.Applied, task);
+        var stored = StoreReceipt(
             context,
             idempotencyKey,
             intent,
-            new(TaskMutationOutcome.Applied, task));
+            retainTaskReference
+                ? applied
+                : applied with { Task = null });
         auditEntries.Add(new(
             Guid.CreateVersion7(),
             context.TenantId.Value,
@@ -256,7 +549,7 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
             sourceKind,
             sourceReference,
             occurredAt));
-        return result;
+        return retainTaskReference ? stored : applied;
     }
 
     private TaskMutationResult StoreReceipt(
@@ -267,8 +560,32 @@ public sealed class InMemoryOpenLoopsTaskStore : IOpenLoopsTaskStore
     {
         receipts[
             (context.TenantId.Value, context.PrincipalId.Value, idempotencyKey)] =
-            new(intent, result);
-        return result;
+            new(
+                intent,
+                result with
+                {
+                    Task = result.Task?.Snapshot() is { } snapshot
+                        ? OpenLoopTask.FromSnapshot(snapshot)
+                        : null,
+                });
+        return receipts[
+            (context.TenantId.Value, context.PrincipalId.Value, idempotencyKey)].Result;
+    }
+
+    private void DetachTaskReceipts(Guid taskId)
+    {
+        var matching = receipts
+            .Where(pair => pair.Value.Result.Task?.Id == taskId)
+            .Select(pair => pair.Key)
+            .ToArray();
+        foreach (var key in matching)
+        {
+            var receipt = receipts[key];
+            receipts[key] = receipt with
+            {
+                Result = receipt.Result with { Task = null },
+            };
+        }
     }
 
     private static void ValidateContext(TenantPrincipalContext context)

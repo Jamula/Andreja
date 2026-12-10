@@ -506,7 +506,7 @@ public sealed class LocalIdentityOperations(
         try
         {
             var lockKey = BinaryPrimitives.ReadInt64LittleEndian(digest);
-            await database.Database.ExecuteSqlInterpolatedAsync(
+            await database.Database.ExecuteSqlAsync(
                 $"SELECT pg_advisory_xact_lock({lockKey})",
                 cancellationToken).ConfigureAwait(false);
         }

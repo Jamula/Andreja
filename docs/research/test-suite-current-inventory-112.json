@@ -1,10 +1,10 @@
 {
   "schema_version": 1,
   "inventory_kind": "current",
-  "updated_on": "2026-12-06",
+  "updated_on": "2026-12-08",
   "historical_baseline_path": "docs/research/test-suite-baseline-112.json",
-  "sdk_version": "10.0.404",
-  "target_framework": "net10.0",
+  "sdk_version": "11.0.100",
+  "target_framework": "net11.0",
   "runner": "Microsoft.Testing.Platform",
   "projects": {
     "Andreja.DocsTests": {
@@ -48,18 +48,18 @@
     "Andreja.UnitTests": {
       "path": "tests/Andreja.UnitTests/Andreja.UnitTests.csproj",
       "Debug": {
-        "discovered": 269,
-        "trx_total": 269,
-        "executed": 269,
-        "passed": 269,
+        "discovered": 344,
+        "trx_total": 344,
+        "executed": 344,
+        "passed": 344,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 265,
-        "trx_total": 265,
-        "executed": 265,
-        "passed": 265,
+        "discovered": 333,
+        "trx_total": 333,
+        "executed": 333,
+        "passed": 333,
         "failed": 0,
         "skipped": 0
       }
@@ -67,18 +67,18 @@
     "Andreja.ArchitectureTests": {
       "path": "tests/Andreja.ArchitectureTests/Andreja.ArchitectureTests.csproj",
       "Debug": {
-        "discovered": 18,
-        "trx_total": 18,
-        "executed": 18,
-        "passed": 18,
+        "discovered": 22,
+        "trx_total": 22,
+        "executed": 22,
+        "passed": 22,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 18,
-        "trx_total": 18,
-        "executed": 18,
-        "passed": 18,
+        "discovered": 22,
+        "trx_total": 22,
+        "executed": 22,
+        "passed": 22,
         "failed": 0,
         "skipped": 0
       }
@@ -86,18 +86,18 @@
     "Andreja.PostgreSqlIntegrationTests": {
       "path": "tests/Andreja.PostgreSqlIntegrationTests/Andreja.PostgreSqlIntegrationTests.csproj",
       "Debug": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 50,
+        "trx_total": 50,
+        "executed": 50,
+        "passed": 50,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 50,
+        "trx_total": 50,
+        "executed": 50,
+        "passed": 50,
         "failed": 0,
         "skipped": 0
       }

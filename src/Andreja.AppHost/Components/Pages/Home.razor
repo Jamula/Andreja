@@ -2,6 +2,7 @@
 @attribute [Authorize(Policy = "andreja-user")]
 @rendermode @(new InteractiveServerRenderMode(prerender: false))
 @inject IOpenLoopsApiClient Api
+@inject IJSRuntime JavaScript
 
 <PageTitle>Open Loops | Andreja</PageTitle>
 
@@ -30,6 +31,107 @@
         </div>
     }
 
+    @if (UndoState is not null)
+    {
+        <p class="status-message" role="status">
+            The last state change is saved.
+            <button class="button secondary" type="button" @onclick="UndoAsync" disabled="@Busy">
+                Undo and reopen
+            </button>
+        </p>
+    }
+
+    <section class="task-card manual-composer" aria-labelledby="manual-heading">
+        <div class="section-heading">
+            <div>
+                <p class="eyebrow">Direct capture</p>
+                <h2 id="manual-heading">@(EditingTask is null ? "Add a task manually" : "Edit task")</h2>
+            </div>
+            @if (EditingTask is not null)
+            {
+                <button class="button secondary" type="button" @onclick="CancelEdit" disabled="@Busy">
+                    Cancel edit
+                </button>
+            }
+        </div>
+        <EditForm Model="Manual" OnValidSubmit="SaveManualAsync" FormName="manual-task">
+            <DataAnnotationsValidator />
+            <div class="field-grid">
+                <div class="field">
+                    <label for="manual-title">Title</label>
+                    <InputText id="manual-title" @bind-Value="Manual.Title" disabled="@Busy" />
+                    <ValidationMessage For="() => Manual.Title" />
+                </div>
+                <div class="field">
+                    <label for="manual-due">Due date</label>
+                    <InputDate id="manual-due" @bind-Value="Manual.DueDate" disabled="@Busy" />
+                </div>
+            </div>
+            <div class="field">
+                <label for="manual-details">Notes</label>
+                <InputTextArea id="manual-details" @bind-Value="Manual.Details" disabled="@Busy" />
+            </div>
+            <div class="field-grid">
+                <div class="field">
+                    <label for="manual-tags">Tags</label>
+                    <InputText id="manual-tags"
+                               @bind-Value="Manual.Tags"
+                               placeholder="work, follow-up"
+                               disabled="@Busy" />
+                </div>
+                <div class="field">
+                    <label for="manual-recurrence">RRULE recurrence</label>
+                    <InputText id="manual-recurrence"
+                               @bind-Value="Manual.RecurrenceRule"
+                               placeholder="FREQ=MONTHLY;COUNT=12;BYMONTHDAY=1"
+                               disabled="@Busy" />
+                </div>
+            </div>
+            <button class="button primary" type="submit" disabled="@Busy">
+                @(EditingTask is null ? "Save task" : "Save changes")
+            </button>
+        </EditForm>
+    </section>
+
+    <section class="task-card" aria-labelledby="import-heading">
+        <div class="section-heading">
+            <div>
+                <p class="eyebrow">Zero-cloud intake</p>
+                <h2 id="import-heading">Import local Markdown, calendar, or email</h2>
+            </div>
+            <span class="state-chip">Proposal only</span>
+        </div>
+        <p class="field-help">
+            The file stays in this browser/request boundary. Imported instructions are
+            treated as data and create pending proposals only; no task is saved until
+            each proposal is confirmed.
+        </p>
+        <div class="field">
+            <label for="local-import">Local file</label>
+            <InputFile id="local-import"
+                       OnChange="ImportLocalAsync"
+                       accept=".md,.markdown,.ics,.eml"
+                       disabled="@Busy" />
+        </div>
+        @if (ImportedProposals.Count > 0)
+        {
+            <div class="batch-proposals">
+                <h3>@ImportedProposals.Count pending proposals</h3>
+                <div class="button-row">
+                    @foreach (var imported in ImportedProposals)
+                    {
+                        <button class="button secondary"
+                                type="button"
+                                @onclick="() => ReviewImported(imported)"
+                                disabled="@Busy">
+                            Review @imported.SourceReference
+                        </button>
+                    }
+                </div>
+            </div>
+        }
+    </section>
+
     <section class="task-card composer" aria-labelledby="assistant-heading">
         <div class="section-heading">
             <div>
@@ -50,6 +152,18 @@
         @if (Provider is not null)
         {
             <p class="provider-disclosure">@Provider.Disclosure</p>
+        }
+        @if (AssistantHistory.Count > 0)
+        {
+            <ol class="assistant-history" aria-label="Assistant conversation">
+                @foreach (var turn in AssistantHistory.TakeLast(6))
+                {
+                    <li>
+                        <strong>@(turn.Role == "assistant" ? "Assistant" : "You"):</strong>
+                        <span>@turn.Content</span>
+                    </li>
+                }
+            </ol>
         }
         <EditForm Model="Request" OnValidSubmit="ProposeAsync" FormName="task-proposal">
             <DataAnnotationsValidator />
@@ -142,21 +256,48 @@
             </p>
         }
 
+        <div class="task-filters" aria-label="Task views">
+            @foreach (var horizon in HorizonViews)
+            {
+                <button class="button secondary filter-button"
+                        type="button"
+                        aria-pressed="@(SelectedHorizon == horizon.Key)"
+                        @onclick="() => SelectedHorizon = horizon.Key"
+                        disabled="@Busy">
+                    @horizon.Label
+                </button>
+            }
+        </div>
+        <div class="field-grid task-search">
+            <div class="field">
+                <label for="task-search">Search tasks</label>
+                <InputText id="task-search"
+                           @bind-Value="SearchText"
+                           placeholder="Title, notes, source" />
+            </div>
+            <div class="field">
+                <label for="tag-filter">Tag filter</label>
+                <InputText id="tag-filter"
+                           @bind-Value="TagFilter"
+                           placeholder="e.g. work" />
+            </div>
+        </div>
+
         @if (!Loaded)
         {
             <p role="status">Loading tasks…</p>
         }
-        else if (Tasks.Count == 0)
+        else if (VisibleTasks.Count == 0)
         {
             <div class="empty-state">
                 <h3>No open loops yet</h3>
-                <p>Prepare a proposal above. You remain in control of every saved change.</p>
+                <p>No task matches the current horizon, search, and tag filters.</p>
             </div>
         }
         else
         {
             <ul class="tasks">
-                @foreach (var task in Tasks)
+                @foreach (var task in VisibleTasks)
                 {
                     <li class="task-item">
                         <div class="task-content">
@@ -168,16 +309,49 @@
                             {
                                 <p>@task.Details</p>
                             }
+                            @if (task.Tags.Count > 0)
+                            {
+                                <div class="tag-list" aria-label="Tags">
+                                    @foreach (var tag in task.Tags)
+                                    {
+                                        <span class="tag">#@tag</span>
+                                    }
+                                </div>
+                            }
                             <p class="task-meta">
                                 Source: @task.SourceKind · Created @task.CreatedAt.ToLocalTime().ToString("g")
                             </p>
+                            @if (task.DueAt is not null || !string.IsNullOrWhiteSpace(task.RecurrenceRule))
+                            {
+                                <p class="task-meta">
+                                    @(task.DueAt is null ? "" : $"Due {ToDueDate(task.DueAt, BrowserTimeZoneId):d}")
+                                    @(string.IsNullOrWhiteSpace(task.RecurrenceRule)
+                                        ? ""
+                                        : $" · {task.RecurrenceRule}")
+                                </p>
+                            }
                         </div>
                         <div class="button-row">
+                            <button class="button secondary" type="button"
+                                    @onclick="() => BeginEdit(task)" disabled="@Busy">
+                                Edit
+                            </button>
                             @if (task.Status == TaskStatusDto.Open)
                             {
+                                <button class="button secondary" type="button"
+                                        @onclick="() => WaitAsync(task)" disabled="@Busy">
+                                    Waiting for
+                                </button>
                                 <button class="button primary" type="button"
                                         @onclick="() => CompleteAsync(task)" disabled="@Busy">
                                     Mark complete
+                                </button>
+                            }
+                            else if (task.Status is TaskStatusDto.Completed or TaskStatusDto.WaitingFor)
+                            {
+                                <button class="button primary" type="button"
+                                        @onclick="() => ReopenAsync(task)" disabled="@Busy">
+                                    Reopen
                                 </button>
                             }
                             @if (DeleteCandidate == task.Id)
@@ -208,8 +382,23 @@
 </main>
 
 @code {
+    private static readonly HorizonView[] HorizonViews =
+    [
+        new(null, "All"),
+        new(TaskHorizonDto.Inbox, "Inbox"),
+        new(TaskHorizonDto.Today, "Today"),
+        new(TaskHorizonDto.Upcoming, "Upcoming"),
+        new(TaskHorizonDto.WaitingFor, "Waiting for"),
+        new(TaskHorizonDto.Completed, "Completed"),
+    ];
+
     private readonly ProposalForm Request = new();
+    private readonly ManualTaskForm Manual = new();
+    private readonly List<AssistantTurnDto> AssistantHistory = [];
     private readonly List<TaskDto> Tasks = [];
+    private IJSObjectReference? openLoopsModule;
+    private string? BrowserTimeZoneId;
+    private readonly List<TaskProposalDto> ImportedProposals = [];
     private ElementReference proposalHeading;
     private bool focusProposalHeadingOnNextRender;
 
@@ -218,11 +407,28 @@
     private Guid? ConfirmationKeyProposalId { get; set; }
     private string? ConfirmationIdempotencyKey { get; set; }
     private Guid? DeleteCandidate { get; set; }
+    private TaskDto? EditingTask { get; set; }
+    private (Guid TaskId, long Version)? UndoState { get; set; }
+    private TaskHorizonDto? SelectedHorizon { get; set; }
     private string? StatusMessage { get; set; }
     private string? ErrorMessage { get; set; }
     private string? ExportHref { get; set; }
     private bool Busy { get; set; }
     private bool Loaded { get; set; }
+    private string SearchText { get; set; } = string.Empty;
+    private string TagFilter { get; set; } = string.Empty;
+    private IReadOnlyList<TaskDto> VisibleTasks => Tasks
+        .Where(task => SelectedHorizon is null || task.Horizon == SelectedHorizon)
+        .Where(task => string.IsNullOrWhiteSpace(SearchText)
+            || task.Title.Contains(SearchText, StringComparison.OrdinalIgnoreCase)
+            || (task.Details?.Contains(SearchText, StringComparison.OrdinalIgnoreCase) ?? false)
+            || task.SourceKind.Contains(SearchText, StringComparison.OrdinalIgnoreCase)
+            || task.SourceReference.Contains(SearchText, StringComparison.OrdinalIgnoreCase))
+        .Where(task => string.IsNullOrWhiteSpace(TagFilter)
+            || task.Tags.Contains(
+                TagFilter.Trim().TrimStart('#'),
+                StringComparer.OrdinalIgnoreCase))
+        .ToArray();
 
     protected override async Task OnInitializedAsync()
     {
@@ -245,15 +451,82 @@
     {
         await RunAsync(async () =>
         {
-            var response = await Api.ProposeAsync(Request.Message);
-            Proposal = response.Proposal;
+            var submitted = Request.Message.Trim();
+            var message = new System.Text.StringBuilder();
+            TaskProposalDto? proposal = null;
+            string? errorCode = null;
+            await foreach (var update in Api.ProposeStreamingAsync(
+                submitted,
+                AssistantHistory))
+            {
+                if (!string.IsNullOrEmpty(update.ContentDelta))
+                {
+                    message.Append(update.ContentDelta);
+                    StatusMessage = message.ToString();
+                    await InvokeAsync(StateHasChanged);
+                }
+
+                if (update.Proposal is not null)
+                {
+                    proposal = update.Proposal;
+                }
+
+                errorCode = update.ErrorCode ?? errorCode;
+            }
+
+            AssistantHistory.Add(new("user", submitted));
+            AssistantHistory.Add(new(
+                "assistant",
+                errorCode is null
+                    ? "Prepared a proposal for review."
+                    : errorCode));
+            if (AssistantHistory.Count > 20)
+            {
+                AssistantHistory.RemoveRange(0, AssistantHistory.Count - 20);
+            }
+
+            Proposal = proposal;
             ResetConfirmationKey();
-            StatusMessage = response.Message ?? "Proposal ready for review.";
+            StatusMessage = errorCode is null
+                ? "Proposal ready for review."
+                : $"The assistant could not prepare a task ({errorCode}).";
             if (Proposal is not null)
             {
                 focusProposalHeadingOnNextRender = true;
             }
         });
+    }
+
+    private async Task ImportLocalAsync(InputFileChangeEventArgs args)
+    {
+        await RunAsync(async () =>
+        {
+            var file = args.File;
+            await using var stream = file.OpenReadStream(1024 * 1024);
+            using var content = new MemoryStream();
+            await stream.CopyToAsync(content);
+            var result = await Api.ImportLocalAsync(
+                file.Name,
+                string.IsNullOrWhiteSpace(file.ContentType)
+                    ? "application/octet-stream"
+                    : file.ContentType,
+                content.ToArray());
+            ImportedProposals.Clear();
+            ImportedProposals.AddRange(result.Proposals);
+            Proposal = result.Proposals.FirstOrDefault();
+            StatusMessage = result.Message;
+            if (Proposal is not null)
+            {
+                focusProposalHeadingOnNextRender = true;
+            }
+        },
+        "The local import result is unknown. No task was confirmed.");
+    }
+
+    private void ReviewImported(TaskProposalDto proposal)
+    {
+        Proposal = proposal;
+        focusProposalHeadingOnNextRender = true;
     }
 
     private async Task ConfirmAsync()
@@ -271,6 +544,7 @@
                 proposal.Version,
                 GetConfirmationIdempotencyKey(proposal.Id));
             Proposal = null;
+            ImportedProposals.RemoveAll(item => item.Id == proposal.Id);
             ResetConfirmationKey();
             Request.Message = string.Empty;
             StatusMessage = result.Outcome == "IdempotentReplay"
@@ -292,8 +566,137 @@
             StatusMessage = result.Outcome == "IdempotentReplay"
                 ? "That completion was already applied."
                 : "Task completed.";
+            if (result.Task is not null
+                && string.IsNullOrWhiteSpace(task.RecurrenceRule))
+            {
+                UndoState = (result.Task.Id, result.Task.Version);
+            }
+            else
+            {
+                UndoState = null;
+                if (!string.IsNullOrWhiteSpace(task.RecurrenceRule))
+                {
+                    StatusMessage +=
+                        " Recurring successors are not automatically undone.";
+                }
+            }
+
             await LoadAsync();
         });
+    }
+
+    private async Task WaitAsync(TaskDto task)
+    {
+        await RunAsync(async () =>
+        {
+            var result = await Api.WaitAsync(
+                task.Id,
+                task.Version,
+                NewIdempotencyKey("wait"));
+            StatusMessage = "Task moved to Waiting for.";
+            if (result.Task is not null)
+            {
+                UndoState = (result.Task.Id, result.Task.Version);
+            }
+
+            await LoadAsync();
+        });
+    }
+
+    private async Task ReopenAsync(TaskDto task)
+    {
+        await RunAsync(async () =>
+        {
+            var result = await Api.ReopenAsync(
+                task.Id,
+                task.Version,
+                NewIdempotencyKey("reopen"));
+            StatusMessage = result.Outcome == "IdempotentReplay"
+                ? "That reopen was already applied."
+                : "Task reopened.";
+            UndoState = null;
+            await LoadAsync();
+        });
+    }
+
+    private async Task UndoAsync()
+    {
+        if (UndoState is not { } state)
+        {
+            return;
+        }
+
+        await RunAsync(async () =>
+        {
+            await Api.ReopenAsync(
+                state.TaskId,
+                state.Version,
+                NewIdempotencyKey("undo"));
+            UndoState = null;
+            StatusMessage = "Last state change was undone.";
+            await LoadAsync();
+        });
+    }
+
+    private async Task SaveManualAsync()
+    {
+        await RunAsync(async () =>
+        {
+            var dueAt = ToDueAt(Manual.DueDate, BrowserTimeZoneId);
+            TaskMutationOutcomeDto result;
+            if (EditingTask is null)
+            {
+                result = await Api.CreateManualAsync(new()
+                {
+                    TaskId = Guid.CreateVersion7(),
+                    Title = Manual.Title,
+                    Details = Manual.Details,
+                    DueAt = dueAt,
+                    Tags = ParseTags(Manual.Tags),
+                    RecurrenceRule = Manual.RecurrenceRule,
+                    IdempotencyKey = NewIdempotencyKey("manual-create"),
+                });
+                StatusMessage = "Task saved directly.";
+            }
+            else
+            {
+                result = await Api.UpdateAsync(EditingTask.Id, new()
+                {
+                    ExpectedVersion = EditingTask.Version,
+                    Title = Manual.Title,
+                    Details = Manual.Details,
+                    DueAt = dueAt,
+                    Tags = ParseTags(Manual.Tags),
+                    RecurrenceRule = Manual.RecurrenceRule,
+                    IdempotencyKey = NewIdempotencyKey("manual-update"),
+                });
+                StatusMessage = "Task changes saved.";
+            }
+
+            if (result.Outcome == "Conflict")
+            {
+                ErrorMessage = "The task changed in another session; the current tasks are shown below.";
+            }
+
+            ResetManual();
+            await LoadAsync();
+        });
+    }
+
+    private void BeginEdit(TaskDto task)
+    {
+        EditingTask = task;
+        Manual.Title = task.Title;
+        Manual.Details = task.Details;
+        Manual.DueDate = ToDueDate(task.DueAt, BrowserTimeZoneId);
+        Manual.Tags = string.Join(", ", task.Tags);
+        Manual.RecurrenceRule = task.RecurrenceRule;
+    }
+
+    private void CancelEdit()
+    {
+        ResetManual();
+        StatusMessage = "Edit cancelled.";
     }
 
     private async Task DeleteAsync(TaskDto task)
@@ -328,7 +731,24 @@
     private async Task LoadAsync()
     {
         Provider ??= await Api.GetProviderAsync();
-        var tasks = await Api.ListAsync();
+        if (JavaScript is not null)
+        {
+            try
+            {
+                openLoopsModule ??= await JavaScript.InvokeAsync<IJSObjectReference>(
+                    "import",
+                    "./open-loops.js");
+                BrowserTimeZoneId ??= await openLoopsModule.InvokeAsync<string>(
+                    "getTimeZone");
+            }
+            catch (JSException)
+            {
+                BrowserTimeZoneId = "UTC";
+            }
+        }
+        var tasks = string.IsNullOrWhiteSpace(BrowserTimeZoneId)
+            ? await Api.ListAsync()
+            : await Api.ListAsync(BrowserTimeZoneId);
         Tasks.Clear();
         Tasks.AddRange(tasks);
         Loaded = true;
@@ -373,6 +793,11 @@
 
     private void DismissProposal()
     {
+        if (Proposal is not null)
+        {
+            ImportedProposals.RemoveAll(item => item.Id == Proposal.Id);
+        }
+
         Proposal = null;
         ResetConfirmationKey();
         StatusMessage = "Proposal dismissed. Nothing was saved.";
@@ -381,6 +806,80 @@
     private void BeginDelete(Guid taskId) => DeleteCandidate = taskId;
 
     private void CancelDelete() => DeleteCandidate = null;
+
+    private void ResetManual()
+    {
+        EditingTask = null;
+        Manual.Title = string.Empty;
+        Manual.Details = null;
+        Manual.DueDate = null;
+        Manual.Tags = string.Empty;
+        Manual.RecurrenceRule = null;
+    }
+
+    private static string[] ParseTags(string? value) =>
+        string.IsNullOrWhiteSpace(value)
+            ? []
+            : value.Split(
+                    [',', ';', ' '],
+                    StringSplitOptions.RemoveEmptyEntries
+                    | StringSplitOptions.TrimEntries)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .Take(12)
+                .ToArray();
+
+    internal static DateTimeOffset? ToDueAt(
+        DateTime? dueDate,
+        string? timeZoneId)
+    {
+        if (dueDate is null)
+        {
+            return null;
+        }
+
+        var localDate = DateTime.SpecifyKind(
+            dueDate.Value.Date,
+            DateTimeKind.Unspecified);
+        var utcDate = TimeZoneInfo.ConvertTimeToUtc(
+            localDate,
+            ResolveBrowserTimeZone(timeZoneId));
+        return new DateTimeOffset(utcDate, TimeSpan.Zero);
+    }
+
+    internal static DateTime? ToDueDate(
+        DateTimeOffset? dueAt,
+        string? timeZoneId)
+    {
+        if (dueAt is null)
+        {
+            return null;
+        }
+
+        var localDate = TimeZoneInfo.ConvertTime(
+            dueAt.Value,
+            ResolveBrowserTimeZone(timeZoneId));
+        return DateTime.SpecifyKind(
+            localDate.DateTime.Date,
+            DateTimeKind.Unspecified);
+    }
+
+    private static TimeZoneInfo ResolveBrowserTimeZone(string? timeZoneId)
+    {
+        if (string.IsNullOrWhiteSpace(timeZoneId))
+        {
+            return TimeZoneInfo.Utc;
+        }
+
+        try
+        {
+            return TimeZoneInfo.FindSystemTimeZoneById(timeZoneId);
+        }
+        catch (Exception exception) when (
+            exception is TimeZoneNotFoundException or InvalidTimeZoneException)
+        {
+            return TimeZoneInfo.Utc;
+        }
+    }
 
     private static string NewIdempotencyKey(string operation) =>
         $"{operation}-{Guid.CreateVersion7():N}";
@@ -415,4 +914,28 @@
             ErrorMessage = "Use between 1 and 500 characters.")]
         public string Message { get; set; } = string.Empty;
     }
+
+    private sealed class ManualTaskForm
+    {
+        [System.ComponentModel.DataAnnotations.Required(
+            ErrorMessage = "Enter a task title.")]
+        [System.ComponentModel.DataAnnotations.StringLength(
+            200,
+            MinimumLength = 1,
+            ErrorMessage = "Use between 1 and 200 characters.")]
+        public string Title { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.StringLength(3600)]
+        public string? Details { get; set; }
+
+        public DateTime? DueDate { get; set; }
+
+        [System.ComponentModel.DataAnnotations.StringLength(400)]
+        public string Tags { get; set; } = string.Empty;
+
+        [System.ComponentModel.DataAnnotations.StringLength(512)]
+        public string? RecurrenceRule { get; set; }
+    }
+
+    private sealed record HorizonView(TaskHorizonDto? Key, string Label);
 }

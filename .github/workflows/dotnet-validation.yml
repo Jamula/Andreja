@@ -63,7 +63,7 @@ jobs:
       - id: test_unit
         name: Test unit assembly
         run: >-
-          dotnet test --test-modules tests/Andreja.UnitTests/bin/${{ matrix.configuration }}/net10.0/Andreja.UnitTests.dll
+          dotnet test --test-modules tests/Andreja.UnitTests/bin/${{ matrix.configuration }}/net11.0/Andreja.UnitTests.dll
           --no-build
           --report-trx
           --report-trx-filename Andreja.UnitTests-${{ matrix.configuration }}.trx
@@ -73,7 +73,7 @@ jobs:
         if: ${{ always() && steps.build_solution.outcome == 'success' && !cancelled() }}
         name: Test architecture assembly
         run: >-
-          dotnet test --test-modules tests/Andreja.ArchitectureTests/bin/${{ matrix.configuration }}/net10.0/Andreja.ArchitectureTests.dll
+          dotnet test --test-modules tests/Andreja.ArchitectureTests/bin/${{ matrix.configuration }}/net11.0/Andreja.ArchitectureTests.dll
           --no-build
           --report-trx
           --report-trx-filename Andreja.ArchitectureTests-${{ matrix.configuration }}.trx
@@ -83,7 +83,7 @@ jobs:
         if: ${{ always() && steps.build_solution.outcome == 'success' && !cancelled() }}
         name: Test public-site assembly
         run: >-
-          dotnet test --test-modules tests/Andreja.PublicSiteTests/bin/${{ matrix.configuration }}/net10.0/Andreja.PublicSiteTests.dll
+          dotnet test --test-modules tests/Andreja.PublicSiteTests/bin/${{ matrix.configuration }}/net11.0/Andreja.PublicSiteTests.dll
           --no-build
           --report-trx
           --report-trx-filename Andreja.PublicSiteTests-${{ matrix.configuration }}.trx
@@ -93,11 +93,21 @@ jobs:
         if: ${{ always() && steps.build_solution.outcome == 'success' && !cancelled() }}
         name: Test documentation tooling assembly
         run: >-
-          dotnet test --test-modules tests/Andreja.DocsTests/bin/${{ matrix.configuration }}/net10.0/Andreja.DocsTests.dll
+          dotnet test --test-modules tests/Andreja.DocsTests/bin/${{ matrix.configuration }}/net11.0/Andreja.DocsTests.dll
           --no-build
           --report-trx
           --report-trx-filename Andreja.DocsTests-${{ matrix.configuration }}.trx
           --results-directory artifacts/${{ matrix.configuration }}/test-results/Andreja.DocsTests
+
+      - id: test_postgresql
+        if: ${{ always() && steps.build_postgresql.outcome == 'success' && !cancelled() }}
+        name: Test PostgreSQL integration assembly with Testcontainers
+        run: >-
+          dotnet test --test-modules tests/Andreja.PostgreSqlIntegrationTests/bin/${{ matrix.configuration }}/net11.0/Andreja.PostgreSqlIntegrationTests.dll
+          --no-build
+          --report-trx
+          --report-trx-filename Andreja.PostgreSqlIntegrationTests-${{ matrix.configuration }}.trx
+          --results-directory artifacts/${{ matrix.configuration }}/test-results/Andreja.PostgreSqlIntegrationTests
 
       - id: parity
         if: always()
@@ -132,6 +142,7 @@ jobs:
             "test_architecture":"${{ steps.test_architecture.outcome }}",
             "test_public_site":"${{ steps.test_public_site.outcome }}",
             "test_docs":"${{ steps.test_docs.outcome }}",
+            "test_postgresql":"${{ steps.test_postgresql.outcome }}",
             "evidence_contract":"${{ steps.evidence_contract.outcome }}",
             "parity":"${{ steps.parity.outcome }}"}
         run: >-

@@ -959,10 +959,21 @@ public sealed class OperationsContractTests
             Path.Join(root, "deploy", "compose.maintenance.yaml"));
         var migration = File.ReadAllText(
             Path.Join(root, "deploy", "compose.migration.yaml"));
+        using var supplyChainPolicy = JsonDocument.Parse(File.ReadAllText(
+            Path.Join(root, "supply-chain-policy.json")));
         var schema = File.ReadAllText(
             Path.Join(root, "docs", "operations", "application-export-v1.schema.json"));
         var portabilityCli = File.ReadAllText(
             Path.Join(root, "src", "Andreja.Portability.Cli", "Program.cs"));
+        var runtimeImage = supplyChainPolicy.RootElement
+            .GetProperty("baseImages")
+            .GetProperty("runtime")
+            .GetString();
+        Assert.IsNotNull(runtimeImage);
+        var digestSeparator = runtimeImage.IndexOf('@', StringComparison.Ordinal);
+        Assert.IsGreaterThan(0, digestSeparator);
+        var runtimeImageName = runtimeImage[..digestSeparator];
+        var runtimeImageDigest = runtimeImage[(digestSeparator + 1)..];
 
         Assert.Contains("image: ${ANDREJA_IMAGE:?", compose, StringComparison.Ordinal);
         Assert.Contains(
@@ -972,6 +983,22 @@ public sealed class OperationsContractTests
         Assert.DoesNotContain("POSTGRES_PASSWORD:", compose, StringComparison.Ordinal);
         Assert.Contains("POSTGRES_PASSWORD_FILE:", compose, StringComparison.Ordinal);
         Assert.Contains("USER $APP_UID", dockerfile, StringComparison.Ordinal);
+        Assert.StartsWith(
+            "mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled-extra@sha256:",
+            runtimeImage,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"ARG DOTNET_RUNTIME_IMAGE={runtimeImage}",
+            dockerfile,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"ARG RUNTIME_BASE_NAME={runtimeImageName}",
+            dockerfile,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"ARG RUNTIME_BASE_DIGEST={runtimeImageDigest}",
+            dockerfile,
+            StringComparison.Ordinal);
         Assert.AreEqual(2, dockerfile.Split("@sha256:", StringSplitOptions.None).Length - 1);
         Assert.Contains(
             "org.opencontainers.image.licenses=\"Apache-2.0\"",

@@ -4,7 +4,9 @@ using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Text.Json.Nodes;
 using Andreja.Modules.Identity;
+using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Portability;
 using Npgsql;
 
@@ -82,7 +84,7 @@ public static class PostgreSqlApplicationPortability
         new(PortableDataArea.Audit, "audit.ndjson",
         [
             Query("taskAudit", """SELECT jsonb_build_object('type','taskAudit','value',to_jsonb(a))::text FROM open_loops.task_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
-            Query("proposalAudit", """SELECT jsonb_build_object('type','proposalAudit','value',to_jsonb(a))::text FROM open_loops.proposal_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
+            Query("proposalAudit", """SELECT jsonb_build_object('type','proposalAudit','value',to_jsonb(a))::text FROM control_plane.proposal_audit a WHERE "TenantId"=@tenant ORDER BY "OccurredAt","Id" """),
         ]),
         new(PortableDataArea.Settings, "settings.ndjson",
         [
@@ -91,8 +93,8 @@ public static class PostgreSqlApplicationPortability
         new(PortableDataArea.Semantic, "semantic.ndjson", []),
         new(PortableDataArea.Provenance, "provenance.ndjson",
         [
-            Query("proposal", """SELECT jsonb_build_object('type','proposal','value',to_jsonb(p))::text FROM open_loops.proposals p WHERE "TenantId"=@tenant ORDER BY "Id" """),
-            Query("proposalReceipt", """SELECT jsonb_build_object('type','proposalReceipt','value',to_jsonb(r))::text FROM open_loops.proposal_receipts r WHERE "TenantId"=@tenant ORDER BY "ActorId","IdempotencyKey" """),
+            Query("proposal", """SELECT jsonb_build_object('type','proposal','value',to_jsonb(p))::text FROM control_plane.proposals p WHERE "TenantId"=@tenant ORDER BY "Id" """),
+            Query("proposalReceipt", """SELECT jsonb_build_object('type','proposalReceipt','value',to_jsonb(r))::text FROM control_plane.proposal_receipts r WHERE "TenantId"=@tenant ORDER BY "ActorId","IdempotencyKey" """),
         ]),
     ];
 
@@ -422,7 +424,10 @@ public static class PostgreSqlApplicationPortability
                             throw new InvalidDataException("An artifact exceeds the record-count limit.");
                         }
 
-                        var canonical = Canonicalize(Encoding.UTF8.GetBytes(reader.GetString(0)));
+                        var exportJson = item.Type == "task"
+                            ? CreatePortableTaskJson(reader.GetString(0))
+                            : reader.GetString(0);
+                        var canonical = Canonicalize(Encoding.UTF8.GetBytes(exportJson));
                         if (output.Length + canonical.Length + 1 > MaximumArtifactBytes)
                         {
                             throw new InvalidDataException("An artifact exceeds the expanded-size limit.");
@@ -442,6 +447,16 @@ public static class PostgreSqlApplicationPortability
         }
 
         return (output.ToArray(), count);
+    }
+
+    internal static string CreatePortableTaskJson(string record)
+    {
+        var root = JsonNode.Parse(record)?.AsObject()
+            ?? throw new InvalidDataException("The task export row is invalid.");
+        var value = root["value"]?.AsObject()
+            ?? throw new InvalidDataException("The task export value is invalid.");
+        value["Details"] = OpenLoopTask.GetVisibleDetails(value["Details"]?.GetValue<string?>());
+        return root.ToJsonString();
     }
 
     internal static byte[] CreateZip(IReadOnlyDictionary<string, byte[]> files)
@@ -775,11 +790,37 @@ public static class PostgreSqlApplicationPortability
 
                 var value = root.GetProperty("value");
                 RequireProperties(value, fields);
+                if (type == "task")
+                {
+                    value = ProtectPortableTaskDetails(value);
+                }
+
                 result[type].Add(value.Clone());
             }
         }
 
         return result;
+    }
+
+    private static JsonElement ProtectPortableTaskDetails(JsonElement task)
+    {
+        if (!task.TryGetProperty("Details", out var detailsElement)
+            || detailsElement.ValueKind is JsonValueKind.Null)
+        {
+            return task;
+        }
+
+        var details = detailsElement.GetString()
+            ?? throw new InvalidDataException("A task detail value is invalid.");
+        var visibleDetails = OpenLoopTask.GetVisibleDetails(details);
+        if (string.Equals(details, visibleDetails, StringComparison.Ordinal))
+        {
+            return task;
+        }
+
+        var portableTask = JsonNode.Parse(task.GetRawText())!.AsObject();
+        portableTask["Details"] = OpenLoopTask.EncodeDetails(details, [], null);
+        return JsonSerializer.SerializeToElement(portableTask, JsonOptions);
     }
 
     private static void ValidateLineage(
@@ -1009,13 +1050,13 @@ public static class PostgreSqlApplicationPortability
             .ConfigureAwait(false);
         await InsertAsync(connection, transaction, "open_loops.task_receipts", records["taskReceipt"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposals", records["proposal"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposals", records["proposal"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposal_receipts", records["proposalReceipt"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposal_receipts", records["proposalReceipt"], cancellationToken)
             .ConfigureAwait(false);
         await InsertAsync(connection, transaction, "open_loops.task_audit", records["taskAudit"], cancellationToken)
             .ConfigureAwait(false);
-        await InsertAsync(connection, transaction, "open_loops.proposal_audit", records["proposalAudit"], cancellationToken)
+        await InsertAsync(connection, transaction, "control_plane.proposal_audit", records["proposalAudit"], cancellationToken)
             .ConfigureAwait(false);
     }
 
@@ -1090,9 +1131,9 @@ public static class PostgreSqlApplicationPortability
             SELECT table_schema, table_name
             FROM information_schema.tables
             WHERE table_type='BASE TABLE'
-              AND table_schema IN ('identity','open_loops','portability')
+              AND table_schema IN ('identity','control_plane','open_loops')
               AND table_name <> '__migrations'
-              AND NOT (table_schema='portability' AND table_name='application_imports')
+              AND NOT (table_schema='control_plane' AND table_name='application_imports')
             ORDER BY table_schema, table_name
             """;
         var tables = new List<DatabaseTable>();
@@ -1168,7 +1209,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         const string sql =
-            """SELECT "ExportId","ManifestSha256","TenantReference" FROM portability.application_imports LIMIT 2""";
+            """SELECT "ExportId","ManifestSha256","TenantReference" FROM control_plane.application_imports LIMIT 2""";
         var command = CreateCommand(sql, connection, transaction);
         await using (command.ConfigureAwait(false))
         {
@@ -1201,7 +1242,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         const string sql =
-            """INSERT INTO portability.application_imports ("ExportId","ManifestSha256","TenantReference","ImportedAt") VALUES (@id,@digest,@tenant,@at)""";
+            """INSERT INTO control_plane.application_imports ("ExportId","ManifestSha256","TenantReference","ImportedAt") VALUES (@id,@digest,@tenant,@at)""";
         var command = CreateCommand(sql, connection, transaction);
         await using (command.ConfigureAwait(false))
         {
@@ -1219,7 +1260,7 @@ public static class PostgreSqlApplicationPortability
         CancellationToken cancellationToken)
     {
         var command = CreateCommand(
-            "SELECT to_regclass('portability.application_imports') IS NOT NULL",
+            "SELECT to_regclass('control_plane.application_imports') IS NOT NULL",
             connection,
             transaction);
         await using (command.ConfigureAwait(false))
@@ -1227,7 +1268,7 @@ public static class PostgreSqlApplicationPortability
             if (await command.ExecuteScalarAsync(cancellationToken).ConfigureAwait(false) is not true)
             {
                 throw new InvalidOperationException(
-                    "The explicit ApplicationPortability database migration has not been applied.");
+                    "The explicit 20261207040625_SplitPersistenceSchemas database migration has not been applied.");
             }
         }
     }
@@ -1261,7 +1302,6 @@ public static class PostgreSqlApplicationPortability
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = false,
-            Multiplexing = false,
             Enlist = false,
             ApplicationName = "Andreja application import lock",
         };

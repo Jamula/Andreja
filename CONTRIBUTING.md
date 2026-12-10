@@ -77,7 +77,7 @@ strict governance and verification gates:
 ## Engineering, C#, and testing standards
 
 - **SDK and build baseline:**
-  `.NET 10` SDK `10.0.404` is pinned in [`global.json`](global.json) with
+  `.NET 11` SDK `11.0.100` is pinned in [`global.json`](global.json) with
   `rollForward: disable`. [`Directory.Build.props`](Directory.Build.props)
   enforces `Nullable = enable`, `ImplicitUsings = enable`,
   `TreatWarningsAsErrors = true`, `AnalysisLevel = latest-recommended`,
@@ -95,8 +95,8 @@ strict governance and verification gates:
   keep domain and skill contracts free of external provider SDK types, ambient
   credentials, and unconfirmed side effects.
 - **Microsoft Testing Platform (`MTP`) and test inventory parity:**
-  All five `.NET` test projects use `MSTest.Sdk` `4.5.1` and
-  `Microsoft.Testing.Extensions.TrxReport` `2.5.2` on
+  All five `.NET` test projects use `MSTest.Sdk` `4.5.3` and
+  `Microsoft.Testing.Extensions.TrxReport` `2.5.3` on
   `Microsoft.Testing.Platform` (`global.json` test runner). Invoke `dotnet test`
   with `--solution`, `--project`, or `--test-modules`, and emit TRX reports with
   `--report-trx` (never VSTest `--logger`). Adding, removing, or renaming tests
@@ -140,22 +140,22 @@ dotnet build tests\Andreja.PostgreSqlIntegrationTests\Andreja.PostgreSqlIntegrat
 
 dotnet test --solution Andreja.slnx --configuration Debug --no-build
 
-dotnet test --test-modules tests\Andreja.UnitTests\bin\Release\net10.0\Andreja.UnitTests.dll `
+dotnet test --test-modules tests\Andreja.UnitTests\bin\Release\net11.0\Andreja.UnitTests.dll `
   --no-build `
   --report-trx `
   --report-trx-filename Andreja.UnitTests-Release.trx `
   --results-directory artifacts\Release\test-results\Andreja.UnitTests
-dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Release\net10.0\Andreja.ArchitectureTests.dll `
+dotnet test --test-modules tests\Andreja.ArchitectureTests\bin\Release\net11.0\Andreja.ArchitectureTests.dll `
   --no-build `
   --report-trx `
   --report-trx-filename Andreja.ArchitectureTests-Release.trx `
   --results-directory artifacts\Release\test-results\Andreja.ArchitectureTests
-dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Release\net10.0\Andreja.PublicSiteTests.dll `
+dotnet test --test-modules tests\Andreja.PublicSiteTests\bin\Release\net11.0\Andreja.PublicSiteTests.dll `
   --no-build `
   --report-trx `
   --report-trx-filename Andreja.PublicSiteTests-Release.trx `
   --results-directory artifacts\Release\test-results\Andreja.PublicSiteTests
-dotnet test --test-modules tests\Andreja.DocsTests\bin\Release\net10.0\Andreja.DocsTests.dll `
+dotnet test --test-modules tests\Andreja.DocsTests\bin\Release\net11.0\Andreja.DocsTests.dll `
   --no-build `
   --report-trx `
   --report-trx-filename Andreja.DocsTests-Release.trx `

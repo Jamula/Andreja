@@ -3,6 +3,7 @@ using Andreja.AppHost.Hosting;
 using Andreja.AppHost.Components.Pages;
 using Andreja.AppHost.OpenLoops;
 using Andreja.Adapters.Identity.AspNetCore;
+using Andreja.Adapters.PostgreSql;
 using Andreja.Modules.Channels;
 using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Semantics;
@@ -12,6 +13,9 @@ using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Channels;
 using Andreja.Platform.Contracts.Skills;
 using Andreja.Platform.Contracts.Semantics;
+using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Andreja.ArchitectureTests;
 
@@ -51,6 +55,8 @@ public sealed class DependencyDirectionTests
     [DataRow("Microsoft.AspNetCore")]
     [DataRow("Microsoft.EntityFrameworkCore")]
     [DataRow("Npgsql")]
+    [DataRow("Microsoft.Extensions.AI.Abstractions")]
+    [DataRow("ModelContextProtocol.Core")]
     [DataRow("Azure.AI.OpenAI")]
     [DataRow("Future.ProviderSdk")]
     public void ModuleReferenceAllowlistRejectsNonApprovedAssemblies(string assemblyName)
@@ -100,6 +106,60 @@ public sealed class DependencyDirectionTests
         Assert.IsFalse(typeof(AspNetCoreIdentityAdapter).Assembly.GetTypes().Any(
             type => type.Name.Contains("FakeAuth", StringComparison.OrdinalIgnoreCase)
                 || type.Name.Contains("TestAuth", StringComparison.OrdinalIgnoreCase)));
+    }
+
+    [TestMethod]
+    public void PostgreSqlPersistenceUsesPerModuleSchemas()
+    {
+        using var context = new AndrejaIdentityDbContextFactory().CreateDbContext([]);
+        var tables = context.Model.GetEntityTypes()
+            .Select(entity => new
+            {
+                Name = entity.ClrType.Name,
+                Schema = entity.GetSchema(),
+            })
+            .ToArray();
+
+        Assert.IsNotEmpty(tables);
+        Assert.IsTrue(tables.All(table =>
+            table.Schema is "identity" or "control_plane" or "open_loops"));
+        Assert.AreEqual(
+            "control_plane",
+            tables.Single(table => table.Name == "ProposalRecord").Schema);
+        Assert.AreEqual(
+            "control_plane",
+            tables.Single(table => table.Name == "ProposalAuditRecord").Schema);
+        Assert.AreEqual(
+            "control_plane",
+            tables.Single(table => table.Name == "ProposalReceiptRecord").Schema);
+        Assert.AreEqual(
+            "control_plane",
+            tables.Single(table => table.Name == "ApplicationImportRecord").Schema);
+        Assert.AreEqual(
+            "open_loops",
+            tables.Single(table => table.Name == "OpenLoopTask").Schema);
+        Assert.AreEqual(
+            "open_loops",
+            tables.Single(table => table.Name == "OpenLoopTaskAudit").Schema);
+        Assert.AreEqual(
+            "open_loops",
+            tables.Single(table => table.Name == "OpenLoopTaskReceipt").Schema);
+    }
+
+    [TestMethod]
+    public void PostgreSqlPersistenceRegistersOneSharedDataSource()
+    {
+        var services = new ServiceCollection();
+
+        services.AddAndrejaIdentityPostgreSql(
+            "Host=localhost;Database=architecture;Username=architecture;Password=architecture");
+
+        var registrations = services
+            .Where(descriptor => descriptor.ServiceType == typeof(NpgsqlDataSource))
+            .ToArray();
+
+        Assert.HasCount(1, registrations);
+        Assert.AreEqual(ServiceLifetime.Singleton, registrations[0].Lifetime);
     }
 
     [TestMethod]

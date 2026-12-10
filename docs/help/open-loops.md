@@ -1,7 +1,8 @@
 # Open Loops tasks
 
-Open Loops turns an assistant request into a task only after you approve the exact
-change.
+Open Loops is the local daily-driver task view. Assistant- and file-derived tasks
+require proposal approval; direct manual actions are authenticated, versioned,
+idempotent, and audited.
 
 ## Create a task
 
@@ -18,13 +19,38 @@ change.
 The page shows the assistant provider and model selected by the self-host operator,
 whether it is ready, who receives submitted content, and the operator-recorded
 retention disclosure. The deterministic provider is local, offline, and ready by
-default. A configured `openai-compatible` profile sends only the current request and
-the exact typed tool schema to its one allowlisted endpoint. It does not send the
-credential in the JSON body or expose it to the skill.
+default. A configured `openai-compatible` profile sends the current request, up to
+20 prior user or assistant conversation turns (2,000 characters each), and the exact
+typed tool schema to its one allowlisted endpoint. It does not send the credential
+in the JSON body or expose it to the skill.
 
 The assistant is allowed to call only the versioned
 `open-loops.propose-task` tool. Preparing or dismissing a proposal does not create
 a task. An expired proposal must be prepared again.
+
+## Daily-driver views and direct actions
+
+- **Inbox, Today, Upcoming, Waiting for, and Completed** separate tasks by status
+  and local due date. Search checks title, notes, source kind, and source reference;
+  the tag filter is exact and case-insensitive.
+- **Direct capture** creates a task without an assistant call after local form and
+  server validation. Manual **Edit** writes title, notes, due date, tags, and an
+  optional RFC 5545 `RRULE` with a finite positive `COUNT`; `UNTIL` and unbounded
+  rules are rejected. Edits carry an expected version and do not overwrite a
+  concurrent change.
+- **Waiting for** records a held task, **Reopen** returns a completed or waiting task
+  to open state, and the post-action **Undo and reopen** control reverses the latest
+  complete/wait state change.
+- Recurring tasks create at most one next audited instance when the current instance
+  is completed. Confirmation retries and completion retries do not duplicate it.
+
+## Import local files
+
+**Import local Markdown, calendar, or email** accepts one `.md`, `.markdown`, `.ics`,
+or `.eml` file up to 1 MiB. Email attachments are rejected. Calendar times must be
+UTC or a known IANA timezone. Plain text or calendar/email instructions remain
+untrusted data: the parser returns bounded proposal items, never executes a tool, and
+never writes a task directly. Review and confirm every returned proposal individually.
 
 ## Manage and own your data
 

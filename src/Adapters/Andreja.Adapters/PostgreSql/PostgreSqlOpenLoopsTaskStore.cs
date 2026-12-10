@@ -32,7 +32,8 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
     {
         EnsureCurrentContext(context);
         ArgumentNullException.ThrowIfNull(task);
-        var intent = $"create:{proposalId:D}";
+        var intent =
+            $"create:{proposalId:D}:{OpenLoopTask.GetCreatePayloadDigest(task)}";
         var replay = await FindReplayAsync(context, idempotencyKey, intent, cancellationToken)
             .ConfigureAwait(false);
         if (replay is not null)
@@ -103,6 +104,38 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         string idempotencyKey,
         DateTimeOffset occurredAt,
         CancellationToken cancellationToken = default) =>
+        CompleteWithSuccessorAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            null,
+            cancellationToken);
+
+    public Task<TaskMutationResult?> GetCompletionReplayAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        CancellationToken cancellationToken = default)
+    {
+        EnsureCurrentContext(context);
+        return FindReplayAsync(
+            context,
+            idempotencyKey,
+            OpenLoopTask.GetCompletionIntent(taskId, expectedVersion),
+            cancellationToken);
+    }
+
+    public Task<TaskMutationResult> CompleteWithSuccessorAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        OpenLoopTask? successor,
+        CancellationToken cancellationToken = default) =>
         MutateAsync(
             context,
             taskId,
@@ -111,7 +144,70 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             occurredAt,
             "complete",
             task => task.Complete(occurredAt),
-            delete: false,
+            false,
+            task => task.Status is OpenLoopTaskStatus.Open
+                or OpenLoopTaskStatus.WaitingFor,
+            cancellationToken,
+            successor);
+
+    public Task<TaskMutationResult> UpdateAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        TaskEditInput input,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "update",
+            task => task.Update(input),
+            false,
+            task => task.Status != OpenLoopTaskStatus.Completed,
+            cancellationToken,
+            intentSuffix: OpenLoopTask.GetEditPayloadDigest(input));
+
+    public Task<TaskMutationResult> ReopenAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "reopen",
+            task => task.Reopen(),
+            false,
+            task => task.Status != OpenLoopTaskStatus.Open,
+            cancellationToken,
+            reverseRecurringSuccessor: true);
+
+    public Task<TaskMutationResult> WaitAsync(
+        TenantPrincipalContext context,
+        Guid taskId,
+        long expectedVersion,
+        string idempotencyKey,
+        DateTimeOffset occurredAt,
+        CancellationToken cancellationToken = default) =>
+        MutateAsync(
+            context,
+            taskId,
+            expectedVersion,
+            idempotencyKey,
+            occurredAt,
+            "wait",
+            task => task.WaitFor(),
+            false,
+            task => task.Status == OpenLoopTaskStatus.Open,
             cancellationToken);
 
     public Task<TaskMutationResult> DeleteAsync(
@@ -129,7 +225,8 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
             occurredAt,
             "delete",
             _ => { },
-            delete: true,
+            true,
+            _ => true,
             cancellationToken);
 
     private async Task<TaskMutationResult> MutateAsync(
@@ -141,10 +238,17 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
         string operation,
         Action<OpenLoopTask> mutation,
         bool delete,
-        CancellationToken cancellationToken)
+        Func<OpenLoopTask, bool> isApplicable,
+        CancellationToken cancellationToken,
+        OpenLoopTask? successor = null,
+        string? intentSuffix = null,
+        bool reverseRecurringSuccessor = false)
     {
         EnsureCurrentContext(context);
-        var intent = $"{operation}:{taskId:D}:{expectedVersion}";
+        var intent = operation == "complete"
+            ? OpenLoopTask.GetCompletionIntent(taskId, expectedVersion)
+            : $"{operation}:{taskId:D}:{expectedVersion}"
+                + (intentSuffix is null ? string.Empty : $":{intentSuffix}");
         var replay = await FindReplayAsync(context, idempotencyKey, intent, cancellationToken)
             .ConfigureAwait(false);
         if (replay is not null)
@@ -177,8 +281,7 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 cancellationToken).ConfigureAwait(false);
         }
 
-        if (task.Version != expectedVersion
-            || operation == "complete" && task.Status != OpenLoopTaskStatus.Open)
+        if (task.Version != expectedVersion || !isApplicable(task))
         {
             return await SaveReceiptAsync(
                 context,
@@ -189,12 +292,111 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 cancellationToken).ConfigureAwait(false);
         }
 
+        if (successor is not null
+            && (successor.TenantId != context.TenantId
+                || successor.OwnerPrincipalId != context.PrincipalId))
+        {
+            return await SaveReceiptAsync(
+                context,
+                idempotencyKey,
+                intent,
+                TaskMutationOutcome.Denied,
+                null,
+                cancellationToken).ConfigureAwait(false);
+        }
+
+        var addSuccessor = false;
+        OpenLoopTask? successorToRemove = null;
+        if (successor is not null)
+        {
+            var existing = await database.OpenLoopTasks
+                .AsNoTracking()
+                .SingleOrDefaultAsync(
+                    candidate => candidate.Id == successor.Id,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (existing is not null
+                && !OpenLoopTask.HasSameCreationContent(existing, successor))
+            {
+                return await SaveReceiptAsync(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    TaskMutationOutcome.Conflict,
+                    task,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            addSuccessor = existing is null;
+        }
+
+        if (reverseRecurringSuccessor
+            && task.Status == OpenLoopTaskStatus.Completed
+            && OpenLoopTask.GetNextSuccessorIdentity(task) is { } successorIdentity)
+        {
+            successorToRemove = await database.OpenLoopTasks
+                .SingleOrDefaultAsync(
+                    candidate => candidate.Id == successorIdentity.TaskId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (successorToRemove is not null
+                && !OpenLoopTask.IsUnchangedSuccessor(
+                    task,
+                    successorToRemove,
+                    successorIdentity))
+            {
+                return await SaveReceiptAsync(
+                    context,
+                    idempotencyKey,
+                    intent,
+                    TaskMutationOutcome.Conflict,
+                    task,
+                    cancellationToken).ConfigureAwait(false);
+            }
+        }
+
         var transaction = await database.Database
             .BeginTransactionAsync(cancellationToken)
             .ConfigureAwait(false);
         await using (transaction.ConfigureAwait(false))
         {
             mutation(task);
+            if (successor is not null && addSuccessor)
+            {
+                successor = OpenLoopTask.FromSnapshot(
+                    successor.Snapshot() with
+                    {
+                        Version = OpenLoopTask.GetSuccessorVersion(task),
+                    });
+                database.OpenLoopTasks.Add(successor);
+                database.OpenLoopTaskAudits.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId,
+                    context.PrincipalId,
+                    successor.Id,
+                    "create",
+                    "applied",
+                    successor.SourceKind,
+                    successor.SourceReference,
+                    successor.CreatedAt));
+            }
+            if (successorToRemove is not null)
+            {
+                await DetachTaskReceiptsAsync(
+                    successorToRemove.Id,
+                    cancellationToken).ConfigureAwait(false);
+                database.OpenLoopTasks.Remove(successorToRemove);
+                database.OpenLoopTaskAudits.Add(new(
+                    Guid.CreateVersion7(),
+                    context.TenantId,
+                    context.PrincipalId,
+                    successorToRemove.Id,
+                    "delete",
+                    "applied",
+                    "undo",
+                    context.PrincipalId.Value.ToString("D"),
+                    occurredAt));
+            }
             database.OpenLoopTaskAudits.Add(new(
                 Guid.CreateVersion7(),
                 context.TenantId,
@@ -211,10 +413,12 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 idempotencyKey,
                 intent,
                 TaskMutationOutcome.Applied,
-                task.Id,
-                task.Version));
+                delete ? null : task.Id,
+                delete ? null : task.Version));
             if (delete)
             {
+                await DetachTaskReceiptsAsync(task.Id, cancellationToken)
+                    .ConfigureAwait(false);
                 var proposals = await database.Proposals
                     .Where(proposal => proposal.ActiveTaskId == task.Id)
                     .ToArrayAsync(cancellationToken)
@@ -259,6 +463,20 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                     cancellationToken).ConfigureAwait(false);
                 return concurrent ?? new(TaskMutationOutcome.Conflict, null);
             }
+        }
+    }
+
+    private async Task DetachTaskReceiptsAsync(
+        Guid taskId,
+        CancellationToken cancellationToken)
+    {
+        var receipts = await database.OpenLoopTaskReceipts
+            .Where(receipt => receipt.TaskId == taskId)
+            .ToArrayAsync(cancellationToken)
+            .ConfigureAwait(false);
+        foreach (var receipt in receipts)
+        {
+            receipt.DetachTask();
         }
     }
 

@@ -3,6 +3,7 @@ using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
+using Npgsql;
 
 namespace Andreja.Adapters.PostgreSql;
 
@@ -21,13 +22,18 @@ public static class PostgreSqlServiceCollectionExtensions
         services.AddScoped<ScopedTenantPrincipalContext>();
         services.AddScoped<ITenantPrincipalContextAccessor>(
             provider => provider.GetRequiredService<ScopedTenantPrincipalContext>());
+        services.AddSingleton(_ =>
+        {
+            var dataSourceBuilder = new NpgsqlDataSourceBuilder(connectionString);
+            ContentSafeTracingAction(dataSourceBuilder);
+            return dataSourceBuilder.Build();
+        });
         services.AddDbContext<AndrejaIdentityDbContext>(
-            options => options.UseNpgsql(
-                connectionString,
+            (provider, options) => options.UseNpgsql(
+                provider.GetRequiredService<NpgsqlDataSource>(),
                 npgsql =>
                 {
                     npgsql.MigrationsHistoryTable("__migrations", "identity");
-                    npgsql.ConfigureDataSource(ContentSafeTracingAction);
                 }));
         services.AddScoped<IIdentityStore, PostgreSqlIdentityStore>();
 

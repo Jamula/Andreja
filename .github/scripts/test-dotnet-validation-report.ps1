@@ -67,6 +67,7 @@ try {
         test_architecture = 'success'
         test_public_site = 'success'
         test_docs = 'success'
+        test_postgresql = 'success'
         evidence_contract = 'success'
         parity = 'success'
     }
@@ -90,11 +91,21 @@ try {
         'The documentation-tooling runtime outcome was not preserved in the report.'
     Assert-True ((@($validReport.validation.commands) -match 'Andreja.DocsTests').Count -gt 0) `
         'The report command list omitted the documentation-tooling test invocation.'
+    $postgresProject = @($validReport.test_projects.included |
+        Where-Object path -eq 'tests/Andreja.PostgreSqlIntegrationTests/Andreja.PostgreSqlIntegrationTests.csproj')
+    Assert-True ($postgresProject.Count -eq 1) `
+        'The PostgreSQL integration project was not classified as included.'
+    Assert-True ($postgresProject[0].runtime_result -eq 'success') `
+        'The PostgreSQL runtime outcome was not preserved in the report.'
+    Assert-True ((@($validReport.validation.commands) -match 'Andreja.PostgreSqlIntegrationTests.*--report-trx').Count -gt 0) `
+        'The report command list omitted the PostgreSQL MTP TRX invocation.'
     $summary = Get-Content -LiteralPath $summaryPath -Raw
     Assert-True ($summary.Contains('Andreja.PublicSiteTests.csproj')) `
         'The step summary omitted the public-site project.'
     Assert-True ($summary.Contains('Andreja.DocsTests.csproj')) `
         'The step summary omitted the documentation-tooling project.'
+    Assert-True ($summary.Contains('Andreja.PostgreSqlIntegrationTests.csproj')) `
+        'The step summary omitted the PostgreSQL integration project.'
 
     $missingResults = [ordered]@{}
     foreach ($name in $validResults.Keys) {

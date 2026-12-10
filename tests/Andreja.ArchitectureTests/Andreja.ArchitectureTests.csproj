@@ -6,6 +6,9 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <PackageReference Include="Ical.Net" />
+    <PackageReference Include="MimeKit" />
+    <PackageReference Include="NodaTime" />
     <PackageReference Include="Microsoft.Testing.Extensions.TrxReport">
       <PrivateAssets>all</PrivateAssets>
     </PackageReference>

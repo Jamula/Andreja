@@ -1,5 +1,6 @@
 using Andreja.Adapters.PostgreSql;
 using Andreja.Modules.Identity;
+using Andreja.Modules.OpenLoops;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
@@ -13,6 +14,7 @@ using System.Text.Json.Nodes;
 namespace Andreja.PostgreSqlIntegrationTests;
 
 [TestClass]
+[DoNotParallelize]
 public sealed class ApplicationPortabilityTests
 {
     private static readonly string[] ExpectedReauthorizationProviderReferences =
@@ -27,9 +29,7 @@ public sealed class ApplicationPortabilityTests
     [TestInitialize]
     public async Task InitializeAsync()
     {
-        adminConnectionString = Environment.GetEnvironmentVariable("ANDREJA_TEST_POSTGRES")
-            ?? throw new InvalidOperationException(
-                "BLOCKED: set ANDREJA_TEST_POSTGRES to a disposable local PostgreSQL database.");
+        adminConnectionString = PostgreSqlTestDatabase.GetConnectionString();
 
         var configured = new NpgsqlConnectionStringBuilder(adminConnectionString);
         if (string.IsNullOrWhiteSpace(configured.Database)
@@ -74,16 +74,6 @@ public sealed class ApplicationPortabilityTests
     public async Task DisposeAsync()
     {
         List<Exception> cleanupFailures = [];
-        try
-        {
-            NpgsqlConnection.ClearAllPools();
-        }
-        catch (Exception exception) when (
-            exception is NpgsqlException or InvalidOperationException or TimeoutException)
-        {
-            cleanupFailures.Add(exception);
-        }
-
         if (!string.IsNullOrEmpty(sourceDatabase))
         {
             try
@@ -194,7 +184,7 @@ public sealed class ApplicationPortabilityTests
                 ("Id","TenantId","ActorId","ResourceId","Operation","Outcome","SourceKind",
                  "SourceReference","OccurredAt")
                 VALUES (@taskAudit,@tenant,@principal,@id,'create','applied','user','integration',@at);
-                INSERT INTO open_loops.proposals
+                INSERT INTO control_plane.proposals
                 ("Id","Version","TenantId","ActorId","ActorAppUserId","SourceActorId",
                  "Purpose","SourceKind","SourceReference","Operation","ResourceReference",
                  "CanonicalPayload","PayloadDigest","BeforeCanonical","AfterCanonical",
@@ -202,12 +192,12 @@ public sealed class ApplicationPortabilityTests
                 VALUES (@proposal,2,@tenant,@principal,@user,@principal,'open-loops','user',
                         'integration','create','task:portable',@payload,@digest,'{}',@payload,
                         @at,@expires,1,@id);
-                INSERT INTO open_loops.proposal_receipts
+                INSERT INTO control_plane.proposal_receipts
                 ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId","ProposalVersion",
                  "Outcome","TaskId","TaskVersion")
                 VALUES (@tenant,@principal,'portable-proposal-key','confirm:integration',
                         @proposal,2,0,@id,1);
-                INSERT INTO open_loops.proposal_audit
+                INSERT INTO control_plane.proposal_audit
                 ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
                  "SourceKind","SourceReference","OccurredAt")
                 VALUES (@proposalAudit,@tenant,@principal,@proposal,2,0,0,'user','integration',@at)
@@ -263,7 +253,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(0, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(0, await CountAsync(
                 targetConnectionString,
-                "portability.application_imports"));
+                "control_plane.application_imports"));
             await ExecuteAsync(
                 targetConnectionString,
                 """
@@ -286,7 +276,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(0, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(0, await CountAsync(
                 targetConnectionString,
-                "portability.application_imports"));
+                "control_plane.application_imports"));
 
             await ExecuteAsync(
                 targetConnectionString,
@@ -312,11 +302,15 @@ public sealed class ApplicationPortabilityTests
                 approvedExportId: exported.ExportId);
             Assert.IsFalse(imported.DryRun);
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.tasks"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposals"));
+            Assert.AreEqual(1, await CountAsync(targetConnectionString, "control_plane.proposals"));
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.task_receipts"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposal_receipts"));
+            Assert.AreEqual(
+                1,
+                await CountAsync(targetConnectionString, "control_plane.proposal_receipts"));
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.task_audit"));
-            Assert.AreEqual(1, await CountAsync(targetConnectionString, "open_loops.proposal_audit"));
+            Assert.AreEqual(
+                1,
+                await CountAsync(targetConnectionString, "control_plane.proposal_audit"));
             Assert.AreEqual(
                 "Portable visible task",
                 await ScalarAsync<string>(
@@ -353,6 +347,134 @@ public sealed class ApplicationPortabilityTests
             {
                 File.Delete(archive);
             }
+        }
+    }
+
+    [TestMethod]
+    public async Task ExportImportRoundTripUsesV1DetailsWithinLegacyStorageLimit()
+    {
+        var dueAt = new DateTimeOffset(2026, 12, 15, 8, 0, 0, TimeSpan.Zero);
+        var visibleDetails = new string('x', 3600);
+        var recurrence = new TaskRecurrenceSnapshot(
+            Guid.CreateVersion7().ToString("D"),
+            dueAt,
+            "UTC",
+            "FREQ=WEEKLY;COUNT=4",
+            "occurrence-1",
+            1);
+        var details = OpenLoopTask.EncodeDetails(
+            visibleDetails,
+            ["operations", "weekly"],
+            recurrence.RecurrenceRule,
+            recurrence);
+        Assert.IsTrue(details!.Length > 4000);
+        var tenant = await SeedPortableTenantAsync(
+            "PORTABLE-RECURRENCE",
+            "Tagged recurring task",
+            details,
+            dueAt);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var archive = ArchivePath();
+        try
+        {
+            var exported = await PostgreSqlApplicationPortability.ExportAsync(
+                sourceConnectionString,
+                tenant,
+                archive,
+                key,
+                "recurrence-round-trip");
+            string? schemaVersion = null;
+            string? archivedDetails = null;
+            await RewriteAuthenticatedArchiveAsync(
+                archive,
+                key,
+                files =>
+                {
+                    schemaVersion = ParseObject(files["manifest.json"])["schemaVersion"]!
+                        .GetValue<string>();
+                    archivedDetails = ParseRecords(files["records.ndjson"])
+                        .Single(record => record["type"]!.GetValue<string>() == "task")
+                        ["value"]!["Details"]!
+                        .GetValue<string>();
+                });
+            Assert.AreEqual("1.0.0", schemaVersion);
+            Assert.AreEqual(visibleDetails, archivedDetails);
+            Assert.IsLessThanOrEqualTo(4000, archivedDetails!.Length);
+            await ExecuteAsync(
+                targetConnectionString,
+                """ALTER TABLE open_loops.tasks ALTER COLUMN "Details" TYPE character varying(4000)""");
+            await PostgreSqlApplicationPortability.ImportAsync(
+                targetConnectionString,
+                archive,
+                key,
+                commit: true,
+                exported.ExportId);
+
+            var restored = await ReadPortableTaskAsync(tenant);
+            Assert.AreEqual(visibleDetails, restored.Details);
+            Assert.AreEqual(visibleDetails, restored.DisplayDetails);
+            Assert.IsEmpty(restored.Tags);
+            Assert.IsNull(restored.RecurrenceRule);
+            Assert.IsNull(restored.Recurrence);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            DeleteFile(archive);
+        }
+    }
+
+    [TestMethod]
+    public async Task ExportImportRoundTripTreatsMarkerLikeV1DetailsAsLiteralNotes()
+    {
+        var literalMarker = OpenLoopTask.EncodeDetails(
+            "This is literal note text.",
+            ["untrusted"],
+            "FREQ=YEARLY;COUNT=2")!;
+        var recurrence = new TaskRecurrenceSnapshot(
+            Guid.CreateVersion7().ToString("D"),
+            new DateTimeOffset(2026, 12, 20, 9, 0, 0, TimeSpan.Zero),
+            "UTC",
+            "FREQ=DAILY;COUNT=3",
+            "literal-outer-1",
+            1);
+        var details = OpenLoopTask.EncodeDetails(
+            literalMarker,
+            ["trusted"],
+            recurrence.RecurrenceRule,
+            recurrence);
+        var tenant = await SeedPortableTenantAsync(
+            "PORTABLE-MARKER",
+            "Literal metadata marker",
+            details,
+            recurrence.OriginalDtStart);
+        var key = RandomNumberGenerator.GetBytes(32);
+        var archive = ArchivePath();
+        try
+        {
+            var exported = await PostgreSqlApplicationPortability.ExportAsync(
+                sourceConnectionString,
+                tenant,
+                archive,
+                key,
+                "literal-marker-round-trip");
+            await PostgreSqlApplicationPortability.ImportAsync(
+                targetConnectionString,
+                archive,
+                key,
+                commit: true,
+                exported.ExportId);
+
+            var restored = await ReadPortableTaskAsync(tenant);
+            Assert.AreEqual(literalMarker, restored.DisplayDetails);
+            Assert.IsEmpty(restored.Tags);
+            Assert.IsNull(restored.RecurrenceRule);
+            Assert.IsNull(restored.Recurrence);
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(key);
+            DeleteFile(archive);
         }
     }
 
@@ -414,7 +536,9 @@ public sealed class ApplicationPortabilityTests
                         "conflicting application import",
                         conflict.Message,
                         StringComparison.Ordinal);
-                    Assert.AreEqual(1, await CountAsync(target, "portability.application_imports"));
+                    Assert.AreEqual(
+                        1,
+                        await CountAsync(target, "control_plane.application_imports"));
                     Assert.AreEqual("Race winner A", await ScalarAsync<string>(
                         target,
                         """SELECT "Title" FROM open_loops.tasks"""));
@@ -608,7 +732,7 @@ public sealed class ApplicationPortabilityTests
             blocker.Release.TrySetResult();
             _ = await importing;
             await writer;
-            Assert.AreEqual(1, await CountAsync(target, "portability.application_imports"));
+            Assert.AreEqual(1, await CountAsync(target, "control_plane.application_imports"));
             Assert.AreEqual(2, await CountAsync(target, "identity.tenants"));
             await AssertImportLockAvailableAsync(target);
         }
@@ -669,7 +793,7 @@ public sealed class ApplicationPortabilityTests
             Assert.AreEqual(1, await CountAsync(targetConnectionString, "identity.tenants"));
             Assert.AreEqual(
                 0,
-                await CountAsync(targetConnectionString, "portability.application_imports"));
+                await CountAsync(targetConnectionString, "control_plane.application_imports"));
             await AssertImportLockAvailableAsync(targetConnectionString);
         }
         finally
@@ -847,9 +971,9 @@ public sealed class ApplicationPortabilityTests
             SELECT count(*)
             FROM information_schema.tables
             WHERE table_type='BASE TABLE'
-              AND table_schema IN ('identity','open_loops','portability')
+              AND table_schema IN ('identity','control_plane','open_loops')
               AND table_name <> '__migrations'
-              AND NOT (table_schema='portability' AND table_name='application_imports')
+              AND NOT (table_schema='control_plane' AND table_name='application_imports')
             """);
 
     private static async Task<long> CheckedTableShareLockCountAsync(string connectionString) =>
@@ -863,9 +987,9 @@ public sealed class ApplicationPortabilityTests
             WHERE l.granted
               AND l.mode='ShareLock'
               AND c.relkind='r'
-              AND n.nspname IN ('identity','open_loops','portability')
+              AND n.nspname IN ('identity','control_plane','open_loops')
               AND c.relname <> '__migrations'
-              AND NOT (n.nspname='portability' AND c.relname='application_imports')
+              AND NOT (n.nspname='control_plane' AND c.relname='application_imports')
             """);
 
     private async Task AddSecondPortableUserAndExternalIdentityAsync(Guid tenantId)
@@ -1039,7 +1163,9 @@ public sealed class ApplicationPortabilityTests
 
     private async Task<Guid> SeedPortableTenantAsync(
         string normalizedName,
-        string taskTitle)
+        string taskTitle,
+        string? taskDetails = null,
+        DateTimeOffset? dueAt = null)
     {
         var tenantId = TenantId.New();
         var appUserId = AppUserId.New();
@@ -1071,16 +1197,31 @@ public sealed class ApplicationPortabilityTests
             INSERT INTO open_loops.tasks
             ("Id","Version","TenantId","OwnerPrincipalId","Title","Details","DueAt",
              "Status","SourceKind","SourceReference","CreatedAt","CompletedAt")
-            VALUES (@id,1,@tenant,@principal,@title,NULL,NULL,1,'user','concurrency',@at,NULL)
+            VALUES (@id,1,@tenant,@principal,@title,@details,@dueAt,1,'user','concurrency',@at,NULL)
             """,
             source);
         command.Parameters.AddWithValue("id", Guid.CreateVersion7());
         command.Parameters.AddWithValue("tenant", tenantId.Value);
         command.Parameters.AddWithValue("principal", principalId.Value);
         command.Parameters.AddWithValue("title", taskTitle);
+        command.Parameters.AddWithValue("details", (object?)taskDetails ?? DBNull.Value);
+        command.Parameters.AddWithValue("dueAt", (object?)dueAt ?? DBNull.Value);
         command.Parameters.AddWithValue("at", DateTimeOffset.UtcNow);
         await command.ExecuteNonQueryAsync();
         return tenantId.Value;
+    }
+
+    private async Task<OpenLoopTask> ReadPortableTaskAsync(Guid tenantId)
+    {
+        var context = new ScopedTenantPrincipalContext();
+        context.Set(new(
+            new TenantId(tenantId),
+            AppUserId.New(),
+            PrincipalId.New(),
+            OpenLoopsPolicy.Purpose));
+        await using var database = CreateContext(targetConnectionString, context);
+        return Assert.ContainsSingle(
+            await database.OpenLoopTasks.AsNoTracking().ToArrayAsync());
     }
 
     private async Task SeedExcludedSecurityDataAsync(AppUserId appUserId)
@@ -1191,7 +1332,6 @@ public sealed class ApplicationPortabilityTests
         var builder = new NpgsqlConnectionStringBuilder(connectionString)
         {
             Pooling = false,
-            Multiplexing = false,
         };
         return builder.ConnectionString;
     }

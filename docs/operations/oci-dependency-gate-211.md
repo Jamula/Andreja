@@ -26,6 +26,7 @@ On an isolated `linux/amd64` runner ([`#211` comment `6874369718`](https://githu
    - `Assert-NoForbiddenGrypeFinding` emits escaped, content-free `(package, advisory, version, severity)` entries **plus** sanitized Grype database provenance (`scannerVersion`, `dbSchemaVersion`, `dbBuilt`, `dbChecksum`) from `descriptor.db` while omitting filesystem locations and raw match details.
    - `Assert-NoForbiddenTrivyFinding` emits escaped `(id, type, severity)` summaries for Container/IaC violations while omitting file paths and raw config snippets.
    - Verified fail-closed by `scripts/supply-chain/Invoke-NegativeTests.ps1`.
+3. **.NET 11 GA baseline (`b9cd8d159fe9c69e2ffcbe3661d6a7e77c2b4544`):** Replaced the remediated .NET 10 baseline with SDK `11.0.100`, `net11.0` / C# 15, EF Core / ASP.NET Core / Npgsql `11.0.0`, and digest-pinned Ubuntu Resolute images (`mcr.microsoft.com/dotnet/sdk:11.0.100-resolute@sha256:df45bb838cf806ad4436aac1bf2246187824dd6b87c7c6d08b35238a33a57112`, `mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled@sha256:d65614f569196c51b093c6ca79cd15c05ca048ab3b7308add972d04b225500c8`). The .NET 11 images no longer publish the stale Noble tag names used by the .NET 10 policy; the policy check was narrowed to the real Resolute exact-version tag while retaining semver/digest parity and all `HIGH` / `CRITICAL` thresholds. Debug and Release solution and PostgreSQL integration builds completed with zero warnings/errors, and `Test-SupplyChainPolicy.ps1` passed.
 
 ## 4. Remaining Human & Release Boundary
 

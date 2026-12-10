@@ -1,24 +1,43 @@
 using Andreja.Adapters.PostgreSql;
 using Andreja.Adapters.Identity.AspNetCore;
+using Andreja.Adapters.OpenLoops;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
+using Andreja.Platform.Contracts.OpenLoops;
 using Microsoft.AspNetCore.DataProtection;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Identity;
 using Microsoft.Extensions.Configuration;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Options;
+using Microsoft.AspNetCore.WebUtilities;
+using Npgsql;
+using System.Buffers.Binary;
+using System.Formats.Cbor;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Andreja.PostgreSqlIntegrationTests;
 
 [TestClass]
+[DoNotParallelize]
 public sealed class PostgreSqlIdentityTests
 {
     private static readonly string[] ExpectedVisibleTenantNames = ["ALPHA"];
+    private static readonly string[] ExpectedModuleSchemas =
+        ["control_plane", "identity", "open_loops"];
+    private static readonly string[] ExpectedWeeklyTags = ["work", "weekly"];
+    private static readonly byte[] PriorAttestationObject = [1];
+    private static readonly byte[] PriorClientDataJson = [2];
+    private static readonly string[] PriorTransports = ["internal"];
+    private string adminConnectionString = string.Empty;
     private string connectionString = string.Empty;
+    private string databaseName = string.Empty;
 
     private ServiceProvider services = null!;
     private string tokenPath = null!;
@@ -27,19 +46,23 @@ public sealed class PostgreSqlIdentityTests
     [TestInitialize]
     public async Task InitializeAsync()
     {
-        connectionString = Environment.GetEnvironmentVariable("ANDREJA_TEST_POSTGRES")
-            ?? throw new InvalidOperationException(
-                "BLOCKED: set ANDREJA_TEST_POSTGRES to a disposable local PostgreSQL database.");
+        adminConnectionString = PostgreSqlTestDatabase.GetConnectionString();
 
         try
         {
-            var databaseName = new Npgsql.NpgsqlConnectionStringBuilder(connectionString).Database;
-            if (string.IsNullOrWhiteSpace(databaseName)
-                || !databaseName.StartsWith("andreja_test_", StringComparison.Ordinal))
+            var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString);
+            var adminDatabaseName = configured.Database;
+            if (string.IsNullOrWhiteSpace(adminDatabaseName)
+                || !adminDatabaseName.StartsWith("andreja_test_", StringComparison.Ordinal))
             {
                 throw new InvalidOperationException(
                     "ANDREJA_TEST_POSTGRES must target a disposable database named andreja_test_*.");
             }
+
+            databaseName = $"andreja_test_identity_{Guid.NewGuid():N}";
+            configured.Database = databaseName;
+            connectionString = configured.ConnectionString;
+            await CreateDatabaseAsync(databaseName);
 
             var tokenBytes = System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
             bootstrapToken = Convert.ToBase64String(tokenBytes);
@@ -74,12 +97,12 @@ public sealed class PostgreSqlIdentityTests
             collection.AddAndrejaLocalIdentity(
                 configuration.GetRequiredSection(LocalIdentityOptions.SectionName));
             collection.AddAndrejaOpenLoopsPostgreSql();
+            collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
             collection.AddScoped<OpenLoopsTaskApplication>();
             services = collection.BuildServiceProvider();
 
             await using var scope = services.CreateAsyncScope();
             var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
-            await database.Database.EnsureDeletedAsync();
             await database.Database.MigrateAsync();
         }
         catch (Exception initializationException)
@@ -109,9 +132,25 @@ public sealed class PostgreSqlIdentityTests
         {
             try
             {
-                await using var scope = currentServices.CreateAsyncScope();
-                var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
-                await database.Database.EnsureDeletedAsync();
+                await currentServices.DisposeAsync();
+            }
+            catch (Exception exception) when (
+                exception is Npgsql.NpgsqlException or InvalidOperationException
+                    or IOException or AggregateException)
+            {
+                cleanupFailures.Add(exception);
+            }
+            finally
+            {
+                services = null!;
+            }
+        }
+
+        if (!string.IsNullOrEmpty(databaseName))
+        {
+            try
+            {
+                await DropDatabaseAsync(databaseName);
             }
             catch (Exception exception) when (
                 exception is Npgsql.NpgsqlException or InvalidOperationException or TimeoutException)
@@ -120,20 +159,7 @@ public sealed class PostgreSqlIdentityTests
             }
             finally
             {
-                try
-                {
-                    await currentServices.DisposeAsync();
-                }
-                catch (Exception exception) when (
-                    exception is Npgsql.NpgsqlException or InvalidOperationException
-                        or IOException or AggregateException)
-                {
-                    cleanupFailures.Add(exception);
-                }
-                finally
-                {
-                    services = null!;
-                }
+                databaseName = string.Empty;
             }
         }
 
@@ -161,6 +187,392 @@ public sealed class PostgreSqlIdentityTests
                 "PostgreSQL identity test cleanup failed.",
                 cleanupFailures);
         }
+    }
+
+    [TestMethod]
+    public async Task CleanDatabaseMigrationCreatesOnlyModuleSchemas()
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(
+            """
+            SELECT DISTINCT table_schema
+            FROM information_schema.tables
+            WHERE table_schema IN ('identity','control_plane','open_loops','portability')
+            ORDER BY table_schema
+            """,
+            connection);
+        await using var reader = await command.ExecuteReaderAsync();
+        List<string> schemas = [];
+        while (await reader.ReadAsync())
+        {
+            schemas.Add(reader.GetString(0));
+        }
+
+        CollectionAssert.AreEqual(
+            ExpectedModuleSchemas,
+            schemas);
+    }
+
+    [TestMethod]
+    public async Task ForwardMigrationMovesPriorSchemaRowsWithoutRebuildingData()
+    {
+        await using (var resetScope = CreateScope())
+        {
+            var resetDatabase =
+                resetScope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+            await resetDatabase.Database.EnsureDeletedAsync();
+        }
+
+        services.GetRequiredService<NpgsqlDataSource>().Clear();
+
+        await using var scope = CreateScope();
+        var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+        await database.Database.GetService<IMigrator>().MigrateAsync(
+            "20260825004005_ApplicationPortability");
+
+        var exportId = Guid.CreateVersion7();
+        var tenantId = Guid.CreateVersion7();
+        var appUserId = Guid.CreateVersion7();
+        var credentialUserId = Guid.CreateVersion7();
+        var principalId = Guid.CreateVersion7();
+        var membershipId = Guid.CreateVersion7();
+        var taskId = Guid.CreateVersion7();
+        var proposalId = Guid.CreateVersion7();
+        var auditId = Guid.CreateVersion7();
+        var credentialId = RandomNumberGenerator.GetBytes(32);
+        var createdAt = new DateTimeOffset(2026, 8, 25, 0, 30, 0, TimeSpan.Zero);
+        using var passkeyKey = ECDsa.Create();
+        passkeyKey.GenerateKey(
+            ECCurve.CreateFromOid(new Oid("1.2.840.10045.3.1.7")));
+        var publicKey = EncodeCosePublicKey(passkeyKey);
+        var priorPasskeyData = SerializeDotNet10PasskeyData(publicKey, createdAt);
+        await using (var seedConnection = new Npgsql.NpgsqlConnection(connectionString))
+        {
+            await seedConnection.OpenAsync();
+            await using var seed = seedConnection.CreateCommand();
+            seed.CommandText =
+            """
+                INSERT INTO identity.tenants
+                    ("Id","NormalizedName","DisplayName","DataResidency","Plan","Status")
+                VALUES
+                    (@tenantId,'PRIOR-SCHEMA','Prior schema','local','SelfHosted',1);
+
+                INSERT INTO identity.app_users
+                    ("Id","DisplayName","PrimaryExternalIdentityId")
+                VALUES
+                    (@appUserId,'Prior schema owner',NULL);
+
+                INSERT INTO identity.credential_users
+                    ("Id","AppUserId","UserName","NormalizedUserName","Email","NormalizedEmail",
+                     "EmailConfirmed","PasswordHash","SecurityStamp","ConcurrencyStamp",
+                     "PhoneNumber","PhoneNumberConfirmed","TwoFactorEnabled","LockoutEnd",
+                     "LockoutEnabled","AccessFailedCount")
+                VALUES
+                    (@credentialUserId,@appUserId,'prior-schema-owner','PRIOR-SCHEMA-OWNER',
+                     NULL,NULL,TRUE,NULL,'prior-security-stamp','prior-concurrency-stamp',
+                     NULL,FALSE,FALSE,NULL,FALSE,0);
+
+                INSERT INTO identity.user_passkeys
+                    ("CredentialId","UserId","Data")
+                VALUES
+                    (@credentialId,@credentialUserId,@passkeyData::jsonb);
+
+                INSERT INTO identity.principals
+                    ("Id","TenantId","AppUserId","DisplayName")
+                VALUES
+                    (@principalId,@tenantId,@appUserId,'Prior schema owner');
+
+                INSERT INTO identity.memberships
+                    ("Id","TenantId","AppUserId","PrincipalId","Role","Status")
+                VALUES
+                    (@membershipId,@tenantId,@appUserId,@principalId,1,1);
+
+                INSERT INTO open_loops.tasks
+                    ("Id","Version","TenantId","OwnerPrincipalId","Title","Details","DueAt",
+                     "Status","SourceKind","SourceReference","CreatedAt","CompletedAt")
+                VALUES
+                    (@taskId,1,@tenantId,@principalId,'Retained task',NULL,NULL,
+                     1,'assistant','assistant:prior-schema',@createdAt,NULL);
+
+                INSERT INTO open_loops.proposals
+                    ("Id","Version","TenantId","ActorId","ActorAppUserId","SourceActorId",
+                     "Purpose","SourceKind","SourceReference","Operation","ResourceReference",
+                     "CanonicalPayload","PayloadDigest","BeforeCanonical","AfterCanonical",
+                     "CreatedAt","ExpiresAt","State","ActiveTaskId")
+                VALUES
+                    (@proposalId,2,@tenantId,@principalId,@appUserId,@principalId,
+                     'CreateTask','assistant','assistant:prior-schema','create-task',
+                     'open-loop-task:retained','{}',@digest,'{}','{"title":"Retained task"}',
+                     @createdAt,@expiresAt,1,@taskId);
+
+                INSERT INTO open_loops.proposal_receipts
+                    ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId",
+                     "ProposalVersion","Outcome","TaskId","TaskVersion")
+                VALUES
+                    (@tenantId,@principalId,'prior-confirmation',@confirmationIntent,@proposalId,
+                     2,0,@taskId,1);
+
+                INSERT INTO open_loops.proposal_audit
+                    ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
+                     "SourceKind","SourceReference","OccurredAt")
+                VALUES
+                    (@auditId,@tenantId,@principalId,@proposalId,2,0,0,
+                     'assistant','assistant:prior-schema',@createdAt);
+
+                INSERT INTO portability.application_imports
+                    ("ExportId","ManifestSha256","TenantReference","ImportedAt")
+                VALUES
+                    (@exportId,@digest,'prior-schema',@createdAt)
+                """;
+            seed.Parameters.AddWithValue("tenantId", tenantId);
+            seed.Parameters.AddWithValue("appUserId", appUserId);
+            seed.Parameters.AddWithValue("credentialUserId", credentialUserId);
+            seed.Parameters.AddWithValue("credentialId", credentialId);
+            seed.Parameters.AddWithValue("passkeyData", priorPasskeyData);
+            seed.Parameters.AddWithValue("principalId", principalId);
+            seed.Parameters.AddWithValue("membershipId", membershipId);
+            seed.Parameters.AddWithValue("taskId", taskId);
+            seed.Parameters.AddWithValue("proposalId", proposalId);
+            seed.Parameters.AddWithValue(
+                "confirmationIntent",
+                $"confirm:{proposalId:D}:2");
+            seed.Parameters.AddWithValue("auditId", auditId);
+            seed.Parameters.AddWithValue("exportId", exportId);
+            seed.Parameters.AddWithValue("digest", new string('b', 64));
+            seed.Parameters.AddWithValue("createdAt", createdAt);
+            seed.Parameters.AddWithValue("expiresAt", createdAt.AddDays(1));
+            await seed.ExecuteNonQueryAsync();
+        }
+
+        await database.Database.MigrateAsync();
+
+        await using var connection = new Npgsql.NpgsqlConnection(connectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(
+            """
+            SELECT
+                to_regclass('control_plane.application_imports') IS NOT NULL,
+                (SELECT count(*) FROM control_plane.application_imports WHERE "ExportId"=@id),
+                to_regclass('portability.application_imports') IS NULL,
+                to_regclass('open_loops.proposals') IS NULL,
+                to_regclass('open_loops.proposal_receipts') IS NULL,
+                to_regclass('open_loops.proposal_audit') IS NULL,
+                (SELECT count(*) FROM open_loops.tasks WHERE "Id"=@taskId),
+                (SELECT count(*) FROM control_plane.proposals WHERE "Id"=@proposalId),
+                (SELECT count(*) FROM control_plane.proposal_receipts
+                 WHERE "ProposalId"=@proposalId),
+                (SELECT count(*) FROM control_plane.proposal_audit
+                 WHERE "Id"=@auditId),
+                EXISTS (
+                    SELECT 1
+                    FROM control_plane.proposals p
+                    JOIN control_plane.proposal_receipts r
+                      ON r."TenantId"=p."TenantId"
+                     AND r."ProposalId"=p."Id"
+                     AND r."ActorId"=p."ActorId"
+                     AND r."TaskId"=p."ActiveTaskId"
+                    JOIN control_plane.proposal_audit a
+                      ON a."TenantId"=p."TenantId"
+                     AND a."ProposalId"=p."Id"
+                     AND a."ActorId"=p."ActorId"
+                    JOIN open_loops.tasks t
+                      ON t."TenantId"=p."TenantId"
+                     AND t."Id"=p."ActiveTaskId"
+                     AND t."OwnerPrincipalId"=p."ActorId"
+                    WHERE p."Id"=@proposalId
+                      AND p."TenantId"=@tenantId
+                      AND p."ActorId"=@principalId
+                      AND p."ActorAppUserId"=@appUserId
+                      AND p."SourceActorId"=@principalId
+                      AND r."TaskVersion"=t."Version"
+                      AND a."ProposalVersion"=p."Version"
+                )
+            """,
+            connection);
+        command.Parameters.AddWithValue("id", exportId);
+        command.Parameters.AddWithValue("taskId", taskId);
+        command.Parameters.AddWithValue("proposalId", proposalId);
+        command.Parameters.AddWithValue("auditId", auditId);
+        command.Parameters.AddWithValue("tenantId", tenantId);
+        command.Parameters.AddWithValue("principalId", principalId);
+        command.Parameters.AddWithValue("appUserId", appUserId);
+        await using var reader = await command.ExecuteReaderAsync();
+        Assert.IsTrue(await reader.ReadAsync());
+        Assert.IsTrue(reader.GetBoolean(0));
+        Assert.AreEqual(1L, reader.GetInt64(1));
+        Assert.IsTrue(reader.GetBoolean(2));
+        Assert.IsTrue(reader.GetBoolean(3));
+        Assert.IsTrue(reader.GetBoolean(4));
+        Assert.IsTrue(reader.GetBoolean(5));
+        Assert.AreEqual(1L, reader.GetInt64(6));
+        Assert.AreEqual(1L, reader.GetInt64(7));
+        Assert.AreEqual(1L, reader.GetInt64(8));
+        Assert.AreEqual(1L, reader.GetInt64(9));
+        Assert.IsTrue(reader.GetBoolean(10));
+        await reader.DisposeAsync();
+
+        string requestOptions;
+        string[] stateCookies;
+        await using (var optionsScope = CreateScope())
+        {
+            var accessor = optionsScope.ServiceProvider
+                .GetRequiredService<IHttpContextAccessor>();
+            var passkeyContext = CreateSecureContext(optionsScope.ServiceProvider);
+            accessor.HttpContext = passkeyContext;
+            var users = optionsScope.ServiceProvider
+                .GetRequiredService<UserManager<AspNetIdentityUser>>();
+            var persistedUser = await users.FindByIdAsync(credentialUserId.ToString("D"));
+            Assert.IsNotNull(persistedUser);
+            var persistedPasskey = Assert.ContainsSingle(
+                await users.GetPasskeysAsync(persistedUser));
+            CollectionAssert.AreEqual(credentialId, persistedPasskey.CredentialId);
+            CollectionAssert.AreEqual(publicKey, persistedPasskey.PublicKey);
+            Assert.AreEqual(createdAt, persistedPasskey.CreatedAt);
+            Assert.AreEqual(0u, persistedPasskey.SignCount);
+            Assert.AreEqual("Prior schema passkey", persistedPasskey.Name);
+            Assert.IsNull(persistedPasskey.Aaguid);
+
+            var signInManager = optionsScope.ServiceProvider
+                .GetRequiredService<SignInManager<AspNetIdentityUser>>();
+            requestOptions = await signInManager.MakePasskeyRequestOptionsAsync(persistedUser);
+            stateCookies = passkeyContext.Response.Headers.SetCookie
+                .Select(header => header!.Split(';', 2)[0])
+                .ToArray();
+            Assert.IsNotEmpty(stateCookies);
+        }
+
+        await using (var verificationScope = CreateScope())
+        {
+            var assertionContext =
+                CreateSecureContext(verificationScope.ServiceProvider);
+            assertionContext.Request.Headers.Cookie = string.Join("; ", stateCookies);
+            verificationScope.ServiceProvider
+                .GetRequiredService<IHttpContextAccessor>()
+                .HttpContext = assertionContext;
+            var users = verificationScope.ServiceProvider
+                .GetRequiredService<UserManager<AspNetIdentityUser>>();
+            var persistedUser = await users.FindByIdAsync(credentialUserId.ToString("D"));
+            Assert.IsNotNull(persistedUser);
+            var signInManager = verificationScope.ServiceProvider
+                .GetRequiredService<SignInManager<AspNetIdentityUser>>();
+            var assertion = CreatePasskeyAssertionJson(
+                requestOptions,
+                passkeyKey,
+                credentialId,
+                credentialUserId.ToString("D"));
+            var signInResult = await signInManager.PasskeySignInAsync(assertion);
+
+            Assert.IsTrue(signInResult.Succeeded, signInResult.ToString());
+            Assert.IsNotEmpty(assertionContext.Response.Headers.SetCookie);
+            var updatedPasskey = Assert.ContainsSingle(
+                await users.GetPasskeysAsync(persistedUser));
+            Assert.AreEqual(1u, updatedPasskey.SignCount);
+        }
+
+        var priorContext = new TenantPrincipalContext(
+            new TenantId(tenantId),
+            new AppUserId(appUserId),
+            new PrincipalId(principalId),
+            OpenLoopsPolicy.Purpose);
+        await using (var replayScope = CreateScope(priorContext))
+        {
+            var application = replayScope.ServiceProvider
+                .GetRequiredService<OpenLoopsTaskApplication>();
+            var replay = await application.ConfirmAsync(
+                priorContext,
+                proposalId,
+                2,
+                "prior-confirmation");
+
+            Assert.AreEqual(ProposalTransitionOutcome.IdempotentReplay, replay.Outcome);
+            Assert.AreEqual(taskId, replay.Task?.Id);
+            Assert.AreEqual(proposalId, replay.Proposal?.ProposalId);
+        }
+
+        var exportKey = RandomNumberGenerator.GetBytes(32);
+        var exportPath = Path.Join(
+            AppContext.BaseDirectory,
+            $"prior-schema-{Guid.NewGuid():N}.andreja");
+        try
+        {
+            var export = await PostgreSqlApplicationPortability.ExportAsync(
+                connectionString,
+                tenantId,
+                exportPath,
+                exportKey,
+                "integration-prior-schema");
+
+            Assert.IsTrue(File.Exists(exportPath));
+            Assert.AreEqual(64, export.TenantReference.Length);
+            Assert.IsTrue(
+                export.Counts.Values.Any(count => count > 0),
+                "The upgraded tenant must produce portable data.");
+        }
+        finally
+        {
+            CryptographicOperations.ZeroMemory(exportKey);
+            if (File.Exists(exportPath))
+            {
+                File.Delete(exportPath);
+            }
+        }
+
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_tasks_principals_TenantId_OwnerPrincipalId",
+            """
+            INSERT INTO open_loops.tasks
+                ("Id","Version","TenantId","OwnerPrincipalId","Title","Status",
+                 "SourceKind","SourceReference","CreatedAt")
+            VALUES
+                (@id,1,@tenantId,@principalId,'Invalid tenant task',1,
+                 'assistant','assistant:invalid-tenant',@createdAt)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("id", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("tenantId", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("principalId", principalId);
+                parameterized.Parameters.AddWithValue("createdAt", createdAt);
+            });
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_proposal_audit_principals_TenantId_ActorId",
+            """
+            INSERT INTO control_plane.proposal_audit
+                ("Id","TenantId","ActorId","ProposalId","ProposalVersion","Action","Outcome",
+                 "SourceKind","SourceReference","OccurredAt")
+            VALUES
+                (@id,@tenantId,@actorId,@proposalId,2,0,0,
+                 'assistant','assistant:invalid-actor',@occurredAt)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("id", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("tenantId", tenantId);
+                parameterized.Parameters.AddWithValue("actorId", Guid.CreateVersion7());
+                parameterized.Parameters.AddWithValue("proposalId", proposalId);
+                parameterized.Parameters.AddWithValue("occurredAt", createdAt);
+            });
+        await AssertForeignKeyViolationAsync(
+            connectionString,
+            "FK_proposal_receipts_tasks_TenantId_TaskId_ActorId",
+            """
+            INSERT INTO control_plane.proposal_receipts
+                ("TenantId","ActorId","IdempotencyKey","Intent","ProposalId",
+                 "ProposalVersion","Outcome","TaskId","TaskVersion")
+            VALUES
+                (@tenantId,@actorId,'invalid-task','confirm',@proposalId,
+                 2,0,@taskId,1)
+            """,
+            parameterized =>
+            {
+                parameterized.Parameters.AddWithValue("tenantId", tenantId);
+                parameterized.Parameters.AddWithValue("actorId", principalId);
+                parameterized.Parameters.AddWithValue("proposalId", proposalId);
+                parameterized.Parameters.AddWithValue("taskId", Guid.CreateVersion7());
+            });
     }
 
     [TestMethod]
@@ -278,6 +690,263 @@ public sealed class PostgreSqlIdentityTests
     }
 
     [TestMethod]
+    public async Task RecurringTaskStorePreservesReplayScopeAndUndoSemantics()
+    {
+        var identity = await SeedTenantAsync("RECURRING-TASK-TENANT");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var dueAt = new DateTimeOffset(2026, 9, 1, 9, 0, 0, TimeSpan.Zero);
+        Guid firstId = Guid.CreateVersion7();
+        Guid secondId = Guid.CreateVersion7();
+        long firstCompletedVersion;
+        long secondCompletedVersion;
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var first = await application.CreateManualAsync(
+                context,
+                firstId,
+                new("First review", "Notes.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=3"),
+                "recurring-first-create");
+            var second = await application.CreateManualAsync(
+                context,
+                secondId,
+                new("Second review", "Notes.", dueAt, ["work"], "FREQ=MONTHLY;COUNT=3"),
+                "recurring-second-create");
+            var firstVersion = first.Task!.Version;
+            var secondVersion = second.Task!.Version;
+            var completedFirst = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion,
+                "recurring-first-complete");
+            var completedSecond = await application.CompleteAsync(
+                context,
+                secondId,
+                secondVersion,
+                "recurring-second-complete");
+            firstCompletedVersion = completedFirst.Task!.Version;
+            secondCompletedVersion = completedSecond.Task!.Version;
+
+            var tasks = await application.ListAsync(context);
+            var successors = tasks.Where(task => task.SourceKind == "recurrence").ToArray();
+            Assert.HasCount(2, successors);
+            Assert.AreNotEqual(successors[0].Id, successors[1].Id);
+            Assert.AreNotEqual(
+                successors[0].Recurrence!.SeriesId,
+                successors[1].Recurrence!.SeriesId);
+
+            var replay = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion,
+                "recurring-first-complete");
+            var changedVersion = await application.CompleteAsync(
+                context,
+                firstId,
+                firstVersion + 1,
+                "recurring-first-complete");
+            Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, replay.Outcome);
+            Assert.AreEqual(TaskMutationOutcome.Conflict, changedVersion.Outcome);
+
+            var reopened = await application.ReopenAsync(
+                context,
+                secondId,
+                secondCompletedVersion,
+                "recurring-second-undo");
+            Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+            Assert.HasCount(3, await application.ListAsync(context));
+
+            var firstSuccessor = successors.Single(task =>
+                string.Equals(
+                    task.Recurrence!.SeriesId,
+                    first.Task.Recurrence!.SeriesId,
+                    StringComparison.Ordinal));
+            await application.CompleteAsync(
+                context,
+                firstSuccessor.Id,
+                firstSuccessor.Version,
+                "recurring-first-second-complete");
+            var blockedUndo = await application.ReopenAsync(
+                context,
+                firstId,
+                firstCompletedVersion,
+                "recurring-first-blocked-undo");
+            Assert.AreEqual(TaskMutationOutcome.Conflict, blockedUndo.Outcome);
+        }
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var deleted = await application.DeleteAsync(
+                context,
+                firstId,
+                firstCompletedVersion,
+                "recurring-first-delete");
+            var staleReplay = await application.CompleteAsync(
+                context,
+                firstId,
+                1,
+                "recurring-first-complete");
+            Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
+            Assert.AreEqual(TaskMutationOutcome.IdempotentReplay, staleReplay.Outcome);
+        }
+    }
+
+    [TestMethod]
+    public async Task RecurringUndoDetachesReceiptsAndAdvancesSuccessorIncarnation()
+    {
+        var identity = await SeedTenantAsync("RECURRING-INCARNATION");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var taskId = Guid.CreateVersion7();
+
+        await using var scope = CreateScope(context);
+        var application = scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+        var store = scope.ServiceProvider.GetRequiredService<IOpenLoopsTaskStore>();
+        var database = scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+        var created = await application.CreateManualAsync(
+            context,
+            taskId,
+            new(
+                "Original recurring task",
+                "Original notes.",
+                new DateTimeOffset(2026, 9, 1, 9, 0, 0, TimeSpan.Zero),
+                ["work"],
+                "FREQ=MONTHLY;COUNT=3"),
+            "incarnation-pg-create");
+        var original = Assert.IsInstanceOfType<OpenLoopTask>(created.Task);
+        var completed = await application.CompleteAsync(
+            context,
+            original.Id,
+            original.Version,
+            "incarnation-pg-complete-1");
+        var firstSuccessor = (await application.ListAsync(context))
+            .Single(task => task.Id != original.Id);
+        var staleVersion = firstSuccessor.Version;
+        var staleReceipt = await store.UpdateAsync(
+            context,
+            firstSuccessor.Id,
+            staleVersion + 10,
+            new(
+                "Stale update",
+                firstSuccessor.DisplayDetails,
+                firstSuccessor.DueAt,
+                firstSuccessor.Tags,
+                firstSuccessor.RecurrenceRule),
+            "incarnation-pg-stale-receipt",
+            DateTimeOffset.UtcNow);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, staleReceipt.Outcome);
+
+        var reopened = await application.ReopenAsync(
+            context,
+            original.Id,
+            completed.Task!.Version,
+            "incarnation-pg-reopen");
+        var detached = await database.OpenLoopTaskReceipts
+            .SingleAsync(receipt =>
+                receipt.IdempotencyKey == "incarnation-pg-stale-receipt");
+        Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+        Assert.IsNull(detached.TaskId);
+        Assert.IsNull(detached.TaskVersion);
+
+        var updated = await application.UpdateAsync(
+            context,
+            original.Id,
+            reopened.Task!.Version,
+            new(
+                "Renamed recurring task",
+                "Updated notes.",
+                original.DueAt,
+                original.Tags,
+                original.RecurrenceRule),
+            "incarnation-pg-update");
+        var recompleted = await application.CompleteAsync(
+            context,
+            original.Id,
+            updated.Task!.Version,
+            "incarnation-pg-complete-2");
+        var replacement = (await application.ListAsync(context))
+            .Single(task => task.Id == firstSuccessor.Id);
+        var staleUpdate = await store.UpdateAsync(
+            context,
+            replacement.Id,
+            staleVersion,
+            new(
+                "Stale replacement",
+                replacement.DisplayDetails,
+                replacement.DueAt,
+                replacement.Tags,
+                replacement.RecurrenceRule),
+            "incarnation-pg-stale-update",
+            DateTimeOffset.UtcNow);
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, recompleted.Outcome);
+        Assert.IsGreaterThan(staleVersion, replacement.Version);
+        Assert.AreEqual("Renamed recurring task", replacement.Title);
+        Assert.AreEqual(TaskMutationOutcome.Conflict, staleUpdate.Outcome);
+        Assert.AreEqual("Renamed recurring task", staleUpdate.Task?.Title);
+    }
+
+    [TestMethod]
+    public async Task CockpitMetadataAndWaitingLifecycleRoundTripInPostgreSql()
+    {
+        var identity = await SeedTenantAsync("COCKPIT-TENANT");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        var taskId = Guid.CreateVersion7();
+        var occurredAt = new DateTimeOffset(2026, 12, 8, 16, 0, 0, TimeSpan.Zero);
+        long version;
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var created = await application.CreateManualAsync(
+                context,
+                taskId,
+                new(
+                    "Prepare the weekly review",
+                    "Collect local evidence.",
+                    occurredAt.AddDays(2),
+                    ["work", "weekly"],
+                    "FREQ=WEEKLY;COUNT=12;BYDAY=MO"),
+                "cockpit-create-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, created.Outcome);
+            version = Assert.IsInstanceOfType<OpenLoopTask>(created.Task).Version;
+        }
+
+        await using (var scope = CreateScope(context))
+        {
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var waiting = await application.WaitAsync(
+                context,
+                taskId,
+                version,
+                "cockpit-wait-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, waiting.Outcome);
+            Assert.AreEqual(OpenLoopTaskStatus.WaitingFor, waiting.Task?.Status);
+            version = Assert.IsInstanceOfType<OpenLoopTask>(waiting.Task).Version;
+
+            var reopened = await application.ReopenAsync(
+                context,
+                taskId,
+                version,
+                "cockpit-reopen-0001");
+            Assert.AreEqual(TaskMutationOutcome.Applied, reopened.Outcome);
+            Assert.AreEqual(OpenLoopTaskStatus.Open, reopened.Task?.Status);
+            var reopenedTask = Assert.IsInstanceOfType<OpenLoopTask>(reopened.Task);
+            Assert.AreEqual(
+                "FREQ=WEEKLY;COUNT=12;BYDAY=MO",
+                reopenedTask.RecurrenceRule);
+            CollectionAssert.AreEquivalent(
+                ExpectedWeeklyTags,
+                reopenedTask.Tags.ToArray());
+        }
+    }
+
+    [TestMethod]
     public async Task ProposalConfirmationIsAtomicAndSurvivesProcessRestart()
     {
         var identity = await SeedTenantAsync("PROPOSAL-RESTART");
@@ -338,6 +1007,158 @@ public sealed class PostgreSqlIdentityTests
         Assert.AreEqual(
             2,
             await database.ProposalReceipts.AsNoTracking().CountAsync());
+    }
+
+    [TestMethod]
+    public async Task McpProposalPersistsWithoutOpenLoopsMaterialization()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-MCP");
+        var context = identity.Context with { Purpose = "mcp.review" };
+        var canonical = """{"serverId":"local.review","toolName":"review","arguments":{}}""";
+        var createdAt = new DateTimeOffset(
+            DateTimeOffset.UtcNow.UtcTicks / TimeSpan.TicksPerMicrosecond
+                * TimeSpan.TicksPerMicrosecond,
+            TimeSpan.Zero);
+        var proposal = new Proposal(
+            Guid.CreateVersion7(),
+            1,
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            context.Purpose,
+            new("mcp", "local.review/review", context.PrincipalId.Value),
+            new(
+                "mcp.call-tool",
+                "open-loops/tasks",
+                canonical,
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))),
+            new("{}", canonical),
+            createdAt,
+            createdAt.AddMinutes(10),
+            ProposalState.Pending);
+
+        await using (var scope = CreateScope(context))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            Assert.IsTrue(await store.TryCreateAsync(proposal, CancellationToken.None));
+            var invalid = proposal with
+            {
+                ProposalId = Guid.CreateVersion7(),
+                Operation = proposal.Operation with { PayloadDigest = new string('0', 64) },
+            };
+            await Assert.ThrowsExactlyAsync<ArgumentException>(
+                async () => await store.TryCreateAsync(invalid, CancellationToken.None));
+        }
+
+        await using var restartedServices = CreateProposalServiceProvider();
+        await using var restartedScope = restartedServices.CreateAsyncScope();
+        restartedScope.ServiceProvider
+            .GetRequiredService<ScopedTenantPrincipalContext>()
+            .Set(context);
+        var persisted = await restartedScope.ServiceProvider
+            .GetRequiredService<IProposalStore>()
+            .GetAsync(
+                context.TenantId.Value,
+                proposal.ProposalId,
+                CancellationToken.None);
+        var database = restartedScope.ServiceProvider
+            .GetRequiredService<AndrejaIdentityDbContext>();
+
+        Assert.AreEqual(proposal, persisted);
+        Assert.IsEmpty(await database.OpenLoopTasks.AsNoTracking().ToArrayAsync());
+    }
+
+    [TestMethod]
+    [DataRow(ProposalAction.Reject, ProposalState.Rejected)]
+    [DataRow(ProposalAction.Cancel, ProposalState.Cancelled)]
+    public async Task McpProposalTransitionsUseStoredPurposeAndKeepExecutionBlocked(
+        ProposalAction action,
+        ProposalState expectedState)
+    {
+        var identity = await SeedTenantAsync($"PROPOSAL-MCP-{action.ToString().ToUpperInvariant()}");
+        var context = identity.Context with { Purpose = "mcp.review" };
+        var createdAt = new DateTimeOffset(
+            DateTimeOffset.UtcNow.UtcTicks / TimeSpan.TicksPerMicrosecond
+                * TimeSpan.TicksPerMicrosecond,
+            TimeSpan.Zero);
+        var canonical = """{"serverId":"local.review","toolName":"review","arguments":{}}""";
+        var proposal = new Proposal(
+            Guid.CreateVersion7(),
+            1,
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            context.Purpose,
+            new("mcp", "local.review/review", context.PrincipalId.Value),
+            new(
+                "mcp.call-tool",
+                "open-loops/tasks",
+                canonical,
+                Convert.ToHexString(SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))),
+            new("{}", canonical),
+            createdAt,
+            createdAt.AddMinutes(10),
+            ProposalState.Pending);
+
+        ProposalTransitionRequest transition;
+        await using (var scope = CreateScope(context))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            Assert.IsTrue(await store.TryCreateAsync(proposal, CancellationToken.None));
+            var blocked = await store.TryTransitionAsync(
+                new(
+                    proposal.ProposalId,
+                    proposal.Version,
+                    proposal.TenantId,
+                    proposal.ActorId,
+                    ProposalAction.Confirm,
+                    "mcp-confirm-blocked",
+                    createdAt.AddMinutes(1)),
+                CancellationToken.None);
+            transition = new(
+                proposal.ProposalId,
+                proposal.Version,
+                proposal.TenantId,
+                proposal.ActorId,
+                action,
+                $"mcp-{action.ToString().ToLowerInvariant()}-transition",
+                createdAt.AddMinutes(2));
+            var applied = await store.TryTransitionAsync(
+                transition,
+                CancellationToken.None);
+            var replay = await store.TryTransitionAsync(
+                transition with { OccurredAt = transition.OccurredAt.AddSeconds(1) },
+                CancellationToken.None);
+
+            Assert.AreEqual(ProposalTransitionOutcome.Conflict, blocked.Outcome);
+            Assert.AreEqual(ProposalState.Pending, blocked.Proposal?.State);
+            Assert.AreEqual(ProposalTransitionOutcome.Applied, applied.Outcome);
+            Assert.AreEqual(expectedState, applied.Proposal?.State);
+            Assert.AreEqual(ProposalTransitionOutcome.IdempotentReplay, replay.Outcome);
+            Assert.IsEmpty(await scope.ServiceProvider
+                .GetRequiredService<AndrejaIdentityDbContext>()
+                .OpenLoopTasks
+                .AsNoTracking()
+                .ToArrayAsync());
+        }
+
+        await using (var scope = CreateScope(
+                         context with { Purpose = OpenLoopsPolicy.Purpose }))
+        {
+            var store = scope.ServiceProvider.GetRequiredService<IProposalStore>();
+            var wrongPurpose = await store.TryTransitionAsync(
+                transition with
+                {
+                    IdempotencyKey = "mcp-wrong-purpose-transition",
+                },
+                CancellationToken.None);
+            var wrongPurposeReplay = await store.TryTransitionAsync(
+                transition,
+                CancellationToken.None);
+
+            Assert.AreEqual(ProposalTransitionOutcome.Denied, wrongPurpose.Outcome);
+            Assert.IsNull(wrongPurpose.Proposal);
+            Assert.AreEqual(ProposalTransitionOutcome.Denied, wrongPurposeReplay.Outcome);
+            Assert.IsNull(wrongPurposeReplay.Proposal);
+        }
     }
 
     [TestMethod]
@@ -1239,11 +2060,41 @@ public sealed class PostgreSqlIdentityTests
         return context;
     }
 
-    private AsyncServiceScope CreateScope(TenantPrincipalContext context)
+    private AsyncServiceScope CreateScope(TenantPrincipalContext? context = null)
     {
         var scope = services.CreateAsyncScope();
-        scope.ServiceProvider.GetRequiredService<ScopedTenantPrincipalContext>().Set(context);
+        if (context is not null)
+        {
+            scope.ServiceProvider.GetRequiredService<ScopedTenantPrincipalContext>().Set(context);
+        }
+
         return scope;
+    }
+
+    private async Task CreateDatabaseAsync(string targetDatabaseName)
+    {
+        var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = "postgres",
+        };
+        await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"CREATE DATABASE \"{targetDatabaseName}\"";
+        await command.ExecuteNonQueryAsync();
+    }
+
+    private async Task DropDatabaseAsync(string targetDatabaseName)
+    {
+        var configured = new Npgsql.NpgsqlConnectionStringBuilder(adminConnectionString)
+        {
+            Database = "postgres",
+        };
+        await using var connection = new Npgsql.NpgsqlConnection(configured.ConnectionString);
+        await connection.OpenAsync();
+        await using var command = connection.CreateCommand();
+        command.CommandText = $"DROP DATABASE IF EXISTS \"{targetDatabaseName}\" WITH (FORCE)";
+        await command.ExecuteNonQueryAsync();
     }
 
     private ServiceProvider CreateProposalServiceProvider(
@@ -1256,6 +2107,7 @@ public sealed class PostgreSqlIdentityTests
         collection.AddSingleton(timeProvider ?? TimeProvider.System);
         collection.AddAndrejaIdentityPostgreSql(connectionString);
         collection.AddAndrejaOpenLoopsPostgreSql();
+        collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         collection.AddScoped<OpenLoopsTaskApplication>();
         if (faultInjector is not null)
         {
@@ -1299,6 +2151,22 @@ public sealed class PostgreSqlIdentityTests
 
     private sealed class SimulatedProcessCrashException : Exception;
 
+    private static async Task AssertForeignKeyViolationAsync(
+        string targetConnectionString,
+        string expectedConstraint,
+        string sql,
+        Action<Npgsql.NpgsqlCommand> addParameters)
+    {
+        await using var connection = new Npgsql.NpgsqlConnection(targetConnectionString);
+        await connection.OpenAsync();
+        await using var command = new Npgsql.NpgsqlCommand(sql, connection);
+        addParameters(command);
+        var exception = await Assert.ThrowsExactlyAsync<Npgsql.PostgresException>(
+            async () => await command.ExecuteNonQueryAsync());
+        Assert.AreEqual("23503", exception.SqlState);
+        Assert.AreEqual(expectedConstraint, exception.ConstraintName);
+    }
+
     private static HttpRequest CreateSecureRequest()
     {
         var context = new DefaultHttpContext();
@@ -1306,6 +2174,104 @@ public sealed class PostgreSqlIdentityTests
         context.Request.Host = new HostString("localhost");
         context.Request.Headers.Origin = "https://localhost";
         return context.Request;
+    }
+
+    private static DefaultHttpContext CreateSecureContext(IServiceProvider services)
+    {
+        var context = new DefaultHttpContext
+        {
+            RequestServices = services,
+        };
+        context.Request.Scheme = "https";
+        context.Request.Host = new HostString("localhost");
+        context.Request.Headers.Origin = "https://localhost";
+        return context;
+    }
+
+    private static string SerializeDotNet10PasskeyData(
+        byte[] publicKey,
+        DateTimeOffset createdAt) =>
+        JsonSerializer.Serialize(
+            new
+            {
+                AttestationObject = PriorAttestationObject,
+                ClientDataJson = PriorClientDataJson,
+                CreatedAt = createdAt,
+                IsBackedUp = false,
+                IsBackupEligible = false,
+                IsUserVerified = true,
+                Name = "Prior schema passkey",
+                PublicKey = publicKey,
+                SignCount = 0,
+                Transports = PriorTransports,
+            });
+
+    private static string CreatePasskeyAssertionJson(
+        string requestOptionsJson,
+        ECDsa key,
+        byte[] credentialId,
+        string userHandle)
+    {
+        using var options = JsonDocument.Parse(requestOptionsJson);
+        var challenge = options.RootElement.GetProperty("challenge").GetString()
+            ?? throw new InvalidOperationException("The passkey challenge is required.");
+        var clientData = JsonSerializer.SerializeToUtf8Bytes(new
+        {
+            type = "webauthn.get",
+            challenge,
+            origin = "https://localhost",
+            crossOrigin = false,
+        });
+        var authenticatorData = CreateAuthenticatorData();
+        var signedData = new byte[authenticatorData.Length + 32];
+        authenticatorData.CopyTo(signedData, 0);
+        SHA256.HashData(clientData).CopyTo(signedData, authenticatorData.Length);
+        var signature = key.SignData(
+            signedData,
+            HashAlgorithmName.SHA256,
+            DSASignatureFormat.Rfc3279DerSequence);
+        return JsonSerializer.Serialize(new
+        {
+            id = WebEncoders.Base64UrlEncode(credentialId),
+            rawId = WebEncoders.Base64UrlEncode(credentialId),
+            type = "public-key",
+            clientExtensionResults = new { },
+            response = new
+            {
+                clientDataJSON = WebEncoders.Base64UrlEncode(clientData),
+                authenticatorData = WebEncoders.Base64UrlEncode(authenticatorData),
+                signature = WebEncoders.Base64UrlEncode(signature),
+                userHandle = WebEncoders.Base64UrlEncode(Encoding.UTF8.GetBytes(userHandle)),
+            },
+        });
+    }
+
+    private static byte[] EncodeCosePublicKey(ECDsa key)
+    {
+        var parameters = key.ExportParameters(includePrivateParameters: false);
+        var writer = new CborWriter(CborConformanceMode.Ctap2Canonical);
+        writer.WriteStartMap(5);
+        writer.WriteInt32(1);
+        writer.WriteInt32(2);
+        writer.WriteInt32(3);
+        writer.WriteInt32(-7);
+        writer.WriteInt32(-1);
+        writer.WriteInt32(1);
+        writer.WriteInt32(-2);
+        writer.WriteByteString(parameters.Q.X!);
+        writer.WriteInt32(-3);
+        writer.WriteByteString(parameters.Q.Y!);
+        writer.WriteEndMap();
+        return writer.Encode();
+    }
+
+    private static byte[] CreateAuthenticatorData()
+    {
+        var result = new byte[37];
+        SHA256.HashData(Encoding.UTF8.GetBytes("localhost")).CopyTo(result, 0);
+        result[32] = 0x05;
+        BinaryPrimitives.WriteUInt32BigEndian(result.AsSpan(33), 1);
+        return result;
     }
 
     private static UserPasskeyInfo CreatePasskey(byte[] credentialId) =>

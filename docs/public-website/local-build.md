@@ -10,7 +10,7 @@ open for the broader acceptance gates.
 
 ## Build, verify and review
 
-From the repository root with the pinned .NET 10 SDK:
+From the repository root with the pinned .NET 11 SDK:
 
 ```powershell
 dotnet build src\Andreja.PublicSite\Andreja.PublicSite.csproj --configuration Release

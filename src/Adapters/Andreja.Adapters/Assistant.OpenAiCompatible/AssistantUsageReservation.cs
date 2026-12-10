@@ -6,6 +6,8 @@ internal sealed class AssistantUsageReservation : IDisposable
     private AssistantUsageBudget? budget;
     private readonly long reservedUnits;
     private long consumedUnits;
+    private bool requestStarted;
+    private bool committed;
 
     private AssistantUsageReservation()
     {
@@ -19,11 +21,22 @@ internal sealed class AssistantUsageReservation : IDisposable
 
     public void Commit(long units)
     {
+        committed = true;
         consumedUnits = units;
+    }
+
+    public void MarkRequestStarted()
+    {
+        requestStarted = true;
     }
 
     public void Dispose()
     {
-        Interlocked.Exchange(ref budget, null)?.Complete(reservedUnits, consumedUnits);
+        var chargedUnits = committed
+            ? consumedUnits
+            : requestStarted
+                ? reservedUnits
+                : 0;
+        Interlocked.Exchange(ref budget, null)?.Complete(reservedUnits, chargedUnits);
     }
 }

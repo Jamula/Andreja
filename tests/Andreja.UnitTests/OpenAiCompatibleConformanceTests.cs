@@ -67,6 +67,95 @@ public sealed class OpenAiCompatibleConformanceTests
     }
 
     [TestMethod]
+    public async Task SerializesConversationHistoryRolesBeforeTheCurrentMessage()
+    {
+        await using var server = await ConformanceServer.StartAsync(async (context, _) =>
+        {
+            using var reader = new StreamReader(context.Request.Body);
+            var body = await reader.ReadToEndAsync();
+            var messages = JsonSerializer
+                .Deserialize<JsonElement>(body)
+                .GetProperty("messages");
+
+            Assert.AreEqual(4, messages.GetArrayLength());
+            Assert.AreEqual("system", messages[0].GetProperty("role").GetString());
+            Assert.AreEqual(
+                "Server-provided instructions",
+                messages[0].GetProperty("content").GetString());
+            Assert.AreEqual("user", messages[1].GetProperty("role").GetString());
+            Assert.AreEqual("Earlier request", messages[1].GetProperty("content").GetString());
+            Assert.AreEqual("assistant", messages[2].GetProperty("role").GetString());
+            Assert.AreEqual("Earlier response", messages[2].GetProperty("content").GetString());
+            Assert.AreEqual("user", messages[3].GetProperty("role").GetString());
+            Assert.AreEqual(
+                "Prepare a task proposal.",
+                messages[3].GetProperty("content").GetString());
+
+            await WriteCompletionAsync(
+                context,
+                "open-loops_propose-task",
+                """{"title":"Follow-up task"}""",
+                null,
+                10,
+                3);
+        });
+        var provider = Provider(server.Client, new MutableCredentialStore(CredentialValue));
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var response = await session.CompleteAsync(
+            Request() with
+            {
+                History =
+                [
+                    new(AssistantMessageRole.System, "Server-provided instructions"),
+                    new(AssistantMessageRole.User, "Earlier request"),
+                    new(AssistantMessageRole.Assistant, "Earlier response"),
+                ],
+            },
+            CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Completed, response.Status);
+        Assert.AreEqual(1, server.CallCount);
+    }
+
+    [TestMethod]
+    public async Task ConversationHistoryCountsAgainstTheInputBudget()
+    {
+        await using var server = await ConformanceServer.StartAsync((context, _) =>
+            WriteCompletionAsync(
+                context,
+                "open-loops_propose-task",
+                """{"title":"Must not run"}""",
+                null,
+                1,
+                1));
+        var provider = Provider(
+            server.Client,
+            new MutableCredentialStore(CredentialValue),
+            Profile() with { MaximumInputUnits = 5_000 });
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var history = Enumerable.Range(0, 20)
+            .Select(index => new AssistantMessage(
+                index % 2 == 0
+                    ? AssistantMessageRole.User
+                    : AssistantMessageRole.Assistant,
+                new string((char)('a' + index % 26), 2_000)))
+            .ToArray();
+
+        var response = await session.CompleteAsync(
+            Request() with { History = history },
+            CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Failed, response.Status);
+        Assert.AreEqual("provider-input-limit-exceeded", response.Failure?.Code);
+        Assert.AreEqual(0, server.CallCount);
+    }
+
+    [TestMethod]
     public async Task ConfiguredByokCreatesOnlyReviewableOpenLoopsProposal()
     {
         await using var server = await ConformanceServer.StartAsync(async (context, _) =>

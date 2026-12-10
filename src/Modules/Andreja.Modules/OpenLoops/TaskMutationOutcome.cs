@@ -7,4 +7,5 @@ public enum TaskMutationOutcome
     NotFound,
     Conflict,
     Denied,
+    RecurrencePlanningFailed,
 }

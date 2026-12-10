@@ -48,7 +48,8 @@ public static class DatabaseMigrationCommand
             if (!databaseOptions.Enabled)
             {
                 await output.WriteLineAsync(
-                    "Database migration refused: PostgreSQL is not enabled.");
+                    "Database migration refused: PostgreSQL is not enabled.".AsMemory(),
+                    cancellationToken);
                 return ApprovalMismatch;
             }
 
@@ -58,7 +59,9 @@ public static class DatabaseMigrationCommand
                 cancellationToken);
             if (validationError is not null)
             {
-                await output.WriteLineAsync($"Database migration refused: {validationError}");
+                await output.WriteLineAsync(
+                    $"Database migration refused: {validationError}".AsMemory(),
+                    cancellationToken);
                 return ApprovalMismatch;
             }
 
@@ -67,7 +70,8 @@ public static class DatabaseMigrationCommand
             if (!pending.SequenceEqual(approval.ApprovedMigrations, StringComparer.Ordinal))
             {
                 await output.WriteLineAsync(
-                    "Database migration refused: pending migrations do not match approval.");
+                    "Database migration refused: pending migrations do not match approval.".AsMemory(),
+                    cancellationToken);
                 return ApprovalMismatch;
             }
 
@@ -76,22 +80,28 @@ public static class DatabaseMigrationCommand
             if (remaining.Count != 0)
             {
                 await output.WriteLineAsync(
-                    "Database migration failed: pending migrations remain.");
+                    "Database migration failed: pending migrations remain.".AsMemory(),
+                    cancellationToken);
                 return 1;
             }
 
             await output.WriteLineAsync(
-                $"Applied {pending.Count} approved database migration(s).");
+                $"Applied {pending.Count} approved database migration(s).".AsMemory(),
+                CancellationToken.None);
             return 0;
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
-            await output.WriteLineAsync("Database migration cancelled.");
+            await output.WriteLineAsync(
+                "Database migration cancelled.".AsMemory(),
+                CancellationToken.None);
             return Cancelled;
         }
         catch (ArgumentException exception)
         {
-            await output.WriteLineAsync($"Database migration usage error: {exception.Message}");
+            await output.WriteLineAsync(
+                $"Database migration usage error: {exception.Message}".AsMemory(),
+                CancellationToken.None);
             return UsageError;
         }
         catch (Exception exception) when (
@@ -99,7 +109,9 @@ public static class DatabaseMigrationCommand
                 or JsonException or OptionsValidationException or System.Data.Common.DbException
                 or InvalidOperationException or TimeoutException)
         {
-            await output.WriteLineAsync("Database migration failed without changing readiness.");
+            await output.WriteLineAsync(
+                "Database migration failed without changing readiness.".AsMemory(),
+                CancellationToken.None);
             return 1;
         }
     }
