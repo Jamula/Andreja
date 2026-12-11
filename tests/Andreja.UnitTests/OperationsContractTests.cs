@@ -984,7 +984,7 @@ public sealed class OperationsContractTests
         Assert.Contains("POSTGRES_PASSWORD_FILE:", compose, StringComparison.Ordinal);
         Assert.Contains("USER $APP_UID", dockerfile, StringComparison.Ordinal);
         Assert.StartsWith(
-            "mcr.microsoft.com/dotnet/aspnet:11.0.0-resolute-chiseled-extra@sha256:",
+            "mcr.microsoft.com/dotnet/aspnet:11.0.1-azurelinux3.0-distroless-extra@sha256:",
             runtimeImage,
             StringComparison.Ordinal);
         Assert.Contains(

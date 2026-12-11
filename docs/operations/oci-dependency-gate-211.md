@@ -32,3 +32,7 @@ On an isolated `linux/amd64` runner ([`#211` comment `6874369718`](https://githu
 
 - Passing `hosted-unsigned-validation` checks do **not** authorize production startup, update, or release, and do not close `#211` on their own.
 - Closure of `#211` remains gated on independent security review and human-authorized `refs/tags/v*` keyless Sigstore signing and offline verification (`Test-OciEvidence.ps1 -ExpectedSigningMode keyless-sigstore`).
+
+## 5. Resolute libc6 Advisory Remediation
+
+The post-merge Grype `0.100.0` scan in [workflow run `48546593323`](https://github.com/Jamula/Andreja/actions/runs/48546593323) found one `HIGH` finding, `CVE-2026-136270`, in Ubuntu `libc6 2.43-2ubuntu2.7`. The original runtime used .NET/ASP.NET `11.0.0` on Ubuntu Resolute. Although the exact `.NET 11.0.1` Resolute runtime retained the affected package, the repair upgraded the runtime patch from `11.0.0` to `11.0.1` and independently changed the OS base from Ubuntu Resolute `chiseled-extra` to `mcr.microsoft.com/dotnet/aspnet:11.0.1-azurelinux3.0-distroless-extra@sha256:3d830cad2e3676dd0a544f3454c73c27b44862ddbef661d4c414b758b96e0842`. The Azure Linux replacement retains the equivalent `extra` runtime assets, non-root app UID, default ASP.NET container port, and `linux/amd64` plus `linux/arm64` support; the `HIGH` / `CRITICAL` policy remains unchanged.
