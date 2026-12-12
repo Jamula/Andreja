@@ -10,7 +10,7 @@
     <PackageVersion Include="Microsoft.Extensions.AI.OpenAI" Version="11.0.1" />
     <PackageVersion Include="Microsoft.Testing.Extensions.TrxReport" Version="2.5.3" />
     <PackageVersion Include="Ical.Net" Version="5.2.4" />
-    <PackageVersion Include="MimeKit" Version="5.0.0" />
+    <PackageVersion Include="MimeKit" Version="5.1.0" />
     <PackageVersion Include="NodaTime" Version="3.3.7" />
     <PackageVersion Include="ModelContextProtocol" Version="2.4.0" />
     <PackageVersion Include="Npgsql.EntityFrameworkCore.PostgreSQL" Version="11.0.0" />
