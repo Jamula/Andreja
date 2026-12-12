@@ -17,6 +17,39 @@ data, reusable credential, cookie, recovery code, private key, database dump, or
 private OCI layer is committed or attached. Ignored runtime artifacts were
 destroyed after recording the bounded results below.
 
+## Candidate M02.05 operator package (#313)
+
+On 2026-12-12, a disposable local fixture exercised the operator package from
+implementation commit `4f15cefa84a45b721a2ec46bf485b2352f31527f`. The application
+image used only for the synthetic fixture was
+`local/andreja-m02-evidence@sha256:a723e474234654328e6cd89d6b05816b5c20993bbccfe9a76a563c0dea76799d`.
+This is candidate evidence, not merged release evidence, a signed release, or
+Phase 1A exit authorization.
+
+| Gate | Exact command or check | Candidate result and boundary |
+| --- | --- | --- |
+| Combined encrypted recovery and restored browser identity | `node scripts\evidence\browser-e2e.mjs --config .andreja\evidence\andreja-evidence-m02-313\fixture.json` | **PASS (synthetic disposable):** the runner captured a PostgreSQL custom dump and one Data Protection key, authenticated an encrypted bundle, removed the allowlisted fixture volumes, restored into a clean PostgreSQL instance and key volume, and completed passkey sign-in. Source/restored counts matched: one tenant, user, passkey and task; two task-audit rows; one task receipt; one identity security-audit row. The encrypted bundle SHA-256 was `4e10fff327f61d0b2f1318a0ede2f9a6574ba19f7bf3c49764318d2383f6e06f`. It proved the candidate operator path, not production backup custody. |
+| Provider-failure UX and task safety | The browser runner above, followed by focused unit test `dotnet test --project tests\Andreja.UnitTests\Andreja.UnitTests.csproj --filter 'FullyQualifiedName~DeterministicEvidenceProviderFailureHasNoTaskEffect'` | **PASS:** the deterministic provider failure rendered an actionable `role="alert"` message, no proposal or task appeared, and the normal lifecycle then passed proposal, confirmation, list, completion, export, and delete. The focused MTP test passed 1/1. |
+| Browser continuity and responsive/keyboard basics | The browser runner above | **PASS WITH BOUNDARY:** restart/reconnect was observed, the existing virtual WebAuthn credential signed in after restore, six Tab events traversed controls, all sampled layouts had a labelled main region and no unnamed controls or horizontal overflow. The mobile emulation request for 320 CSS pixels reported an inner width of 358; 768 and 1280 matched. This is automated evidence only, not a human assistive-technology study. |
+| Recovery, transition, accessibility, and bounds contracts | `pwsh -NoProfile -File scripts\operations\Test-EncryptedRecoveryBundle.ps1`;<br>`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`;<br>`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionTransitionReceipt.ps1`;<br>`pwsh -NoProfile -File scripts\evidence\Test-AccessibilityWalkthroughEvidence.ps1`;<br>`pwsh -NoProfile -File scripts\evidence\Test-M02OperatingBounds.ps1` | **PASS:** encryption permissions/integrity/legacy compatibility, pair-plan non-mutation/distinct revision rules, transition receipt continuity, human-walkthrough normalization including blocked results, and exact unapproved M02 bounds passed. These are tooling contracts; no human accessibility review, signed tag pair, or transition run is represented as complete. |
+| Current unit inventory and docs | Debug/Release `--list-tests`; `dotnet run --project src\Andreja.Docs -- check-consistency` | **PASS:** Debug discovered 345 tests and Release discovered 334, matching `docs/research/test-suite-current-inventory-112.json`; all documentation consistency checks passed. |
+
+The proposed values in
+[`m02-operating-bounds.proposed.json`](m02-operating-bounds.proposed.json) are
+exact but unapproved: 99% task/sign-in SLOs, 2-second p95 confirmation, 95%
+typed-tool success, zero content-policy violations, 24-hour RPO, 4-hour RTO,
+30/35/90/180-day retention buckets, two encrypted recovery copies, and zero
+external-model units/dollars with a pre-I/O hard stop.
+
+The candidate remains blocked on a qualifying reviewed protected `v*` pair,
+independently trusted keyless Sigstore roots/policies, the actual two-revision
+Compose upgrade/rollback receipt, a human assistive-technology walkthrough,
+approved recovery custody, Cyrus's numeric-policy and residual-risk decisions,
+and the separate issue #261 human exit decision. No protected tag was pushed,
+no release/artifact was published, no cloud resource was provisioned, no spend
+occurred, no external provider was contacted, and no M02 exit or release approval
+was made.
+
 ## Current identity acceptance evidence (#41)
 
 Quality lead reran the service-free identity/architecture coverage and PostgreSQL
