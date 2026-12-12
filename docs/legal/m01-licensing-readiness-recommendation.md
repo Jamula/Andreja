@@ -5,8 +5,8 @@ policy
 
 **Tracking:** [#6](https://github.com/Jamula/Andreja/issues/6)
 
-**Evidence snapshot:** 2026-12-06; `main` baseline
-`13e844dab3990b767dde0b9b8929216ec9134131`
+**Evidence snapshot:** 2026-12-12; `origin/main` baseline
+`2e9b82da4be328f69287afdf3d91e9026215218a`
 
 **Decision boundary:** This packet prepares a decision. It does not change
 repository visibility, `LICENSE`, recipient access, contribution intake,
@@ -50,7 +50,7 @@ contributions remain paused until Gate B is separately approved.
 |---|---|---|
 | GitHub repository | Public, Organization-owned, default branch `main`; GitHub license metadata reports Apache-2.0 | Current API metadata does not establish when visibility changed, whether it was authorized, or prior recipients and versions |
 | Access and distribution | One listed collaborator, zero pending invitations, zero API-listed forks, zero releases | Does not cover clones, archives, screenshots, attachments, forwarded copies, removed access, or off-platform distribution |
-| History | 187 commits and eight distinct Git identity lines in `HEAD` ancestry at the evidence check | Git identity is not copyright ownership, employment status, human authorship, or chain-of-title proof |
+| History | 189 commits reachable from `HEAD` at the evidence check | Git history is not copyright ownership, employment status, human authorship, or chain-of-title proof |
 | Repository license | Root `LICENSE` is the Apache License 2.0 text; `NOTICE` supplies attribution and Section 6 trademark notice | A license file alone does not establish rights in every file or every prior distribution |
 | Contribution controls | `CONTRIBUTING.md` states Gate B is paused; `SECURITY.md` identifies no tagged production release | Public issue access remains distinct from approved code contribution |
 | Existing analysis | [`license-evaluation.md`](license-evaluation.md), [`licensing-decision-packet.md`](licensing-decision-packet.md), and [`repository-evidence-inventory.md`](repository-evidence-inventory.md) record the legal hypotheses, questions, and sanitized evidence boundaries | None is counsel sign-off or a privilege record |
