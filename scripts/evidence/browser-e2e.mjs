@@ -3,6 +3,11 @@ import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { prepareFixture, restartApplication as restartFixtureApplication } from "./evidence-fixture.mjs";
+import {
+    completeRecoveryBrowserEvidence,
+    rehearseEncryptedRecovery,
+} from "./encrypted-recovery-evidence.mjs";
+import path from "node:path";
 
 if (process.argv.length !== 4 || process.argv[2] !== "--config") {
     throw new Error("Usage: browser-e2e.mjs --config <explicit disposable fixture JSON>");
@@ -245,6 +250,7 @@ async function keyboardEvidence() {
 }
 
 let edge;
+let evidenceError;
 try {
     const certificate = new X509Certificate(await readFile(certificatePath));
     const spki = certificate.publicKey.export({ type: "spki", format: "der" });
@@ -327,9 +333,27 @@ try {
     await waitFor("location.pathname === '/'");
     await waitFor("document.querySelector('#page-title')");
 
+    await setValue("#task-request", "[andreja-evidence-provider-failure]");
+    await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
+    await click(".composer form button[type='submit']");
+    const providerFailure = await waitFor(`(() => {
+        const alert = document.querySelector(".error-message[role='alert']");
+        if (!alert) return null;
+        return {
+            text: alert.textContent.trim(),
+            noProposal: !document.querySelector("#proposal-heading"),
+            noTask: document.querySelectorAll(".task-item").length === 0
+        };
+    })()`);
+    if (!providerFailure.noProposal || !providerFailure.noTask
+        || !providerFailure.text.includes("No task was saved.")) {
+        throw new Error(`Provider-failure UX check failed: ${JSON.stringify(providerFailure)}`);
+    }
+
     await setValue("#task-request", "Evidence task 44 synthetic");
     await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
     await click(".composer form button[type='submit']");
+    await waitFor("!document.querySelector('.error-message')");
     const proposalOutcome = await waitFor(`(() => {
         if (document.querySelector("#proposal-heading")) return { success: true };
         const error = document.querySelector(".error-message");
@@ -357,7 +381,33 @@ try {
     await navigate("/");
     await waitFor(
         "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
-    await click(".task-item .button.secondary");
+
+    const recoveryEvidencePath = path.join(
+        fixture.fixtureDirectory,
+        "recovery",
+        "encrypted-recovery-evidence.json");
+    const recovery = await rehearseEncryptedRecovery(
+        fixture,
+        recoveryEvidencePath);
+    await waitForHealth();
+    await waitFor("!document.querySelector('#components-reconnect-modal')?.open", 60000);
+    await navigate("/");
+    const taskContinuity = await waitFor(
+        "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
+    if (!taskContinuity) throw new Error("Recovered task continuity was not observed.");
+
+    await signOut();
+    await signIn();
+    await completeRecoveryBrowserEvidence(recoveryEvidencePath, {
+        passkeySignIn: true,
+        taskContinuity: true,
+        auditContinuity: recovery.sourceCounts.taskAudit
+            === recovery.targetCounts.taskAudit
+            && recovery.sourceCounts.securityAudit
+                === recovery.targetCounts.securityAudit,
+    });
+
+    await click(".task-item .button-row > .button.secondary:last-child");
     await waitFor(`(() => {
         const button = document.querySelector(".task-item .button.danger");
         return Boolean(button && !button.disabled);
@@ -365,8 +415,6 @@ try {
     await click(".task-item .button.danger");
     await waitFor("document.querySelectorAll('.task-item').length === 0");
 
-    await signOut();
-    await signIn();
     await signOut();
 
     for (const credential of bootstrapCredentials) {
@@ -415,8 +463,14 @@ try {
             export: true,
             delete: true,
         },
+        providerFailure,
         restartPersistence: true,
         reconnectObserved,
+        encryptedRecovery: {
+            status: "passed",
+            evidencePath: recoveryEvidencePath,
+            databaseCounts: recovery.targetCounts,
+        },
         credentials: {
             afterBootstrap: bootstrapCredentials.length,
             afterRecovery: recoveredCredentials.length,
@@ -424,7 +478,14 @@ try {
         viewports,
         keyboardTabs,
     }));
+} catch (error) {
+    evidenceError = error;
 } finally {
+    try {
+        await cdp?.send("Browser.close");
+    } catch {
+        // The browser may already have exited after a failed evidence step.
+    }
     cdp?.close();
     if (edge && edge.exitCode === null) {
         edge.kill();
@@ -435,8 +496,17 @@ try {
             await rm(userDataPath, { recursive: true, force: true });
             break;
         } catch (error) {
-            if (error.code !== "EBUSY" || attempt === 19) throw error;
-            await sleep(250);
+            if (error.code === "EBUSY" && attempt < 19) {
+                await sleep(250);
+                continue;
+            }
+            evidenceError ??= error;
+            if (evidenceError !== error) {
+                console.error(`Browser profile cleanup failed: ${error.message}`);
+            }
+            break;
         }
     }
 }
+
+if (evidenceError) throw evidenceError;

@@ -57,7 +57,14 @@ Phase 1A remains blocked on all of the following:
 3. a genuine second, separately approved and signed revision completing both
    update and rollback against preserved state;
 4. Cyrus-approved numeric internal SLO and RPO/RTO limits, numeric retention
-   limits, and a numeric Phase 1A model-spend envelope with a hard stop;
+   limits, and a numeric Phase 1A model-spend envelope with a hard stop. Exact
+   candidates are now recorded in
+   [`m02-operating-bounds.proposed.json`](m02-operating-bounds.proposed.json):
+   99% task and sign-in success, p95 2-second confirmation, 95% typed-tool
+   success, zero content-policy violations, 24-hour RPO, 4-hour RTO, exact
+   30/35/90/180-day retention buckets, two encrypted recovery copies, and
+   zero external-model units/dollars plus a pre-I/O hard stop. The file is
+   explicitly unapproved and cannot close this human gate;
 5. Cyrus's final exit residual-risk acceptance after the blocking evidence above
    and the approved numeric operating limits are complete.
 
@@ -166,7 +173,8 @@ numeric limits, public SLAs, readiness claims, or external commitments.
 Zero denominators or zero policy checks produce "insufficient evidence," never
 success. Every evidence record includes build digest, schema version, window, sample
 count, query version, owner, and known exclusions. Numeric SLO/RPO/RTO and
-retention limits remain human decisions.
+retention limits remain human decisions. See the exact, non-authorizing candidate
+model linked above; adoption requires Cyrus's explicit approval.
 
 A content-free PostgreSQL usage-ledger query supports cost review:
 

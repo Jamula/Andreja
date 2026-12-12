@@ -487,9 +487,16 @@
 
             Proposal = proposal;
             ResetConfirmationKey();
-            StatusMessage = errorCode is null
-                ? "Proposal ready for review."
-                : $"The assistant could not prepare a task ({errorCode}).";
+            if (errorCode is null)
+            {
+                StatusMessage = "Proposal ready for review.";
+            }
+            else
+            {
+                ErrorMessage =
+                    "The assistant is unavailable. No task was saved. Check provider readiness and try again.";
+            }
+
             if (Proposal is not null)
             {
                 focusProposalHeadingOnNextRender = true;

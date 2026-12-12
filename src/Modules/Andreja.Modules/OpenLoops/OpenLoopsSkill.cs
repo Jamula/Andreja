@@ -235,6 +235,31 @@ public static class OpenLoopsSkill
             static (request, cancellationToken) =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
+                if (string.Equals(
+                    request.Content.Trim(),
+                    "[andreja-evidence-provider-failure]",
+                    StringComparison.Ordinal))
+                {
+                    return ValueTask.FromResult(new AssistantResponse(
+                        request.RequestId,
+                        AssistantResponseStatus.Failed,
+                        null,
+                        [],
+                        new(
+                            "deterministic",
+                            "open-loops-v1",
+                            null,
+                            null,
+                            TimeSpan.Zero,
+                            "failed",
+                            0,
+                            0),
+                        new(
+                            "provider-unavailable",
+                            "Synthetic evidence provider failure.",
+                            true)));
+                }
+
                 var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
                 {
                     ["title"] = JsonSerializer.SerializeToElement(request.Content.Trim()),
