@@ -17,13 +17,12 @@
 
 ## Exact-revision locator
 
-The exact payload revision is recorded in a follow-up locator commit after the
-substantive packet and its supporting documentation are frozen. The immutable
-payload commit, rather than a floating branch, is the unit for D1, D2, D3, and
-each separate ADR disposition. The locator update is administrative only.
+The exact payload revision is recorded below. The immutable payload commit,
+rather than a floating branch, is the unit for D1, D2, D3, and each separate ADR
+disposition. The follow-up locator update changes only this pointer.
 
 - **Input source revision:** `2e9b82da4be328f69287afdf3d91e9026215218a`
-- **Substantive payload revision:** pending locator commit
+- **Substantive payload revision:** `11fe731ccf08141f8b1fa6bf75aab540d07f3318`
 - **Accepted plan hash retained:** `e2044133f47deba7dcbbd4d931f2ec0e9a866432726d982182617716f7abfad2`
 - **Current proposed plan hash:** `df02ca0fc18740469bc0a612c0ce0a1baa5f11ea5c146402b16df7faa5099fb2`
 - **Current proposed charter hash:** `c5bae1b99c420823a3bf4a1586cd295e20a0b28c8540620d9b61d92d12881008`
