@@ -36,11 +36,11 @@ if ($input.humanReviewAttested -isnot [bool]) {
     throw 'humanReviewAttested must be a scalar Boolean.'
 }
 if ([string]::IsNullOrWhiteSpace($input.sourceCommit) -or
-    $input.sourceCommit -notmatch '^[0-9a-f]{40,64}$') {
+    $input.sourceCommit -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$') {
     throw 'A full source commit is required.'
 }
 if ([string]::IsNullOrWhiteSpace($input.appImage) -or
-    $input.appImage -notmatch '^[^\s@]+@sha256:[0-9a-f]{64}$') {
+    $input.appImage -cnotmatch '^[^\s@]+@sha256:[0-9a-f]{64}$') {
     throw 'An immutable application image reference is required.'
 }
 if ([string]::IsNullOrWhiteSpace($input.browser) -or

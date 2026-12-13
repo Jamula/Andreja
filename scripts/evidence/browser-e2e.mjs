@@ -11,7 +11,10 @@ import {
 } from "./encrypted-recovery-evidence.mjs";
 import {
     Cdp,
+    clickWhenEnabled,
     closeBrowser,
+    navigateAfterRecoveryReadiness,
+    navigateToFreshDocument,
     recoveryEvidencePath,
 } from "./browser-e2e-runtime.mjs";
 
@@ -53,8 +56,11 @@ async function evaluate(expression) {
 }
 
 async function navigate(relativePath) {
-    await cdp.send("Page.navigate", { url: new URL(relativePath, baseUrl).href });
-    await waitFor("document.readyState === 'complete'");
+    await navigateToFreshDocument(
+        evaluate,
+        url => cdp.send("Page.navigate", { url }),
+        waitFor,
+        new URL(relativePath, baseUrl).href);
 }
 
 async function setValue(selector, value) {
@@ -122,7 +128,7 @@ async function restartApplication() {
     }
     if (child.exitCode !== 0) throw new Error("Compose application restart failed.");
     await waitForHealth();
-    await waitFor("!document.querySelector('#components-reconnect-modal')?.open", 60000);
+    await navigateAfterRecoveryReadiness(navigate, waitFor);
     return reconnectObserved;
 }
 
@@ -248,7 +254,7 @@ try {
     }
     if (!target) throw new Error("Edge DevTools endpoint did not become ready.");
 
-    cdp = new Cdp(target.webSocketDebuggerUrl);
+    cdp = new Cdp(target.webSocketDebuggerUrl, debuggingPort);
     await Promise.all([
         cdp.send("Page.enable"),
         cdp.send("Runtime.enable"),
@@ -341,7 +347,6 @@ try {
     if (exportCount !== 1) throw new Error("Task export did not contain one task.");
 
     const reconnectObserved = await restartApplication();
-    await navigate("/");
     await waitFor(
         "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
 
@@ -350,8 +355,7 @@ try {
         fixture,
         recoveryReceiptPath);
     await waitForHealth();
-    await waitFor("!document.querySelector('#components-reconnect-modal')?.open", 60000);
-    await navigate("/");
+    await navigateAfterRecoveryReadiness(navigate, waitFor);
     const taskContinuity = await waitFor(
         "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
     if (!taskContinuity) throw new Error("Recovered task continuity was not observed.");
@@ -367,7 +371,10 @@ try {
                 === recovery.targetCounts.securityAudit,
     }, fixture.fixtureDirectory);
 
-    await click(".task-item .button-row > .button.secondary:last-child");
+    await clickWhenEnabled(
+        waitFor,
+        click,
+        ".task-item .button-row > .button.secondary:last-child");
     await waitFor(`(() => {
         const button = document.querySelector(".task-item .button.danger");
         return Boolean(button && !button.disabled);

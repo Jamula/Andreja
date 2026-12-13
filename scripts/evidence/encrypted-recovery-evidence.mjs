@@ -300,6 +300,35 @@ export function requireFullOciRevision(labels) {
     return revision;
 }
 
+async function inspectApprovedApplicationImage(fixture, appImage) {
+    return JSON.parse(await runDocker(fixture, [
+        "image", "inspect", appImage,
+        "--format", "{{json .Config.Labels}}",
+    ]));
+}
+
+export async function preflightApprovedApplicationImage(
+    fixture, inspectImage = inspectApprovedApplicationImage) {
+    const appImage = fixture.approvedImages?.app;
+    requireThat(
+        typeof appImage === "string"
+            && appImage.length > 0
+            && appImage.trim() === appImage,
+        "fixture.approvedImages.app must identify the approved application image");
+    let labels;
+    try {
+        labels = await inspectImage(fixture, appImage);
+    } catch (error) {
+        throw new Error(
+            `Recovery evidence: unable to inspect approved application image: ${appImage}`,
+            { cause: error });
+    }
+    return {
+        appImage,
+        appImageOciRevision: requireFullOciRevision(labels),
+    };
+}
+
 export function postgresReadinessArguments(username, database) {
     return [
         "--username", username,
@@ -423,7 +452,40 @@ async function keyInventory(directory) {
     return entries.sort((left, right) => left.path.localeCompare(right.path));
 }
 
+const recoveryCountFields = [
+    "appUsers",
+    "passkeys",
+    "proposalAudit",
+    "proposalReceipts",
+    "securityAudit",
+    "taskAudit",
+    "taskReceipts",
+    "tasks",
+    "tenants",
+];
+
+export function parseRecoveryCounts(output) {
+    let counts;
+    try {
+        counts = JSON.parse(output);
+    } catch (error) {
+        throw new Error(
+            "Recovery evidence: PostgreSQL continuity count query returned invalid JSON",
+            { cause: error });
+    }
+    requireThat(
+        counts
+            && !Array.isArray(counts)
+            && Object.keys(counts).sort().join(",") === recoveryCountFields.join(",")
+            && recoveryCountFields.every(
+                field => Number.isSafeInteger(counts[field]) && counts[field] >= 0),
+        "PostgreSQL continuity count query returned an invalid count object");
+    return counts;
+}
+
 export function verifyRecoveryCounts(source, restored) {
+    parseRecoveryCounts(JSON.stringify(source));
+    parseRecoveryCounts(JSON.stringify(restored));
     const sourceEntries = Object.entries(source).sort();
     const restoredEntries = Object.entries(restored).sort();
     requireThat(
@@ -473,6 +535,8 @@ SELECT json_build_object(
   'tasks', (SELECT count(*) FROM open_loops.tasks),
   'taskAudit', (SELECT count(*) FROM open_loops.task_audit),
   'taskReceipts', (SELECT count(*) FROM open_loops.task_receipts),
+  'proposalReceipts', (SELECT count(*) FROM control_plane.proposal_receipts),
+  'proposalAudit', (SELECT count(*) FROM control_plane.proposal_audit),
   'securityAudit', (SELECT count(*) FROM identity.security_audit)
 );`.replaceAll(/\s+/g, " ").trim();
     const output = await runCompose(fixture, [
@@ -482,7 +546,7 @@ SELECT json_build_object(
         "--no-psqlrc", "--tuples-only", "--no-align",
         "--command", sql,
     ]);
-    return JSON.parse(output);
+    return parseRecoveryCounts(output);
 }
 
 function requireDisposableDatabaseFixture(fixture) {
@@ -574,8 +638,11 @@ async function waitForPostgres(fixture, username, database) {
     throw new Error(`Recovery PostgreSQL did not become ready: ${lastError?.message ?? "timeout"}`);
 }
 
-export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = () => {}) {
+export async function rehearseEncryptedRecovery(
+    fixture, outputPath, onPhase = () => {}, options = {}) {
     requireDisposableDatabaseFixture(fixture);
+    const approvedApplicationImage = await preflightApprovedApplicationImage(
+        fixture, options.inspectAppImageLabels);
 
     const workspace = path.join(
         fixture.fixtureDirectory,
@@ -737,9 +804,8 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
                 "-f", stagedDump.destination,
             ]);
         }
-        const targetCounts = verifyRecoveryCounts(
-            sourceCounts,
-            await queryDatabaseCounts(fixture, username, database));
+        const targetCounts = await queryDatabaseCounts(fixture, username, database);
+        verifyRecoveryCounts(sourceCounts, targetCounts);
 
         await runCompose(fixture, ["create", "app"]);
         const targetAppContainer = await queryComposeService(fixture, "app");
@@ -792,11 +858,6 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
         requireThat(
             runningImage === fixture.approvedImages.app,
             "running application image differs from the approved immutable reference");
-        const appImageLabels = JSON.parse(await runDocker(fixture, [
-            "image", "inspect", fixture.approvedImages.app,
-            "--format", "{{json .Config.Labels}}",
-        ]));
-        const appImageOciRevision = requireFullOciRevision(appImageLabels);
         const evidence = {
             schema: "andreja-encrypted-recovery-evidence-v1",
             status: "pending-browser",
@@ -804,8 +865,8 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             createdAtUtc: new Date().toISOString(),
             projectName: fixture.projectName,
             runnerGitHead,
-            appImage: fixture.approvedImages.app,
-            appImageOciRevision,
+            appImage: approvedApplicationImage.appImage,
+            appImageOciRevision: approvedApplicationImage.appImageOciRevision,
             bundle: {
                 path: path.relative(root, bundlePath).replaceAll(path.sep, "/"),
                 sha256: bundleHash,

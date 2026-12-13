@@ -94,6 +94,31 @@ try {
         throw 'The signed transition receipt did not preserve the verified revision identity.'
     }
 
+    $sha256Plan = $validPlanJson | ConvertFrom-Json -Depth 20
+    $sha256Plan.candidate.sourceCommit = 'b' * 64
+    $sha256Plan | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit ('b' * 64) `
+        -Ref 'refs/tags/v0.1.0-alpha.2' `
+        -Digest $candidateDigest
+    $sha256OutputPath = Join-Path $workspace 'sha256-commit-receipt.json'
+    & $scriptPath `
+        -PairPlanPath $planPath `
+        -BaselineEvidencePath $baselinePath `
+        -UpgradeEvidencePath $upgradePath `
+        -RollbackEvidencePath $rollbackPath `
+        -OutputPath $sha256OutputPath |
+        Out-Null
+    if (-not (Test-Path -LiteralPath $sha256OutputPath -PathType Leaf)) {
+        throw 'A 64-character signed revision source commit was rejected.'
+    }
+    $validPlanJson | Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit `
+        -Ref 'refs/tags/v0.1.0-alpha.2' `
+        -Digest $candidateDigest
+
     $blockedPath = Join-Path $workspace 'blocked-receipt.json'
     $blocked = Get-Content -LiteralPath $upgradePath -Raw |
         ConvertFrom-Json -Depth 20
@@ -209,6 +234,22 @@ try {
                 Value = 'not-a-commit'
             },
             [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 41
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 63
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 65
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = 'A' * 40
+            },
+            [pscustomobject]@{
                 Field = 'imageDigest'
                 Value = 'sha256:not-a-digest'
             })) {
@@ -255,9 +296,15 @@ try {
         $caseMismatch = Get-Content -LiteralPath $upgradePath -Raw |
             ConvertFrom-Json -Depth 20
         $caseMismatch.revision.($identityCase.Field) = $identityCase.Value
+        $expectedMessage = if ($identityCase.Field -ceq 'sourceCommit') {
+            '*revision has incomplete immutable identity metadata*'
+        }
+        else {
+            '*revision does not match the signed pair plan*'
+        }
         Assert-TransitionRejected -Evidence $caseMismatch `
             -OutputName "case-mismatch-$($identityCase.Field).json" `
-            -ExpectedMessage '*revision does not match the signed pair plan*'
+            -ExpectedMessage $expectedMessage
     }
 
     foreach ($field in @('sourceRef', 'sourceCommit', 'imageDigest')) {
@@ -293,6 +340,22 @@ try {
             [pscustomobject]@{
                 Field = 'sourceCommit'
                 Value = 'not-a-commit'
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 41
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 63
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = '1' * 65
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = 'A' * 40
             },
             [pscustomobject]@{
                 Field = 'imageDigest'
@@ -495,6 +558,27 @@ try {
 
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $uppercaseKeyHash = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $uppercaseKeyHash.continuity.dataProtectionKeySha256 = @('C' * 64)
+    Assert-TransitionRejected -Evidence $uppercaseKeyHash `
+        -OutputName 'uppercase-key-hash-receipt.json' `
+        -ExpectedMessage '*continuity inventory must include complete Data Protection key hashes*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $duplicateKeyHash = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $duplicateKeyHash.continuity.dataProtectionKeySha256 = @(
+        ('c' * 64)
+        ('c' * 64)
+    )
+    Assert-TransitionRejected -Evidence $duplicateKeyHash `
+        -OutputName 'duplicate-key-hash-receipt.json' `
+        -ExpectedMessage '*continuity inventory has duplicate Data Protection key hashes*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
     $changedContinuity = Get-Content -LiteralPath $upgradePath -Raw |
         ConvertFrom-Json -Depth 20
     $changedContinuity.continuity.tasks = 2
@@ -534,6 +618,44 @@ try {
         Out-Null
     if (-not (Test-Path -LiteralPath $reorderedOutputPath -PathType Leaf)) {
         throw 'Semantically equivalent reordered continuity inventories were rejected.'
+    }
+
+    $firstKeyHash = 'c' * 64
+    $secondKeyHash = 'd' * 64
+    $multiKeyBaseline = Get-Content -LiteralPath $baselinePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $multiKeyBaseline.continuity.dataProtectionKeySha256 = @(
+        $firstKeyHash
+        $secondKeyHash
+    )
+    $multiKeyBaseline | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $baselinePath -Encoding utf8NoBOM
+    $multiKeyUpgrade = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $multiKeyUpgrade.continuity.dataProtectionKeySha256 = @(
+        $secondKeyHash
+        $firstKeyHash
+    )
+    $multiKeyUpgrade | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $upgradePath -Encoding utf8NoBOM
+    $multiKeyRollback = Get-Content -LiteralPath $rollbackPath -Raw |
+        ConvertFrom-Json -Depth 20
+    $multiKeyRollback.continuity.dataProtectionKeySha256 = @(
+        $firstKeyHash
+        $secondKeyHash
+    )
+    $multiKeyRollback | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $rollbackPath -Encoding utf8NoBOM
+    $multiKeyOutputPath = Join-Path $workspace 'multi-key-reordered-receipt.json'
+    & $scriptPath `
+        -PairPlanPath $planPath `
+        -BaselineEvidencePath $baselinePath `
+        -UpgradeEvidencePath $upgradePath `
+        -RollbackEvidencePath $rollbackPath `
+        -OutputPath $multiKeyOutputPath |
+        Out-Null
+    if (-not (Test-Path -LiteralPath $multiKeyOutputPath -PathType Leaf)) {
+        throw 'Semantically equivalent reordered Data Protection key hashes were rejected.'
     }
 
     Write-Host 'Signed Compose transition identity and continuity receipt tests passed.'

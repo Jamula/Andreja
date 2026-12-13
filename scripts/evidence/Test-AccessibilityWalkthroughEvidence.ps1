@@ -162,6 +162,63 @@ try {
         -Name 'array-attestation' `
         -ExpectedMessage 'humanReviewAttested must be a scalar Boolean'
 
+    $sha256Commit = Copy-Fixture $fixture
+    $sha256Commit.sourceCommit = '2' * 64
+    $sha256CommitInputPath = Join-Path $workspace 'sha256-commit-input.json'
+    $sha256CommitOutputPath = Join-Path $workspace 'sha256-commit-evidence.json'
+    $sha256Commit | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $sha256CommitInputPath -Encoding utf8NoBOM
+    & $scriptPath `
+        -InputPath $sha256CommitInputPath `
+        -OutputPath $sha256CommitOutputPath |
+        Out-Null
+    if (-not (Test-Path -LiteralPath $sha256CommitOutputPath -PathType Leaf)) {
+        throw 'A 64-character source commit was rejected.'
+    }
+
+    foreach ($invalidCommit in @(
+            [pscustomobject]@{ Name = 'commit-39'; Value = '1' * 39 },
+            [pscustomobject]@{ Name = 'commit-41'; Value = '1' * 41 },
+            [pscustomobject]@{ Name = 'commit-63'; Value = '1' * 63 },
+            [pscustomobject]@{ Name = 'commit-65'; Value = '1' * 65 },
+            [pscustomobject]@{ Name = 'commit-uppercase'; Value = 'A' * 40 })) {
+        $invalid = Copy-Fixture $fixture
+        $invalid.sourceCommit = $invalidCommit.Value
+        Assert-RejectedInput `
+            -Fixture $invalid `
+            -Name $invalidCommit.Name `
+            -ExpectedMessage 'full source commit is required'
+    }
+
+    foreach ($invalidImage in @(
+            [pscustomobject]@{
+                Name = 'image-missing-digest'
+                Value = 'andreja'
+            },
+            [pscustomobject]@{
+                Name = 'image-uppercase-algorithm'
+                Value = "andreja@SHA256:$('a' * 64)"
+            },
+            [pscustomobject]@{
+                Name = 'image-uppercase-digest'
+                Value = "andreja@sha256:$('A' * 64)"
+            },
+            [pscustomobject]@{
+                Name = 'image-short-digest'
+                Value = "andreja@sha256:$('a' * 63)"
+            },
+            [pscustomobject]@{
+                Name = 'image-long-digest'
+                Value = "andreja@sha256:$('a' * 65)"
+            })) {
+        $invalid = Copy-Fixture $fixture
+        $invalid.appImage = $invalidImage.Value
+        Assert-RejectedInput `
+            -Fixture $invalid `
+            -Name $invalidImage.Name `
+            -ExpectedMessage 'immutable application image reference is required'
+    }
+
     try {
         & $scriptPath -InputPath $inputPath -OutputPath $outputPath
         throw 'The existing evidence file was overwritten.'

@@ -32,7 +32,18 @@ Phase 1A exit authorization.
 | Provider-failure UX and task safety | The browser runner above, followed by focused unit test `dotnet test --project tests\Andreja.UnitTests\Andreja.UnitTests.csproj --filter 'FullyQualifiedName~DeterministicEvidenceProviderFailureHasNoTaskEffect'` | **PASS:** the deterministic provider failure rendered an actionable `role="alert"` message, no proposal or task appeared, and the normal lifecycle then passed proposal, confirmation, list, completion, export, and delete. The focused MTP test passed 1/1. |
 | Browser continuity and responsive/keyboard basics | The browser runner above | **PASS WITH BOUNDARY:** restart/reconnect was observed, the existing virtual WebAuthn credential signed in after restore, six Tab events traversed controls, all sampled layouts had a labelled main region and no unnamed controls or horizontal overflow. The mobile emulation request for 320 CSS pixels reported an inner width of 358; 768 and 1280 matched. This is automated evidence only, not a human assistive-technology study. |
 | Recovery, transition, accessibility, and bounds contracts | `pwsh -NoProfile -File scripts\operations\Test-EncryptedRecoveryBundle.ps1`;<br>`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`;<br>`pwsh -NoProfile -File scripts\operations\Test-SignedRevisionTransitionReceipt.ps1`;<br>`pwsh -NoProfile -File scripts\evidence\Test-AccessibilityWalkthroughEvidence.ps1`;<br>`pwsh -NoProfile -File scripts\evidence\Test-M02OperatingBounds.ps1` | **PASS:** encryption permissions/integrity/legacy compatibility, pair-plan non-mutation/distinct revision rules, transition receipt continuity, human-walkthrough normalization including blocked results, and exact unapproved M02 bounds passed. These are tooling contracts; no human accessibility review, signed tag pair, or transition run is represented as complete. |
-| Current unit inventory and docs | Debug/Release `--list-tests`; `dotnet run --project src\Andreja.Docs -- check-consistency` | **PASS:** Debug discovered 345 tests and Release discovered 334, matching `docs/research/test-suite-current-inventory-112.json`; all documentation consistency checks passed. |
+| Candidate unit inventory and docs | Debug/Release `--list-tests`; `dotnet run --project src\Andreja.Docs -- check-consistency` | **PASS (historical 2026-12-12 candidate revision):** Debug discovered 345 tests and Release discovered 334; all documentation consistency checks passed. These counts record that candidate revision and do not claim to match the later-maintained current inventory. |
+
+### Review-follow-up inventory validation
+
+On 2026-12-13, review follow-up added five unit-test rows. The following
+separate validation was rerun at commit
+`af19433e7bbd46c50cb48068e7b2cebcb355d3ab` with the installed .NET SDK
+`11.0.101`; the repository's pinned SDK `11.0.100` was unavailable.
+
+| Gate | Exact command or check | Later result and boundary |
+| --- | --- | --- |
+| Current unit inventory and docs | `dotnet test --project tests\Andreja.UnitTests\Andreja.UnitTests.csproj --configuration Debug --list-tests`;<br>`dotnet test --project tests\Andreja.UnitTests\Andreja.UnitTests.csproj --configuration Release --list-tests`;<br>`dotnet run --project src\Andreja.Docs\Andreja.Docs.csproj -- check-consistency` | **PASS (discovery and docs only):** Debug discovered 350 tests and Release discovered 339, matching the discovery counts in `docs/research/test-suite-current-inventory-112.json`; all documentation consistency checks passed. These later counts did not occur in the original candidate run. This validation neither repeats the candidate operator-package/browser/recovery gates nor changes any human-gate boundary. |
 
 The proposed values in
 [`m02-operating-bounds.proposed.json`](m02-operating-bounds.proposed.json) are

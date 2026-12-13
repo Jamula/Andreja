@@ -69,7 +69,7 @@ function Assert-PlanRevision {
         throw "The $Label signed revision identity fields must be strings."
     }
     if ($sourceRef -cnotmatch '^refs/tags/v[0-9]' -or
-        $sourceCommit -cnotmatch '^[0-9a-f]{40,64}$' -or
+        $sourceCommit -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -or
         $imageDigest -cnotmatch '^sha256:[0-9a-f]{64}$') {
         throw "The $Label signed revision has incomplete immutable identity metadata."
     }
@@ -96,7 +96,7 @@ function Assert-Revision {
         $actualValues[$field] = $actualProperty.Value
     }
     if ($actualValues.sourceRef -notmatch '^refs/tags/v[0-9]' -or
-        $actualValues.sourceCommit -notmatch '^[0-9a-f]{40,64}$' -or
+        $actualValues.sourceCommit -cnotmatch '^(?:[0-9a-f]{40}|[0-9a-f]{64})$' -or
         $actualValues.imageDigest -notmatch '^sha256:[0-9a-f]{64}$') {
         throw "The $Label revision has incomplete immutable identity metadata."
     }
@@ -223,10 +223,33 @@ function Assert-ContinuityInventory {
     $keyHashes = $keyHashProperty.Value
     if ($keyHashes -isnot [array] -or $keyHashes.Count -lt 1 -or
         @($keyHashes | Where-Object {
-            $_ -isnot [string] -or $_ -notmatch '^[0-9a-f]{64}$'
+            $_ -isnot [string] -or $_ -cnotmatch '^[0-9a-f]{64}$'
         }).Count -ne 0) {
         throw "The $Label continuity inventory must include complete Data Protection key hashes."
     }
+
+    $seenHashes = [Collections.Generic.HashSet[string]]::new(
+        [StringComparer]::Ordinal)
+    foreach ($keyHash in $keyHashes) {
+        if (-not $seenHashes.Add($keyHash)) {
+            throw "The $Label continuity inventory has duplicate Data Protection key hashes."
+        }
+    }
+}
+
+function ConvertTo-NormalizedContinuityInventory {
+    param([Parameter(Mandatory)] $Inventory)
+
+    $normalized = [ordered]@{}
+    foreach ($property in $Inventory.PSObject.Properties) {
+        $value = $property.Value
+        if ($property.Name -ceq 'dataProtectionKeySha256') {
+            $value = @($value | Sort-Object)
+        }
+        $normalized[$property.Name] = $value
+    }
+
+    return [pscustomobject] $normalized
 }
 
 function Assert-DistinctPlanRevisions {
@@ -361,12 +384,16 @@ Assert-ContinuityInventory -Evidence $baseline -Label 'baseline'
 Assert-ContinuityInventory -Evidence $upgrade -Label 'upgrade'
 Assert-ContinuityInventory -Evidence $rollback -Label 'rollback'
 
+$baselineContinuity = ConvertTo-NormalizedContinuityInventory `
+    -Inventory $baseline.continuity
 foreach ($inventory in @(
         $upgrade.continuity,
         $rollback.continuity)) {
+    $normalizedContinuity = ConvertTo-NormalizedContinuityInventory `
+        -Inventory $inventory
     if (-not (Test-JsonEquivalent `
-            -Actual $inventory `
-            -Expected $baseline.continuity)) {
+            -Actual $normalizedContinuity `
+            -Expected $baselineContinuity)) {
         throw 'Upgrade or rollback continuity inventory differs from the baseline.'
     }
 }

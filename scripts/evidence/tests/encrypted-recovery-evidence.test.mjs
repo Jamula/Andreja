@@ -8,6 +8,7 @@ import path from "node:path";
 import {
     childProcess,
     completeRecoveryBrowserEvidence,
+    parseRecoveryCounts,
     postgresReadinessArguments,
     rehearseEncryptedRecovery,
     recoveryRestartPlan,
@@ -21,12 +22,58 @@ import {
 
 const root = path.resolve(import.meta.dirname, "..", "..", "..");
 
-test("recovery counts require exact continuity", () => {
-    assert.deepEqual(
-        verifyRecoveryCounts({ tasks: 1, taskAudit: 3 }, { taskAudit: 3, tasks: 1 }),
-        { tasks: 1, taskAudit: 3, continuityMatches: true });
+function recoveryCounts(overrides = {}) {
+    return {
+        tenants: 1,
+        appUsers: 2,
+        passkeys: 3,
+        tasks: 4,
+        taskAudit: 5,
+        taskReceipts: 6,
+        proposalReceipts: 7,
+        proposalAudit: 8,
+        securityAudit: 9,
+        ...overrides,
+    };
+}
+
+function appImagePreflight(revision = "0123456789abcdef0123456789abcdef01234567") {
+    return async () => ({
+        "org.opencontainers.image.revision": revision,
+    });
+}
+
+test("recovery counts require the complete continuity count shape", () => {
+    const counts = recoveryCounts();
+    assert.deepEqual(parseRecoveryCounts(JSON.stringify(counts)), counts);
+    for (const missing of [
+        "proposalReceipts",
+        "proposalAudit",
+    ]) {
+        const incomplete = { ...counts };
+        delete incomplete[missing];
+        assert.throws(
+            () => parseRecoveryCounts(JSON.stringify(incomplete)),
+            /invalid count object/);
+    }
     assert.throws(
-        () => verifyRecoveryCounts({ tasks: 1 }, { tasks: 2 }),
+        () => parseRecoveryCounts(JSON.stringify(recoveryCounts({ tasks: -1 }))),
+        /invalid count object/);
+    assert.throws(
+        () => parseRecoveryCounts(JSON.stringify(recoveryCounts({ extra: 1 }))),
+        /invalid count object/);
+});
+
+test("recovery counts require exact continuity", () => {
+    const counts = recoveryCounts();
+    assert.deepEqual(
+        verifyRecoveryCounts(counts, Object.fromEntries(Object.entries(counts).reverse())),
+        { ...counts, continuityMatches: true });
+    assert.throws(
+        () => verifyRecoveryCounts(counts, recoveryCounts({ proposalReceipts: 10 })),
+        /differ from the source/);
+    assert.throws(
+        () => verifyRecoveryCounts(counts, recoveryCounts({ proposalAudit: 10 })),
         /differ from the source/);
 });
 
@@ -208,7 +255,10 @@ test("an existing recovery evidence output is rejected before recovery phases be
                 projectName,
                 cleanupProjects: [projectName],
                 fixtureDirectory: directory,
-            }, evidencePath, () => phases++),
+                approvedImages: { app: "andreja-app:approved" },
+            }, evidencePath, () => phases++, {
+                inspectAppImageLabels: appImagePreflight(),
+            }),
             /output already exists/);
         assert.equal(phases, 0);
         assert.equal(await readFile(evidencePath, "utf8"), "existing evidence");
@@ -236,7 +286,10 @@ test("a linked recovery output ancestor is rejected before any output is created
                 projectName,
                 cleanupProjects: [projectName],
                 fixtureDirectory: directory,
-            }, evidencePath, () => phases++),
+                approvedImages: { app: "andreja-app:approved" },
+            }, evidencePath, () => phases++, {
+                inspectAppImageLabels: appImagePreflight(),
+            }),
             /linked or non-directory ancestor/);
         assert.equal(phases, 0);
         await assert.rejects(
@@ -245,5 +298,66 @@ test("a linked recovery output ancestor is rejected before any output is created
     } finally {
         await rm(directory, { recursive: true, force: true });
         await rm(outside, { recursive: true, force: true });
+    }
+});
+
+test("approved image preflight rejects before recovery mutation", async () => {
+    const directory = await mkdtemp(path.join(root, ".andreja-recovery-evidence-test-"));
+    const projectName = "andreja-evidence-preflight-test";
+    const cases = [
+        {
+            name: "missing",
+            approvedImages: {},
+            inspect: async () => assert.fail("missing image must not be inspected"),
+            message: /fixture\.approvedImages\.app/,
+            expectedInspections: 0,
+        },
+        {
+            name: "unknown",
+            approvedImages: { app: "andreja-app:unknown" },
+            inspect: async () => {
+                throw new Error("synthetic unknown image");
+            },
+            message: /unable to inspect approved application image/,
+            expectedInspections: 1,
+        },
+        {
+            name: "bad label",
+            approvedImages: { app: "andreja-app:approved" },
+            inspect: async () => ({}),
+            message: /full hexadecimal org\.opencontainers\.image\.revision label/,
+            expectedInspections: 1,
+        },
+    ];
+    try {
+        for (const [index, scenario] of cases.entries()) {
+            const evidencePath = path.join(directory, `evidence-${index}.json`);
+            let inspections = 0;
+            let phases = 0;
+            await assert.rejects(
+                rehearseEncryptedRecovery({
+                    disposable: true,
+                    projectName,
+                    cleanupProjects: [projectName],
+                    fixtureDirectory: directory,
+                    approvedImages: scenario.approvedImages,
+                }, evidencePath, () => phases++, {
+                    inspectAppImageLabels: async (fixture, appImage) => {
+                        inspections++;
+                        assert.equal(fixture.approvedImages.app, appImage);
+                        return scenario.inspect();
+                    },
+                }),
+                scenario.message,
+                scenario.name);
+            assert.equal(inspections, scenario.expectedInspections, scenario.name);
+            assert.equal(phases, 0, scenario.name);
+            await assert.rejects(
+                access(evidencePath),
+                error => error.code === "ENOENT",
+                scenario.name);
+        }
+    } finally {
+        await rm(directory, { recursive: true, force: true });
     }
 });
