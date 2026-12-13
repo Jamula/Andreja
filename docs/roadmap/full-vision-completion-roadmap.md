@@ -27,6 +27,16 @@ This dated status refresh (`2026-11-25T08:16:39.737-08:00`) supplements, and doe
 
 This refresh is status evidence only; it does not authorize or record a human gate, release, signing, merge, charter ratification, or phase exit.
 
+## Board refresh — 2026-12-12
+
+This dated refresh records a M03–M15 issue inventory and lifecycle-hygiene pass; volatile GitHub state must still be rechecked before execution.
+
+- **Epic/gate inventory:** Roadmap epics [#262](https://github.com/Jamula/Andreja/issues/262), [#264](https://github.com/Jamula/Andreja/issues/264), [#266](https://github.com/Jamula/Andreja/issues/266), [#268](https://github.com/Jamula/Andreja/issues/268), [#270](https://github.com/Jamula/Andreja/issues/270), [#272](https://github.com/Jamula/Andreja/issues/272), [#274](https://github.com/Jamula/Andreja/issues/274), [#276](https://github.com/Jamula/Andreja/issues/276), [#278](https://github.com/Jamula/Andreja/issues/278), [#280](https://github.com/Jamula/Andreja/issues/280), [#282](https://github.com/Jamula/Andreja/issues/282), [#284](https://github.com/Jamula/Andreja/issues/284), and [#286](https://github.com/Jamula/Andreja/issues/286) remain open and are classified `status:blocked`. Their matching `.99` decision gates remain open, with M03–M15 implementation/release authority ungranted.
+- **Sub-milestone decomposition:** Missing implementation packages [#333](https://github.com/Jamula/Andreja/issues/333)–[#365](https://github.com/Jamula/Andreja/issues/365) were created and linked as children of their matching epics. Existing owned work was reused rather than duplicated: [#93](https://github.com/Jamula/Andreja/issues/93) and [#310](https://github.com/Jamula/Andreja/issues/310) are closed, while excluded [#158](https://github.com/Jamula/Andreja/issues/158) remains a separately owned open human/evidence gate. The closed outcomes do not prove a milestone exit.
+- **Current critical path:** M03 is blocked by its recorded M01/M02/feedback dependencies and [#263](https://github.com/Jamula/Andreja/issues/263). Each later epic is blocked by its preceding epic and its own `.99` human gate. D1, exact provider/account/data/participant boundaries, and milestone-specific cost, privacy, security, clinical/legal, publication, and release decisions remain independent. Paper, synthetic, and local preparation may proceed only where already authorized; absence of a phase-specific issue is no longer the only implementation blocker.
+
+This refresh is issue-tracking and evidence-hygiene status only. It creates no implementation, provider, data, participant, spend, cloud, public-claim, publication, phase-exit, or release authority.
+
 ## Reading guide and status vocabulary
 
 For the repository's genesis (`cyrusjamula/Andreja` → `Jamula/Andreja`), five core platform invariants, ADR provenance, and 15-milestone baseline summary, see [`docs/project-origin-and-evolution.md`](../project-origin-and-evolution.md).
