@@ -117,6 +117,71 @@ try {
         }
     }
 
+    function Assert-TransitionRejected {
+        param(
+            [Parameter(Mandatory)] $Evidence,
+            [Parameter(Mandatory)][string] $OutputName,
+            [Parameter(Mandatory)][string] $ExpectedMessage
+        )
+
+        $Evidence | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $upgradePath -Encoding utf8NoBOM
+        $rejectedPath = Join-Path $workspace $OutputName
+        try {
+            & $scriptPath `
+                -PairPlanPath $planPath `
+                -BaselineEvidencePath $baselinePath `
+                -UpgradeEvidencePath $upgradePath `
+                -RollbackEvidencePath $rollbackPath `
+                -OutputPath $rejectedPath
+            throw 'An invalid continuity inventory was accepted.'
+        }
+        catch {
+            if ($_.Exception.Message -eq 'An invalid continuity inventory was accepted.') {
+                throw
+            }
+            if ($_.Exception.Message -notlike $ExpectedMessage) {
+                throw
+            }
+        }
+    }
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $missingInventory = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $missingInventory.PSObject.Properties.Remove('continuity')
+    Assert-TransitionRejected -Evidence $missingInventory `
+        -OutputName 'missing-inventory-receipt.json' `
+        -ExpectedMessage '*continuity inventory must be a complete object*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $emptyInventory = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $emptyInventory.continuity = [pscustomobject]@{}
+    Assert-TransitionRejected -Evidence $emptyInventory `
+        -OutputName 'empty-inventory-receipt.json' `
+        -ExpectedMessage '*continuity inventory must be a complete object*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $invalidCount = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $invalidCount.continuity.tasks = '1'
+    Assert-TransitionRejected -Evidence $invalidCount `
+        -OutputName 'invalid-count-receipt.json' `
+        -ExpectedMessage "*continuity inventory 'tasks' must be an integer*"
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $invalidKeyHashes = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $invalidKeyHashes.continuity.dataProtectionKeySha256 = 'c' * 64
+    Assert-TransitionRejected -Evidence $invalidKeyHashes `
+        -OutputName 'invalid-key-hashes-receipt.json' `
+        -ExpectedMessage '*continuity inventory must include complete Data Protection key hashes*'
+
     Write-Host 'Signed Compose transition identity and continuity receipt tests passed.'
 }
 finally {

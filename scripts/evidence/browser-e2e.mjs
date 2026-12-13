@@ -68,6 +68,18 @@ class Cdp {
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
+async function withTimeout(promise, milliseconds, message) {
+    let timer;
+    const timeout = new Promise((_, reject) => {
+        timer = setTimeout(() => reject(new Error(message)), milliseconds);
+    });
+    try {
+        return await Promise.race([promise, timeout]);
+    } finally {
+        clearTimeout(timer);
+    }
+}
+
 async function waitFor(expression, timeoutMilliseconds = 30000) {
     const deadline = Date.now() + timeoutMilliseconds;
     let last;
@@ -482,7 +494,10 @@ try {
     evidenceError = error;
 } finally {
     try {
-        await cdp?.send("Browser.close");
+        await withTimeout(
+            cdp?.send("Browser.close"),
+            5000,
+            "Browser.close did not complete within the cleanup timeout.");
     } catch {
         // The browser may already have exited after a failed evidence step.
     }

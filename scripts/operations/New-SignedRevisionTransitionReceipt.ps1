@@ -61,6 +61,49 @@ function Assert-PassedChecks {
     }
 }
 
+function Assert-ContinuityInventory {
+    param([Parameter(Mandatory)] $Evidence, [Parameter(Mandatory)][string] $Label)
+
+    $inventory = $Evidence.continuity
+    if ($inventory -isnot [pscustomobject] -or
+        $inventory.PSObject.Properties.Name.Count -eq 0) {
+        throw "The $Label continuity inventory must be a complete object."
+    }
+
+    $countFields = @(
+        'passkeyCredentials',
+        'tasks',
+        'taskAudit',
+        'proposalReceipts'
+    )
+    foreach ($field in $countFields) {
+        $property = $inventory.PSObject.Properties[$field]
+        if ($null -eq $property) {
+            throw "The $Label continuity inventory is missing '$field'."
+        }
+
+        $value = $property.Value
+        if ($value -isnot [long] -and $value -isnot [int]) {
+            throw "The $Label continuity inventory '$field' must be an integer."
+        }
+        if ($value -lt 1) {
+            throw "The $Label continuity inventory '$field' must be a positive integer."
+        }
+    }
+
+    $keyHashProperty = $inventory.PSObject.Properties['dataProtectionKeySha256']
+    if ($null -eq $keyHashProperty) {
+        throw "The $Label continuity inventory is missing 'dataProtectionKeySha256'."
+    }
+    $keyHashes = $keyHashProperty.Value
+    if ($keyHashes -isnot [array] -or $keyHashes.Count -lt 1 -or
+        @($keyHashes | Where-Object {
+            $_ -isnot [string] -or $_ -notmatch '^[0-9a-f]{64}$'
+        }).Count -ne 0) {
+        throw "The $Label continuity inventory must include complete Data Protection key hashes."
+    }
+}
+
 $plan = Read-Json $PairPlanPath
 if ($plan.schema -ne 'andreja-signed-revision-pair-plan-v1') {
     throw 'The signed revision pair plan schema is invalid.'
@@ -92,6 +135,9 @@ Assert-Revision -Actual $rollback.revision -Expected $plan.rollback -Label 'roll
 Assert-PassedChecks -Evidence $baseline -Label 'baseline'
 Assert-PassedChecks -Evidence $upgrade -Label 'upgrade'
 Assert-PassedChecks -Evidence $rollback -Label 'rollback'
+Assert-ContinuityInventory -Evidence $baseline -Label 'baseline'
+Assert-ContinuityInventory -Evidence $upgrade -Label 'upgrade'
+Assert-ContinuityInventory -Evidence $rollback -Label 'rollback'
 
 foreach ($inventory in @(
         $upgrade.continuity,

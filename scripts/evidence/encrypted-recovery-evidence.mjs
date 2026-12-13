@@ -2,7 +2,7 @@ import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { createWriteStream } from "node:fs";
 import {
-    chmod, mkdir, readFile, readdir, rm, stat, writeFile,
+    chmod, mkdir, open, readFile, readdir, rm, writeFile,
 } from "node:fs/promises";
 import { once } from "node:events";
 import path from "node:path";
@@ -62,8 +62,25 @@ async function queryComposeService(fixture, service) {
 }
 
 async function hashFile(filePath) {
-    const content = await readFile(filePath);
-    return createHash("sha256").update(content).digest("hex");
+    const file = await open(filePath, "r");
+    try {
+        const content = await file.readFile();
+        return createHash("sha256").update(content).digest("hex");
+    } finally {
+        await file.close();
+    }
+}
+
+async function replaceFileContents(file, contents) {
+    const data = Buffer.from(contents, "utf8");
+    await file.truncate(0);
+    let position = 0;
+    while (position < data.length) {
+        const { bytesWritten } = await file.write(
+            data, position, data.length - position, position);
+        if (bytesWritten === 0) throw new Error("Recovery evidence: unable to write evidence file");
+        position += bytesWritten;
+    }
 }
 
 async function keyInventory(directory) {
@@ -75,11 +92,21 @@ async function keyInventory(directory) {
             if (entry.isDirectory()) {
                 await visit(next, nextRelative);
             } else if (entry.isFile()) {
-                entries.push({
-                    path: nextRelative.replaceAll(path.sep, "/"),
-                    sha256: await hashFile(next),
-                    bytes: (await stat(next)).size,
-                });
+                const file = await open(next, "r");
+                try {
+                    const metadata = await file.stat();
+                    requireThat(
+                        metadata.isFile(),
+                        `Data Protection key is not a regular file: ${nextRelative}`);
+                    const content = await file.readFile();
+                    entries.push({
+                        path: nextRelative.replaceAll(path.sep, "/"),
+                        sha256: createHash("sha256").update(content).digest("hex"),
+                        bytes: metadata.size,
+                    });
+                } finally {
+                    await file.close();
+                }
             } else {
                 throw new Error(`Recovery key ring contains a non-regular entry: ${nextRelative}`);
             }
@@ -100,21 +127,26 @@ export function verifyRecoveryCounts(source, restored) {
 }
 
 export async function completeRecoveryBrowserEvidence(evidencePath, browserEvidence) {
-    const evidence = JSON.parse(await readFile(evidencePath, "utf8"));
-    requireThat(
-        evidence.schema === "andreja-encrypted-recovery-evidence-v1"
-            && evidence.status === "pending-browser",
-        "recovery evidence is not awaiting browser continuity");
-    requireThat(
-        browserEvidence.passkeySignIn === true
-            && browserEvidence.taskContinuity === true
-            && browserEvidence.auditContinuity === true,
-        "browser recovery continuity is incomplete");
-    evidence.browser = browserEvidence;
-    evidence.status = "passed";
-    evidence.completedAtUtc = new Date().toISOString();
-    await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
-    return evidence;
+    const file = await open(evidencePath, "r+");
+    try {
+        const evidence = JSON.parse(await file.readFile("utf8"));
+        requireThat(
+            evidence.schema === "andreja-encrypted-recovery-evidence-v1"
+                && evidence.status === "pending-browser",
+            "recovery evidence is not awaiting browser continuity");
+        requireThat(
+            browserEvidence.passkeySignIn === true
+                && browserEvidence.taskContinuity === true
+                && browserEvidence.auditContinuity === true,
+            "browser recovery continuity is incomplete");
+        evidence.browser = browserEvidence;
+        evidence.status = "passed";
+        evidence.completedAtUtc = new Date().toISOString();
+        await replaceFileContents(file, `${JSON.stringify(evidence, null, 2)}\n`);
+        return evidence;
+    } finally {
+        await file.close();
+    }
 }
 
 async function queryDatabaseCounts(fixture, username, database) {
@@ -187,19 +219,28 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
     requireThat(
         evidencePath.startsWith(`${path.resolve(fixture.fixtureDirectory)}${path.sep}`),
         "evidence output must remain inside the authorized fixture directory");
-    requireThat(!await stat(evidencePath).then(() => true, () => false),
-        "recovery evidence output already exists");
-
-    await mkdir(workspace, { recursive: true, mode: 0o700 });
-    await mkdir(sourceDirectory, { recursive: true, mode: 0o700 });
-    await mkdir(sourceKeys, { recursive: true, mode: 0o700 });
-    await writeFile(passphrasePath, `${randomBytes(48).toString("base64url")}\n`, {
-        mode: 0o600,
-        flag: "wx",
-    });
-    await chmod(workspace, 0o700);
-
+    await mkdir(path.dirname(evidencePath), { recursive: true, mode: 0o700 });
+    let evidenceFile;
     try {
+        evidenceFile = await open(evidencePath, "wx", 0o600);
+    } catch (error) {
+        if (error.code === "EEXIST") {
+            throw new Error("Recovery evidence: recovery evidence output already exists", {
+                cause: error,
+            });
+        }
+        throw error;
+    }
+    try {
+        await mkdir(workspace, { recursive: true, mode: 0o700 });
+        await mkdir(sourceDirectory, { recursive: true, mode: 0o700 });
+        await mkdir(sourceKeys, { recursive: true, mode: 0o700 });
+        await writeFile(passphrasePath, `${randomBytes(48).toString("base64url")}\n`, {
+            mode: 0o600,
+            flag: "wx",
+        });
+        await chmod(workspace, 0o700);
+
         onPhase("capture");
         const appContainer = await queryComposeService(fixture, "app");
         const database = await runCompose(fixture, [
@@ -253,8 +294,6 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             "-PassphraseFile", passphrasePath,
             "-OutputDirectory", bundleDirectory,
         ]);
-        requireThat(await stat(bundlePath).then(() => true, () => false),
-            "the encrypted bundle was not produced");
         const bundleHash = await hashFile(bundlePath);
         const expectedBundleHash = (await readFile(`${bundlePath}.sha256`, "utf8"))
             .trim().split(/\s+/)[0];
@@ -370,8 +409,9 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
                 auditContinuity: null,
             },
         };
-        await mkdir(path.dirname(evidencePath), { recursive: true, mode: 0o700 });
-        await writeFile(evidencePath, `${JSON.stringify(evidence, null, 2)}\n`, "utf8");
+        await replaceFileContents(
+            evidenceFile,
+            `${JSON.stringify(evidence, null, 2)}\n`);
         return {
             evidencePath,
             bundlePath,
@@ -379,6 +419,7 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             targetCounts,
         };
     } finally {
+        await evidenceFile.close();
         await rm(sourceDirectory, { recursive: true, force: true });
         await rm(restoredDirectory, { recursive: true, force: true });
         await rm(mountedKeys, { recursive: true, force: true });
