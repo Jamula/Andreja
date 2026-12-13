@@ -800,6 +800,42 @@ public sealed class OpenLoopsApiIntegrationTests
     }
 
     [TestMethod]
+    [DataRow(
+        "provider-temporarily-unavailable",
+        "The assistant provider is temporarily unavailable. No task was saved. Ask the self-host operator to check provider readiness, then try again.")]
+    [DataRow(
+        "provider-failed",
+        "The assistant provider failed to prepare a proposal. No task was saved. Try again.")]
+    [DataRow(
+        "invalid-task",
+        "The proposed task was invalid. No task was saved. Change the request and try again.")]
+    [DataRow(
+        "not-authorized",
+        "This request was not authorized to create a proposal. No task was saved.")]
+    [DataRow(
+        "cancelled",
+        "Proposal preparation was cancelled. No task was saved.")]
+    public void ProposalFailuresUseSpecificErrorAndClearStreamedStatus(
+        string errorCode,
+        string expectedError)
+    {
+        var page = new Home();
+        var flags = BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic;
+        typeof(Home).GetProperty("StatusMessage", flags)!.SetValue(
+            page,
+            "Stale streamed status");
+        var applyResult = typeof(Home).GetMethod("ApplyProposalResult", flags)!;
+
+        applyResult.Invoke(page, [null, errorCode]);
+
+        Assert.IsNull(typeof(Home).GetProperty("Proposal", flags)!.GetValue(page));
+        Assert.IsNull(typeof(Home).GetProperty("StatusMessage", flags)!.GetValue(page));
+        Assert.AreEqual(
+            expectedError,
+            typeof(Home).GetProperty("ErrorMessage", flags)!.GetValue(page));
+    }
+
+    [TestMethod]
     [DataRow("/", true)]
     [DataRow("/tasks?view=today", true)]
     [DataRow("//example.test", false)]
@@ -1144,6 +1180,7 @@ public sealed class OpenLoopsApiIntegrationTests
             CancellationToken cancellationToken = default) =>
             inner.ExportAsync(cancellationToken);
     }
+
 }
 
 public sealed class OpenLoopsWebApplicationFactory : WebApplicationFactory<Program>

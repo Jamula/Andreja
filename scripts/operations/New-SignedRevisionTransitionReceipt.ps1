@@ -29,6 +29,52 @@ function Read-Json {
         ConvertFrom-Json -Depth 50
 }
 
+function Get-ExactProperty {
+    param(
+        [Parameter(Mandatory)] $InputObject,
+        [Parameter(Mandatory)][string] $Name,
+        [Parameter(Mandatory)][string] $Label
+    )
+
+    $matches = @(
+        $InputObject.PSObject.Properties |
+            Where-Object { $_.Name -ceq $Name }
+    )
+    if ($matches.Count -ne 1) {
+        throw "The $Label '$Name' property is missing or duplicated."
+    }
+
+    return $matches[0]
+}
+
+function Assert-PlanRevision {
+    param(
+        [Parameter(Mandatory)] $Revision,
+        [Parameter(Mandatory)][string] $Label
+    )
+
+    if ($Revision -isnot [pscustomobject]) {
+        throw "The $Label signed revision must be an object."
+    }
+
+    $sourceRef = (Get-ExactProperty -InputObject $Revision `
+            -Name 'sourceRef' -Label "$Label signed revision").Value
+    $sourceCommit = (Get-ExactProperty -InputObject $Revision `
+            -Name 'sourceCommit' -Label "$Label signed revision").Value
+    $imageDigest = (Get-ExactProperty -InputObject $Revision `
+            -Name 'imageDigest' -Label "$Label signed revision").Value
+    if ($sourceRef -isnot [string] -or
+        $sourceCommit -isnot [string] -or
+        $imageDigest -isnot [string]) {
+        throw "The $Label signed revision identity fields must be strings."
+    }
+    if ($sourceRef -cnotmatch '^refs/tags/v[0-9]' -or
+        $sourceCommit -cnotmatch '^[0-9a-f]{40,64}$' -or
+        $imageDigest -cnotmatch '^sha256:[0-9a-f]{64}$') {
+        throw "The $Label signed revision has incomplete immutable identity metadata."
+    }
+}
+
 function Assert-Revision {
     param(
         [Parameter(Mandatory)] $Actual,
@@ -36,10 +82,156 @@ function Assert-Revision {
         [Parameter(Mandatory)][string] $Label
     )
 
-    if ($Actual.sourceCommit -ne $Expected.sourceCommit -or
-        $Actual.sourceRef -ne $Expected.sourceRef -or
-        $Actual.imageDigest -ne $Expected.imageDigest) {
-        throw "The $Label revision does not match the signed pair plan."
+    if ($Actual -isnot [pscustomobject]) {
+        throw "The $Label revision must be an object."
+    }
+
+    foreach ($field in @('sourceCommit', 'sourceRef', 'imageDigest')) {
+        $actualProperty = Get-ExactProperty -InputObject $Actual `
+            -Name $field -Label "$Label revision"
+        $expectedProperty = Get-ExactProperty -InputObject $Expected `
+            -Name $field -Label 'signed pair plan revision'
+        if ($actualProperty.Value -isnot [string] -or
+            -not [string]::Equals(
+                $actualProperty.Value,
+                $expectedProperty.Value,
+                [StringComparison]::Ordinal)) {
+            throw "The $Label revision does not match the signed pair plan."
+        }
+    }
+}
+
+function Test-JsonEquivalent {
+    param(
+        [AllowNull()] $Actual,
+        [AllowNull()] $Expected
+    )
+
+    $actualIsNull = $null -eq $Actual
+    $expectedIsNull = $null -eq $Expected
+    if ($actualIsNull -or $expectedIsNull) {
+        return $actualIsNull -and $expectedIsNull
+    }
+
+    $actualIsObject = $Actual -is [pscustomobject]
+    $expectedIsObject = $Expected -is [pscustomobject]
+    if ($actualIsObject -or $expectedIsObject) {
+        if (-not $actualIsObject -or -not $expectedIsObject) {
+            return $false
+        }
+
+        $actualProperties = @($Actual.PSObject.Properties)
+        $expectedProperties = @($Expected.PSObject.Properties)
+        if ($actualProperties.Count -ne $expectedProperties.Count) {
+            return $false
+        }
+
+        foreach ($actualProperty in $actualProperties) {
+            $expectedMatches = @(
+                $expectedProperties |
+                    Where-Object { $_.Name -ceq $actualProperty.Name }
+            )
+            if ($expectedMatches.Count -ne 1 -or
+                -not (Test-JsonEquivalent `
+                    -Actual $actualProperty.Value `
+                    -Expected $expectedMatches[0].Value)) {
+                return $false
+            }
+        }
+
+        return $true
+    }
+
+    $actualIsArray = $Actual -is [array]
+    $expectedIsArray = $Expected -is [array]
+    if ($actualIsArray -or $expectedIsArray) {
+        if (-not $actualIsArray -or
+            -not $expectedIsArray -or
+            $Actual.Count -ne $Expected.Count) {
+            return $false
+        }
+
+        for ($index = 0; $index -lt $Actual.Count; $index++) {
+            if (-not (Test-JsonEquivalent `
+                    -Actual $Actual[$index] `
+                    -Expected $Expected[$index])) {
+                return $false
+            }
+        }
+
+        return $true
+    }
+
+    if ($Actual -is [string] -or $Expected -is [string]) {
+        if ($Actual -isnot [string] -or $Expected -isnot [string]) {
+            return $false
+        }
+        return [string]::Equals(
+            $Actual,
+            $Expected,
+            [StringComparison]::Ordinal)
+    }
+
+    if ($Actual.GetType() -ne $Expected.GetType()) {
+        return $false
+    }
+
+    return $Actual -ceq $Expected
+}
+
+function Assert-ContinuityInventory {
+    param([Parameter(Mandatory)] $Evidence, [Parameter(Mandatory)][string] $Label)
+
+    $inventory = $Evidence.continuity
+    if ($inventory -isnot [pscustomobject] -or
+        $inventory.PSObject.Properties.Name.Count -eq 0) {
+        throw "The $Label continuity inventory must be a complete object."
+    }
+
+    $countFields = @(
+        'passkeyCredentials',
+        'tasks',
+        'taskAudit',
+        'proposalReceipts'
+    )
+    foreach ($field in $countFields) {
+        $property = Get-ExactProperty -InputObject $inventory `
+            -Name $field -Label "$Label continuity inventory"
+        $value = $property.Value
+        if ($value -isnot [long] -and $value -isnot [int]) {
+            throw "The $Label continuity inventory '$field' must be an integer."
+        }
+        if ($value -lt 1) {
+            throw "The $Label continuity inventory '$field' must be a positive integer."
+        }
+    }
+
+    $keyHashProperty = Get-ExactProperty -InputObject $inventory `
+        -Name 'dataProtectionKeySha256' -Label "$Label continuity inventory"
+    $keyHashes = $keyHashProperty.Value
+    if ($keyHashes -isnot [array] -or $keyHashes.Count -lt 1 -or
+        @($keyHashes | Where-Object {
+            $_ -isnot [string] -or $_ -notmatch '^[0-9a-f]{64}$'
+        }).Count -ne 0) {
+        throw "The $Label continuity inventory must include complete Data Protection key hashes."
+    }
+}
+
+function Assert-DistinctPlanRevisions {
+    param(
+        [Parameter(Mandatory)] $Rollback,
+        [Parameter(Mandatory)][string] $RollbackLabel,
+        [Parameter(Mandatory)] $Candidate,
+        [Parameter(Mandatory)][string] $CandidateLabel
+    )
+
+    foreach ($field in @('sourceRef', 'sourceCommit', 'imageDigest')) {
+        if ([string]::Equals(
+                $Rollback.$field,
+                $Candidate.$field,
+                [StringComparison]::Ordinal)) {
+            throw "The $RollbackLabel and $CandidateLabel signed revisions must have distinct $field values."
+        }
     }
 }
 
@@ -61,53 +253,27 @@ function Assert-PassedChecks {
     }
 }
 
-function Assert-ContinuityInventory {
-    param([Parameter(Mandatory)] $Evidence, [Parameter(Mandatory)][string] $Label)
-
-    $inventory = $Evidence.continuity
-    if ($inventory -isnot [pscustomobject] -or
-        $inventory.PSObject.Properties.Name.Count -eq 0) {
-        throw "The $Label continuity inventory must be a complete object."
-    }
-
-    $countFields = @(
-        'passkeyCredentials',
-        'tasks',
-        'taskAudit',
-        'proposalReceipts'
-    )
-    foreach ($field in $countFields) {
-        $property = $inventory.PSObject.Properties[$field]
-        if ($null -eq $property) {
-            throw "The $Label continuity inventory is missing '$field'."
-        }
-
-        $value = $property.Value
-        if ($value -isnot [long] -and $value -isnot [int]) {
-            throw "The $Label continuity inventory '$field' must be an integer."
-        }
-        if ($value -lt 1) {
-            throw "The $Label continuity inventory '$field' must be a positive integer."
-        }
-    }
-
-    $keyHashProperty = $inventory.PSObject.Properties['dataProtectionKeySha256']
-    if ($null -eq $keyHashProperty) {
-        throw "The $Label continuity inventory is missing 'dataProtectionKeySha256'."
-    }
-    $keyHashes = $keyHashProperty.Value
-    if ($keyHashes -isnot [array] -or $keyHashes.Count -lt 1 -or
-        @($keyHashes | Where-Object {
-            $_ -isnot [string] -or $_ -notmatch '^[0-9a-f]{64}$'
-        }).Count -ne 0) {
-        throw "The $Label continuity inventory must include complete Data Protection key hashes."
-    }
-}
-
 $plan = Read-Json $PairPlanPath
-if ($plan.schema -ne 'andreja-signed-revision-pair-plan-v1') {
+if ($plan -isnot [pscustomobject]) {
+    throw 'The signed revision pair plan must be an object.'
+}
+if ($plan.schema -cne 'andreja-signed-revision-pair-plan-v1') {
     throw 'The signed revision pair plan schema is invalid.'
 }
+
+$planRollbackProperty = Get-ExactProperty -InputObject $plan `
+    -Name 'rollback' -Label 'signed revision pair plan'
+$planCandidateProperty = Get-ExactProperty -InputObject $plan `
+    -Name 'candidate' -Label 'signed revision pair plan'
+$planRollback = $planRollbackProperty.Value
+$planCandidate = $planCandidateProperty.Value
+Assert-PlanRevision -Revision $planRollback -Label 'rollback'
+Assert-PlanRevision -Revision $planCandidate -Label 'candidate'
+Assert-DistinctPlanRevisions `
+    -Rollback $planRollback `
+    -RollbackLabel 'rollback' `
+    -Candidate $planCandidate `
+    -CandidateLabel 'candidate'
 
 $resolvedBaseline = (Resolve-Path -LiteralPath $BaselineEvidencePath).Path
 $resolvedUpgrade = (Resolve-Path -LiteralPath $UpgradeEvidencePath).Path
@@ -129,9 +295,9 @@ if ($baseline.operation -ne 'baseline' -or
     throw 'Transition evidence operation order is invalid.'
 }
 
-Assert-Revision -Actual $baseline.revision -Expected $plan.rollback -Label 'baseline'
-Assert-Revision -Actual $upgrade.revision -Expected $plan.candidate -Label 'upgrade'
-Assert-Revision -Actual $rollback.revision -Expected $plan.rollback -Label 'rollback'
+Assert-Revision -Actual $baseline.revision -Expected $planRollback -Label 'baseline'
+Assert-Revision -Actual $upgrade.revision -Expected $planCandidate -Label 'upgrade'
+Assert-Revision -Actual $rollback.revision -Expected $planRollback -Label 'rollback'
 Assert-PassedChecks -Evidence $baseline -Label 'baseline'
 Assert-PassedChecks -Evidence $upgrade -Label 'upgrade'
 Assert-PassedChecks -Evidence $rollback -Label 'rollback'
@@ -142,8 +308,9 @@ Assert-ContinuityInventory -Evidence $rollback -Label 'rollback'
 foreach ($inventory in @(
         $upgrade.continuity,
         $rollback.continuity)) {
-    if (($inventory | ConvertTo-Json -Depth 20 -Compress) -cne
-        ($baseline.continuity | ConvertTo-Json -Depth 20 -Compress)) {
+    if (-not (Test-JsonEquivalent `
+            -Actual $inventory `
+            -Expected $baseline.continuity)) {
         throw 'Upgrade or rollback continuity inventory differs from the baseline.'
     }
 }

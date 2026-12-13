@@ -7,7 +7,11 @@ import {
     completeRecoveryBrowserEvidence,
     rehearseEncryptedRecovery,
 } from "./encrypted-recovery-evidence.mjs";
-import path from "node:path";
+import {
+    Cdp,
+    closeBrowser,
+    recoveryEvidencePath,
+} from "./browser-e2e-runtime.mjs";
 
 if (process.argv.length !== 4 || process.argv[2] !== "--config") {
     throw new Error("Usage: browser-e2e.mjs --config <explicit disposable fixture JSON>");
@@ -19,66 +23,7 @@ const {
 } = fixture;
 const debuggingPort = 43000 + Math.floor(Math.random() * 1000);
 
-class Cdp {
-    constructor(url) {
-        this.nextId = 1;
-        this.pending = new Map();
-        this.listeners = new Map();
-        this.socket = new WebSocket(url);
-        this.opened = new Promise((resolve, reject) => {
-            this.socket.addEventListener("open", resolve, { once: true });
-            this.socket.addEventListener("error", reject, { once: true });
-        });
-        this.socket.addEventListener("message", event => {
-            const message = JSON.parse(event.data);
-            if (!message.id) {
-                for (const listener of this.listeners.get(message.method) ?? []) {
-                    listener(message.params);
-                }
-                return;
-            }
-            const pending = this.pending.get(message.id);
-            if (!pending) return;
-            this.pending.delete(message.id);
-            if (message.error) pending.reject(new Error(message.error.message));
-            else pending.resolve(message.result);
-        });
-    }
-
-    async send(method, params = {}) {
-        await this.opened;
-        const id = this.nextId++;
-        const result = new Promise((resolve, reject) => {
-            this.pending.set(id, { resolve, reject });
-        });
-        this.socket.send(JSON.stringify({ id, method, params }));
-        return result;
-    }
-
-    close() {
-        this.socket.close();
-    }
-
-    on(method, listener) {
-        const listeners = this.listeners.get(method) ?? [];
-        listeners.push(listener);
-        this.listeners.set(method, listeners);
-    }
-}
-
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
-
-async function withTimeout(promise, milliseconds, message) {
-    let timer;
-    const timeout = new Promise((_, reject) => {
-        timer = setTimeout(() => reject(new Error(message)), milliseconds);
-    });
-    try {
-        return await Promise.race([promise, timeout]);
-    } finally {
-        clearTimeout(timer);
-    }
-}
 
 async function waitFor(expression, timeoutMilliseconds = 30000) {
     const deadline = Date.now() + timeoutMilliseconds;
@@ -394,13 +339,10 @@ try {
     await waitFor(
         "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
 
-    const recoveryEvidencePath = path.join(
-        fixture.fixtureDirectory,
-        "recovery",
-        "encrypted-recovery-evidence.json");
+    const recoveryReceiptPath = recoveryEvidencePath(fixture.fixtureDirectory);
     const recovery = await rehearseEncryptedRecovery(
         fixture,
-        recoveryEvidencePath);
+        recoveryReceiptPath);
     await waitForHealth();
     await waitFor("!document.querySelector('#components-reconnect-modal')?.open", 60000);
     await navigate("/");
@@ -410,7 +352,7 @@ try {
 
     await signOut();
     await signIn();
-    await completeRecoveryBrowserEvidence(recoveryEvidencePath, {
+    await completeRecoveryBrowserEvidence(recoveryReceiptPath, {
         passkeySignIn: true,
         taskContinuity: true,
         auditContinuity: recovery.sourceCounts.taskAudit
@@ -480,7 +422,7 @@ try {
         reconnectObserved,
         encryptedRecovery: {
             status: "passed",
-            evidencePath: recoveryEvidencePath,
+            evidencePath: recoveryReceiptPath,
             databaseCounts: recovery.targetCounts,
         },
         credentials: {
@@ -493,15 +435,7 @@ try {
 } catch (error) {
     evidenceError = error;
 } finally {
-    try {
-        await withTimeout(
-            cdp?.send("Browser.close"),
-            5000,
-            "Browser.close did not complete within the cleanup timeout.");
-    } catch {
-        // The browser may already have exited after a failed evidence step.
-    }
-    cdp?.close();
+    await closeBrowser(cdp);
     if (edge && edge.exitCode === null) {
         edge.kill();
         await Promise.race([once(edge, "exit"), sleep(5000)]);

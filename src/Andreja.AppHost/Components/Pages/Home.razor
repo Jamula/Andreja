@@ -485,17 +485,7 @@
                 AssistantHistory.RemoveRange(0, AssistantHistory.Count - 20);
             }
 
-            Proposal = proposal;
-            ResetConfirmationKey();
-            if (errorCode is null)
-            {
-                StatusMessage = "Proposal ready for review.";
-            }
-            else
-            {
-                ErrorMessage =
-                    "The assistant is unavailable. No task was saved. Check provider readiness and try again.";
-            }
+            ApplyProposalResult(proposal, errorCode);
 
             if (Proposal is not null)
             {
@@ -776,20 +766,24 @@
         }
         catch (OpenLoopsApiException exception)
         {
+            StatusMessage = null;
             ErrorMessage = exception.Message;
         }
         catch (OperationCanceledException)
         {
+            StatusMessage = null;
             ErrorMessage = requestFailureMessage
                 ?? "The request was cancelled. Check the current task state before retrying.";
         }
         catch (HttpRequestException)
         {
+            StatusMessage = null;
             ErrorMessage = requestFailureMessage
                 ?? "Andreja could not reach the task API. Check your connection and try again.";
         }
         catch (InvalidOperationException)
         {
+            StatusMessage = null;
             ErrorMessage = "Your signed-in session could not be delegated. Sign in again.";
         }
         finally
@@ -890,6 +884,40 @@
 
     private static string NewIdempotencyKey(string operation) =>
         $"{operation}-{Guid.CreateVersion7():N}";
+
+    private static string ProposalFailureMessage(string errorCode) => errorCode switch
+    {
+        "provider-temporarily-unavailable" =>
+            "The assistant provider is temporarily unavailable. No task was saved. Ask the self-host operator to check provider readiness, then try again.",
+        "provider-failed" =>
+            "The assistant provider failed to prepare a proposal. No task was saved. Try again.",
+        "provider-response-too-large" =>
+            "The assistant provider returned a response that Andreja could not safely process. No task was saved. Use a shorter request and try again.",
+        "provider-did-not-propose-task" =>
+            "The assistant provider did not return a task proposal. No task was saved. Rephrase the request and try again.",
+        "invalid-task" =>
+            "The proposed task was invalid. No task was saved. Change the request and try again.",
+        "not-authorized" =>
+            "This request was not authorized to create a proposal. No task was saved.",
+        "cancelled" =>
+            "Proposal preparation was cancelled. No task was saved.",
+        _ =>
+            "Andreja could not prepare a proposal. No task was saved. Try again.",
+    };
+
+    private void ApplyProposalResult(TaskProposalDto? proposal, string? errorCode)
+    {
+        Proposal = proposal;
+        ResetConfirmationKey();
+        if (errorCode is null)
+        {
+            StatusMessage = "Proposal ready for review.";
+            return;
+        }
+
+        StatusMessage = null;
+        ErrorMessage = ProposalFailureMessage(errorCode);
+    }
 
     private string GetConfirmationIdempotencyKey(Guid proposalId)
     {

@@ -1,10 +1,18 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import { Writable } from "node:stream";
 import path from "node:path";
 import {
+    childProcess,
     completeRecoveryBrowserEvidence,
+    postgresReadinessArguments,
     rehearseEncryptedRecovery,
+    recoveryRestartPlan,
+    requireFullOciRevision,
+    restrictOwnerOnlyAccess,
+    stagedDumpPlan,
+    verifyOwnerOnlyAccess,
     verifyRecoveryCounts,
 } from "../encrypted-recovery-evidence.mjs";
 
@@ -17,6 +25,125 @@ test("recovery counts require exact continuity", () => {
     assert.throws(
         () => verifyRecoveryCounts({ tasks: 1 }, { tasks: 2 }),
         /differ from the source/);
+});
+
+test("approved application image requires a full OCI source revision", () => {
+    const revision = "0123456789abcdef0123456789abcdef01234567";
+    assert.equal(
+        requireFullOciRevision({
+            "org.opencontainers.image.revision": revision,
+        }),
+        revision);
+    for (const invalid of [undefined, "01234567", `${revision}0x`]) {
+        assert.throws(
+            () => requireFullOciRevision({
+                "org.opencontainers.image.revision": invalid,
+            }),
+            /full hexadecimal org\.opencontainers\.image\.revision label/);
+    }
+});
+
+test("PostgreSQL readiness explicitly uses the loopback TCP listener", () => {
+    assert.deepEqual(postgresReadinessArguments("andreja_evidence", "andreja"), [
+        "--username", "andreja_evidence",
+        "--dbname", "andreja",
+        "--host", "127.0.0.1",
+        "--port", "5432",
+    ]);
+});
+
+test("recovery restart scope preserves telemetry, Prometheus, and TLS services", () => {
+    const projectName = "andreja-evidence-scope-test";
+    const plan = recoveryRestartPlan(projectName);
+    assert.deepEqual(plan.stop, ["stop", "app", "postgres"]);
+    assert.deepEqual(plan.remove, ["rm", "--force", "app", "postgres"]);
+    assert.deepEqual(plan.volumes, [
+        "volume", "rm",
+        `${projectName}_postgres-data`,
+        `${projectName}_data-protection-keys`,
+    ]);
+    assert.deepEqual(plan.startPostgres, ["up", "--detach", "postgres"]);
+    assert.deepEqual(plan.startApp, ["up", "--detach", "app"]);
+    assert.doesNotMatch(
+        JSON.stringify(plan),
+        /down|otel-collector|prometheus|tls-proxy|attachments|evidence-bootstrap/);
+});
+
+test("the staged dump is made readable only by PostgreSQL UID 999", () => {
+    const projectName = "andreja-evidence-dump-test";
+    const postgresImage = `postgres@sha256:${"a".repeat(64)}`;
+    const plan = stagedDumpPlan({
+        projectName,
+        approvedImages: { postgres: postgresImage },
+    });
+    assert.equal(
+        plan.destination,
+        "/var/lib/postgresql/data/andreja-recovery.dump");
+    assert.ok(plan.permissions.includes(
+        `type=volume,source=${projectName}_postgres-data,`
+            + "target=/var/lib/postgresql/data"));
+    assert.ok(plan.permissions.includes(postgresImage));
+    assert.match(
+        plan.permissions.at(-1),
+        /chown 999:999 .*andreja-recovery\.dump && chmod 600 .*andreja-recovery\.dump/);
+});
+
+test("sensitive paths are restricted and verified before use", async () => {
+    const directory = await mkdtemp(path.join(root, ".andreja-recovery-evidence-test-"));
+    const secret = path.join(directory, "secret.txt");
+    const childDirectory = path.join(directory, "nested");
+    const inheritedSecret = path.join(childDirectory, "inherited.txt");
+    try {
+        await restrictOwnerOnlyAccess(directory, true);
+        await writeFile(secret, "synthetic", { mode: 0o666 });
+        await restrictOwnerOnlyAccess(secret, false);
+        await mkdir(childDirectory);
+        await writeFile(inheritedSecret, "synthetic");
+        if (process.platform !== "win32") {
+            await restrictOwnerOnlyAccess(childDirectory, true);
+            await restrictOwnerOnlyAccess(inheritedSecret, false);
+        }
+        await assert.doesNotReject(restrictOwnerOnlyAccess(directory, true));
+        await assert.doesNotReject(restrictOwnerOnlyAccess(secret, false));
+        await assert.doesNotReject(verifyOwnerOnlyAccess(childDirectory, true));
+        await assert.doesNotReject(verifyOwnerOnlyAccess(inheritedSecret, false));
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("destination stream errors terminate and await the child process", async () => {
+    const directory = await mkdtemp(path.join(root, ".andreja-recovery-evidence-test-"));
+    const pidPath = path.join(directory, "child.pid");
+    let destinationClosed = false;
+    const destination = new Writable({
+        write(_chunk, _encoding, callback) {
+            callback(new Error("synthetic destination failure"));
+        },
+    });
+    destination.once("close", () => {
+        destinationClosed = true;
+    });
+    try {
+        const script = [
+            `require("node:fs").writeFileSync(${JSON.stringify(pidPath)}, String(process.pid));`,
+            "process.stdout.write(Buffer.alloc(1024, 120));",
+            "setInterval(() => process.stdout.write(Buffer.alloc(1024, 120)), 1);",
+        ].join("");
+        await assert.rejects(
+            childProcess(process.execPath, ["-e", script], {
+                streamOutput: destination,
+            }),
+            /synthetic destination failure/);
+        assert.equal(destinationClosed, true);
+        const childPid = Number(await readFile(pidPath, "utf8"));
+        assert.throws(
+            () => process.kill(childPid, 0),
+            error => ["ESRCH", "EINVAL"].includes(error.code));
+    } finally {
+        destination.destroy();
+        await rm(directory, { recursive: true, force: true });
+    }
 });
 
 test("browser completion requires passkey, task, and audit continuity", async () => {

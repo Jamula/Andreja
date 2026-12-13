@@ -1,31 +1,105 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
-import { createWriteStream } from "node:fs";
 import {
-    chmod, mkdir, open, readFile, readdir, rm, writeFile,
+    chmod, lstat, mkdir, open, readFile, readdir, rm, writeFile,
 } from "node:fs/promises";
 import { once } from "node:events";
+import { pipeline } from "node:stream/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..", "..");
+const ociRevisionLabel = "org.opencontainers.image.revision";
+const windowsAclScript = String.raw`
+$request = [Text.Encoding]::UTF8.GetString(
+    [Convert]::FromBase64String('__RECOVERY_ACL_REQUEST__')) | ConvertFrom-Json
+$targetPath = [string] $request.path
+$isDirectory = [bool] $request.isDirectory
+$enforce = [bool] $request.enforce
+$item = Get-Item -LiteralPath $targetPath -Force
+if ($item.PSIsContainer -ne $isDirectory) {
+    throw "The access-controlled path has the wrong object type."
+}
+$currentUser = [Security.Principal.WindowsIdentity]::GetCurrent().User
+if ($enforce) {
+    $acl = Get-Acl -LiteralPath $targetPath
+    $acl.SetOwner($currentUser)
+    $acl.SetAccessRuleProtection($true, $false)
+    $identities = @($acl.Access | ForEach-Object {
+        $_.IdentityReference
+    } | Select-Object -Unique)
+    foreach ($identity in $identities) {
+        if ($identity -isnot [Security.Principal.SecurityIdentifier]) {
+            $identity = $identity.Translate(
+                [Security.Principal.SecurityIdentifier])
+        }
+        $acl.PurgeAccessRules($identity)
+    }
+    $inheritanceFlags = if ($isDirectory) {
+        [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+            [Security.AccessControl.InheritanceFlags]::ObjectInherit
+    }
+    else {
+        [Security.AccessControl.InheritanceFlags]::None
+    }
+    $ownerRule = [Security.AccessControl.FileSystemAccessRule]::new(
+        $currentUser,
+        [Security.AccessControl.FileSystemRights]::FullControl,
+        $inheritanceFlags,
+        [Security.AccessControl.PropagationFlags]::None,
+        [Security.AccessControl.AccessControlType]::Allow)
+    $acl.AddAccessRule($ownerRule)
+    Set-Acl -LiteralPath $targetPath -AclObject $acl
+}
+$verified = Get-Acl -LiteralPath $targetPath
+if ($verified.GetOwner(
+    [Security.Principal.SecurityIdentifier]).Value -ne $currentUser.Value) {
+    throw "The access-controlled path is not owned by the current user."
+}
+$rules = @($verified.Access)
+if ($rules.Count -ne 1) {
+    throw "The access-controlled path has unexpected ACL entries."
+}
+$rule = $rules[0]
+$ruleIdentity = $rule.IdentityReference
+if ($ruleIdentity -isnot [Security.Principal.SecurityIdentifier]) {
+    $ruleIdentity = $ruleIdentity.Translate(
+        [Security.Principal.SecurityIdentifier])
+}
+$expectedInheritance = if ($isDirectory) {
+    [Security.AccessControl.InheritanceFlags]::ContainerInherit -bor
+        [Security.AccessControl.InheritanceFlags]::ObjectInherit
+}
+else {
+    [Security.AccessControl.InheritanceFlags]::None
+}
+if ($ruleIdentity.Value -ne $currentUser.Value -or
+    $rule.AccessControlType -ne [Security.AccessControl.AccessControlType]::Allow -or
+    $rule.FileSystemRights -ne [Security.AccessControl.FileSystemRights]::FullControl -or
+    $rule.InheritanceFlags -ne $expectedInheritance -or
+    $rule.PropagationFlags -ne [Security.AccessControl.PropagationFlags]::None) {
+    throw "The access-controlled path is not owner-only."
+}
+`;
 
 function requireThat(condition, message) {
     if (!condition) throw new Error(`Recovery evidence: ${message}`);
 }
 
-function childProcess(command, args, options = {}) {
-    return new Promise((resolve, reject) => {
-        const child = spawn(command, args, {
-            cwd: options.cwd ?? root,
-            windowsHide: true,
-            stdio: ["ignore", options.streamOutput ? "pipe" : "pipe", "pipe"],
-        });
-        let stdout = "";
-        let stderr = "";
-        if (options.streamOutput) {
-            child.stdout.pipe(options.streamOutput);
-        } else {
+function terminateChild(child) {
+    if (child.exitCode === null && child.signalCode === null) child.kill();
+}
+
+export async function childProcess(command, args, options = {}) {
+    const child = spawn(command, args, {
+        cwd: options.cwd ?? root,
+        windowsHide: true,
+        stdio: ["ignore", "pipe", "pipe"],
+    });
+    let stdout = "";
+    let stderr = "";
+    const completed = new Promise((resolve, reject) => {
+        if (!options.streamOutput) {
             child.stdout.setEncoding("utf8");
             child.stdout.on("data", chunk => {
                 stdout += chunk;
@@ -42,6 +116,141 @@ function childProcess(command, args, options = {}) {
                 `${command} failed with exit code ${code}: ${stderr.trim() || stdout.trim()}`));
         });
     });
+    if (!options.streamOutput) return completed;
+
+    const streamed = pipeline(child.stdout, options.streamOutput);
+    const guardedStream = streamed.catch(error => {
+        terminateChild(child);
+        throw error;
+    });
+    try {
+        await Promise.all([completed, guardedStream]);
+        return "";
+    } catch (error) {
+        terminateChild(child);
+        const [processResult, streamResult] = await Promise.allSettled([
+            completed, streamed,
+        ]);
+        if (streamResult.status === "rejected") throw streamResult.reason;
+        if (processResult.status === "rejected") throw processResult.reason;
+        throw error;
+    }
+}
+
+export async function verifyOwnerOnlyAccess(targetPath, isDirectory) {
+    const metadata = await lstat(targetPath);
+    requireThat(
+        isDirectory ? metadata.isDirectory() : metadata.isFile(),
+        `access-controlled path is not a regular ${isDirectory ? "directory" : "file"}: ${targetPath}`);
+    if (process.platform === "win32") {
+        const request = Buffer.from(JSON.stringify({
+            path: targetPath,
+            isDirectory,
+            enforce: false,
+        }), "utf8").toString("base64");
+        await childProcess("pwsh", [
+            "-NoProfile", "-NonInteractive", "-Command",
+            windowsAclScript.replace("__RECOVERY_ACL_REQUEST__", request),
+        ]);
+        return;
+    }
+    const expectedMode = isDirectory ? 0o700 : 0o600;
+    requireThat(
+        (metadata.mode & 0o777) === expectedMode && metadata.uid === process.getuid(),
+        `access-controlled path must be owned by the current user with mode `
+            + `${expectedMode.toString(8)}: ${targetPath}`);
+}
+
+export async function restrictOwnerOnlyAccess(targetPath, isDirectory) {
+    const metadata = await lstat(targetPath);
+    requireThat(
+        isDirectory ? metadata.isDirectory() : metadata.isFile(),
+        `access-controlled path is not a regular ${isDirectory ? "directory" : "file"}: ${targetPath}`);
+    if (process.platform === "win32") {
+        const request = Buffer.from(JSON.stringify({
+            path: targetPath,
+            isDirectory,
+            enforce: true,
+        }), "utf8").toString("base64");
+        await childProcess("pwsh", [
+            "-NoProfile", "-NonInteractive", "-Command",
+            windowsAclScript.replace("__RECOVERY_ACL_REQUEST__", request),
+        ]);
+        return;
+    }
+    await chmod(targetPath, isDirectory ? 0o700 : 0o600);
+    await verifyOwnerOnlyAccess(targetPath, isDirectory);
+}
+
+async function writeNewOwnerOnlyFile(targetPath, contents) {
+    const file = await open(targetPath, "wx", 0o600);
+    try {
+        await restrictOwnerOnlyAccess(targetPath, false);
+        await file.writeFile(contents, "utf8");
+    } finally {
+        await file.close();
+    }
+}
+
+async function waitForStreamClose(stream) {
+    if (!stream.closed) await once(stream, "close");
+}
+
+export function requireFullOciRevision(labels) {
+    const revision = labels?.[ociRevisionLabel];
+    requireThat(
+        typeof revision === "string"
+            && /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(revision),
+        `approved application image must have a full hexadecimal ${ociRevisionLabel} label`);
+    return revision;
+}
+
+export function postgresReadinessArguments(username, database) {
+    return [
+        "--username", username,
+        "--dbname", database,
+        "--host", "127.0.0.1",
+        "--port", "5432",
+    ];
+}
+
+export function recoveryRestartPlan(projectName) {
+    requireThat(
+        /^andreja-evidence-[a-z0-9][a-z0-9-]{2,39}$/.test(projectName),
+        "recovery restart plan requires an authorized disposable project");
+    return {
+        stop: ["stop", "app", "postgres"],
+        remove: ["rm", "--force", "app", "postgres"],
+        volumes: [
+            "volume", "rm",
+            `${projectName}_postgres-data`,
+            `${projectName}_data-protection-keys`,
+        ],
+        startPostgres: ["up", "--detach", "postgres"],
+        startApp: ["up", "--detach", "app"],
+    };
+}
+
+export function stagedDumpPlan(fixture) {
+    const projectName = fixture.projectName;
+    requireThat(
+        /^andreja-evidence-[a-z0-9][a-z0-9-]{2,39}$/.test(projectName),
+        "staged dump requires an authorized disposable project");
+    const destination = "/var/lib/postgresql/data/andreja-recovery.dump";
+    return {
+        destination,
+        permissions: [
+            "run", "--rm",
+            "--entrypoint", "/bin/sh",
+            "--user", "0:0",
+            "--mount",
+            `type=volume,source=${projectName}_postgres-data,`
+                + "target=/var/lib/postgresql/data",
+            fixture.approvedImages.postgres,
+            "-c",
+            `chown 999:999 ${destination} && chmod 600 ${destination}`,
+        ],
+    };
 }
 
 async function runDocker(fixture, args, options = {}) {
@@ -86,12 +295,14 @@ async function replaceFileContents(file, contents) {
 async function keyInventory(directory) {
     const entries = [];
     async function visit(current, relative = "") {
+        await verifyOwnerOnlyAccess(current, true);
         for (const entry of await readdir(current, { withFileTypes: true })) {
             const next = path.join(current, entry.name);
             const nextRelative = path.join(relative, entry.name);
             if (entry.isDirectory()) {
                 await visit(next, nextRelative);
             } else if (entry.isFile()) {
+                await verifyOwnerOnlyAccess(next, false);
                 const file = await open(next, "r");
                 try {
                     const metadata = await file.stat();
@@ -185,7 +396,7 @@ async function waitForPostgres(fixture, username, database) {
         try {
             await runCompose(fixture, [
                 "exec", "--no-TTY", "postgres", "pg_isready",
-                "--username", username, "--dbname", database,
+                ...postgresReadinessArguments(username, database),
             ]);
             return;
         } catch (error) {
@@ -220,6 +431,7 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
         evidencePath.startsWith(`${path.resolve(fixture.fixtureDirectory)}${path.sep}`),
         "evidence output must remain inside the authorized fixture directory");
     await mkdir(path.dirname(evidencePath), { recursive: true, mode: 0o700 });
+    await restrictOwnerOnlyAccess(path.dirname(evidencePath), true);
     let evidenceFile;
     try {
         evidenceFile = await open(evidencePath, "wx", 0o600);
@@ -232,16 +444,31 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
         throw error;
     }
     try {
-        await mkdir(workspace, { recursive: true, mode: 0o700 });
-        await mkdir(sourceDirectory, { recursive: true, mode: 0o700 });
-        await mkdir(sourceKeys, { recursive: true, mode: 0o700 });
-        await writeFile(passphrasePath, `${randomBytes(48).toString("base64url")}\n`, {
-            mode: 0o600,
-            flag: "wx",
-        });
-        await chmod(workspace, 0o700);
+        await restrictOwnerOnlyAccess(evidencePath, false);
+        await mkdir(workspace, { mode: 0o700 });
+        await restrictOwnerOnlyAccess(workspace, true);
+        for (const directory of [
+            sourceDirectory,
+            sourceKeys,
+            restoredDirectory,
+            mountedKeys,
+            bundleDirectory,
+        ]) {
+            await mkdir(directory, { mode: 0o700 });
+            await restrictOwnerOnlyAccess(directory, true);
+        }
+        await writeNewOwnerOnlyFile(
+            passphrasePath,
+            `${randomBytes(48).toString("base64url")}\n`);
 
         onPhase("capture");
+        const preservedServices = ["otel-collector", "prometheus", "tls-proxy"];
+        const preservedContainerIds = new Map();
+        for (const service of preservedServices) {
+            preservedContainerIds.set(
+                service,
+                await queryComposeService(fixture, service));
+        }
         const appContainer = await queryComposeService(fixture, "app");
         const database = await runCompose(fixture, [
             "exec", "--no-TTY", "postgres", "printenv", "POSTGRES_DB",
@@ -258,11 +485,11 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             sourceKeys);
         const sourceKeysInventory = await keyInventory(sourceKeys);
 
-        const dumpOutput = createWriteStream(dumpPath, {
-            flags: "wx",
-            mode: 0o600,
-        });
+        const dumpFile = await open(dumpPath, "wx", 0o600);
+        let dumpOutput;
         try {
+            await restrictOwnerOnlyAccess(dumpPath, false);
+            dumpOutput = dumpFile.createWriteStream();
             await childProcess("docker", [
                 "--context", fixture.dockerContext,
                 ...fixture.compose.slice(2),
@@ -275,14 +502,14 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
                 "--no-acl",
             ], { streamOutput: dumpOutput });
         } finally {
-            if (!dumpOutput.closed) {
-                await once(dumpOutput, "close");
-            }
+            if (dumpOutput) await waitForStreamClose(dumpOutput);
+            else await dumpFile.close();
         }
         const dumpHash = await hashFile(dumpPath);
         await writeFile(`${dumpPath}.sha256`, `${dumpHash}  postgres.dump\n`, {
             encoding: "ascii",
             mode: 0o600,
+            flag: "wx",
         });
 
         onPhase("encrypt");
@@ -318,27 +545,35 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             "the restored Data Protection key inventory differs from the source");
 
         onPhase("clean-restore");
-        await runCompose(fixture, ["down", "--volumes", "--remove-orphans"]);
-        await runCompose(fixture, ["up", "--detach", "postgres"]);
+        const restart = recoveryRestartPlan(fixture.projectName);
+        await runCompose(fixture, restart.stop);
+        await runCompose(fixture, restart.remove);
+        await runDocker(fixture, restart.volumes);
+        await runCompose(fixture, restart.startPostgres);
         await waitForPostgres(fixture, username, database);
         const postgresContainer = await queryComposeService(fixture, "postgres");
+        const stagedDump = stagedDumpPlan(fixture);
         await copyToContainer(
             fixture,
             restoredDump,
             postgresContainer,
-            "/tmp/andreja-recovery.dump");
-        await runCompose(fixture, [
-            "exec", "--no-TTY", "postgres", "pg_restore",
-            "--username", username,
-            "--dbname", database,
-            "--no-owner", "--no-acl",
-            "--single-transaction", "--exit-on-error",
-            "/tmp/andreja-recovery.dump",
-        ]);
-        await runCompose(fixture, [
-            "exec", "--no-TTY", "--user", "0:0", "postgres", "rm",
-            "-f", "/tmp/andreja-recovery.dump",
-        ]);
+            stagedDump.destination);
+        try {
+            await runDocker(fixture, stagedDump.permissions);
+            await runCompose(fixture, [
+                "exec", "--no-TTY", "postgres", "pg_restore",
+                "--username", username,
+                "--dbname", database,
+                "--no-owner", "--no-acl",
+                "--single-transaction", "--exit-on-error",
+                stagedDump.destination,
+            ]);
+        } finally {
+            await runCompose(fixture, [
+                "exec", "--no-TTY", "postgres", "rm",
+                "-f", stagedDump.destination,
+            ]);
+        }
         const targetCounts = verifyRecoveryCounts(
             sourceCounts,
             await queryDatabaseCounts(fixture, username, database));
@@ -362,9 +597,8 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
                 "chmod 700 /keys && " +
                 "find /keys -type f -exec chmod 600 {} \\;",
         ]);
-        await runCompose(fixture, ["up", "--detach"]);
+        await runCompose(fixture, restart.startApp);
 
-        await mkdir(mountedKeys, { recursive: true, mode: 0o700 });
         const runningAppContainer = await queryComposeService(fixture, "app");
         await copyFromContainer(
             fixture,
@@ -375,19 +609,40 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
         requireThat(
             JSON.stringify(mountedKeysInventory) === JSON.stringify(sourceKeysInventory),
             "the mounted Data Protection key inventory differs from the source");
+        for (const service of preservedServices) {
+            requireThat(
+                await queryComposeService(fixture, service)
+                    === preservedContainerIds.get(service),
+                `${service} was unexpectedly recreated during recovery`);
+        }
 
         onPhase("browser-pending");
-        const sourceCommit = await childProcess("git", [
+        const runnerGitHead = await childProcess("git", [
             "rev-parse", "HEAD",
         ]);
+        requireThat(
+            /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/.test(runnerGitHead),
+            "runner Git HEAD is not a full hexadecimal revision");
+        const runningImage = await runDocker(fixture, [
+            "inspect", runningAppContainer, "--format", "{{.Config.Image}}",
+        ]);
+        requireThat(
+            runningImage === fixture.approvedImages.app,
+            "running application image differs from the approved immutable reference");
+        const appImageLabels = JSON.parse(await runDocker(fixture, [
+            "image", "inspect", fixture.approvedImages.app,
+            "--format", "{{json .Config.Labels}}",
+        ]));
+        const appImageOciRevision = requireFullOciRevision(appImageLabels);
         const evidence = {
             schema: "andreja-encrypted-recovery-evidence-v1",
             status: "pending-browser",
             approval: "synthetic disposable evidence only; no release or Phase 1A exit claim",
             createdAtUtc: new Date().toISOString(),
             projectName: fixture.projectName,
-            sourceCommit,
+            runnerGitHead,
             appImage: fixture.approvedImages.app,
+            appImageOciRevision,
             bundle: {
                 path: path.relative(root, bundlePath).replaceAll(path.sep, "/"),
                 sha256: bundleHash,

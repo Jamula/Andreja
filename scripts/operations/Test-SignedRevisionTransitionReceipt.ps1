@@ -9,7 +9,7 @@ $workspace = Join-Path $PSScriptRoot `
 try {
     [IO.Directory]::CreateDirectory($workspace) | Out-Null
     $currentCommit = '1' * 40
-    $candidateCommit = '2' * 40
+    $candidateCommit = 'a' * 40
     $currentDigest = "sha256:$('a' * 64)"
     $candidateDigest = "sha256:$('b' * 64)"
     $continuity = [ordered]@{
@@ -77,6 +77,7 @@ try {
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
     New-TransitionEvidence -Path $rollbackPath -Operation 'rollback' `
         -Commit $currentCommit -Ref 'refs/tags/v0.1.0-alpha.1' -Digest $currentDigest
+    $validPlanJson = Get-Content -LiteralPath $planPath -Raw
 
     $outputPath = Join-Path $workspace 'receipt.json'
     & $scriptPath `
@@ -117,15 +118,56 @@ try {
         }
     }
 
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+
     function Assert-TransitionRejected {
         param(
             [Parameter(Mandatory)] $Evidence,
             [Parameter(Mandatory)][string] $OutputName,
+            [Parameter(Mandatory)][string] $ExpectedMessage,
+            [string] $EvidencePath = $upgradePath
+        )
+
+        $originalEvidence = Get-Content -LiteralPath $EvidencePath -Raw
+        $Evidence | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $EvidencePath -Encoding utf8NoBOM
+        $rejectedPath = Join-Path $workspace $OutputName
+        try {
+            try {
+                & $scriptPath `
+                    -PairPlanPath $planPath `
+                    -BaselineEvidencePath $baselinePath `
+                    -UpgradeEvidencePath $upgradePath `
+                    -RollbackEvidencePath $rollbackPath `
+                    -OutputPath $rejectedPath
+                throw 'An invalid transition input was accepted.'
+            }
+            catch {
+                if ($_.Exception.Message -eq
+                    'An invalid transition input was accepted.') {
+                    throw
+                }
+                if ($_.Exception.Message -notlike $ExpectedMessage) {
+                    throw
+                }
+            }
+        }
+        finally {
+            $originalEvidence |
+                Set-Content -LiteralPath $EvidencePath -Encoding utf8NoBOM
+        }
+    }
+
+    function Assert-PlanRejected {
+        param(
+            [Parameter(Mandatory)] $Plan,
+            [Parameter(Mandatory)][string] $OutputName,
             [Parameter(Mandatory)][string] $ExpectedMessage
         )
 
-        $Evidence | ConvertTo-Json -Depth 20 |
-            Set-Content -LiteralPath $upgradePath -Encoding utf8NoBOM
+        $Plan | ConvertTo-Json -Depth 20 |
+            Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
         $rejectedPath = Join-Path $workspace $OutputName
         try {
             & $scriptPath `
@@ -134,10 +176,11 @@ try {
                 -UpgradeEvidencePath $upgradePath `
                 -RollbackEvidencePath $rollbackPath `
                 -OutputPath $rejectedPath
-            throw 'An invalid continuity inventory was accepted.'
+            throw 'An invalid signed revision pair plan was accepted.'
         }
         catch {
-            if ($_.Exception.Message -eq 'An invalid continuity inventory was accepted.') {
+            if ($_.Exception.Message -eq
+                'An invalid signed revision pair plan was accepted.') {
                 throw
             }
             if ($_.Exception.Message -notlike $ExpectedMessage) {
@@ -146,32 +189,149 @@ try {
         }
     }
 
+    foreach ($revisionName in @('rollback', 'candidate')) {
+        foreach ($field in @('sourceRef', 'sourceCommit', 'imageDigest')) {
+            $incompletePlan = $validPlanJson | ConvertFrom-Json -Depth 20
+            $incompletePlan.$revisionName.PSObject.Properties.Remove($field)
+            Assert-PlanRejected -Plan $incompletePlan `
+                -OutputName "incomplete-$revisionName-$field.json" `
+                -ExpectedMessage "*$revisionName signed revision '$field' property is missing or duplicated*"
+        }
+    }
+
+    foreach ($invalidIdentity in @(
+            [pscustomobject]@{
+                Field = 'sourceRef'
+                Value = 'refs/heads/main'
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = 'not-a-commit'
+            },
+            [pscustomobject]@{
+                Field = 'imageDigest'
+                Value = 'sha256:not-a-digest'
+            })) {
+        $incompletePlan = $validPlanJson | ConvertFrom-Json -Depth 20
+        $incompletePlan.candidate.($invalidIdentity.Field) = $invalidIdentity.Value
+        Assert-PlanRejected -Plan $incompletePlan `
+            -OutputName "malformed-$($invalidIdentity.Field).json" `
+            -ExpectedMessage '*candidate signed revision has incomplete immutable identity metadata*'
+    }
+
+    $invalidPlanType = $validPlanJson | ConvertFrom-Json -Depth 20
+    $invalidPlanType.rollback.sourceCommit = 123
+    Assert-PlanRejected -Plan $invalidPlanType `
+        -OutputName 'invalid-plan-identity-type.json' `
+        -ExpectedMessage '*rollback signed revision identity fields must be strings*'
+
+    foreach ($field in @('sourceRef', 'sourceCommit', 'imageDigest')) {
+        $duplicatePlan = $validPlanJson | ConvertFrom-Json -Depth 20
+        $duplicatePlan.candidate.$field = $duplicatePlan.rollback.$field
+        Assert-PlanRejected -Plan $duplicatePlan `
+            -OutputName "duplicate-plan-$field.json" `
+            -ExpectedMessage "*must have distinct $field values*"
+    }
+
+    $validPlanJson | Set-Content -LiteralPath $planPath -Encoding utf8NoBOM
+
+    foreach ($identityCase in @(
+            [pscustomobject]@{
+                Field = 'sourceRef'
+                Value = 'REFS/TAGS/v0.1.0-alpha.2'
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = $candidateCommit.ToUpperInvariant()
+            },
+            [pscustomobject]@{
+                Field = 'imageDigest'
+                Value = $candidateDigest.ToUpperInvariant()
+            })) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $caseMismatch = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $caseMismatch.revision.($identityCase.Field) = $identityCase.Value
+        Assert-TransitionRejected -Evidence $caseMismatch `
+            -OutputName "case-mismatch-$($identityCase.Field).json" `
+            -ExpectedMessage '*revision does not match the signed pair plan*'
+    }
+
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
-    $missingInventory = Get-Content -LiteralPath $upgradePath -Raw |
+    $missingInventory = Get-Content -LiteralPath $baselinePath -Raw |
         ConvertFrom-Json -Depth 20
     $missingInventory.PSObject.Properties.Remove('continuity')
     Assert-TransitionRejected -Evidence $missingInventory `
         -OutputName 'missing-inventory-receipt.json' `
-        -ExpectedMessage '*continuity inventory must be a complete object*'
+        -ExpectedMessage '*continuity inventory must be a complete object*' `
+        -EvidencePath $baselinePath
 
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
-    $emptyInventory = Get-Content -LiteralPath $upgradePath -Raw |
+    $emptyInventory = Get-Content -LiteralPath $rollbackPath -Raw |
         ConvertFrom-Json -Depth 20
     $emptyInventory.continuity = [pscustomobject]@{}
     Assert-TransitionRejected -Evidence $emptyInventory `
         -OutputName 'empty-inventory-receipt.json' `
-        -ExpectedMessage '*continuity inventory must be a complete object*'
+        -ExpectedMessage '*continuity inventory must be a complete object*' `
+        -EvidencePath $rollbackPath
 
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
-    $invalidCount = Get-Content -LiteralPath $upgradePath -Raw |
+    $arrayInventory = Get-Content -LiteralPath $upgradePath -Raw |
         ConvertFrom-Json -Depth 20
-    $invalidCount.continuity.tasks = '1'
-    Assert-TransitionRejected -Evidence $invalidCount `
-        -OutputName 'invalid-count-receipt.json' `
-        -ExpectedMessage "*continuity inventory 'tasks' must be an integer*"
+    $arrayInventory.continuity = @()
+    Assert-TransitionRejected -Evidence $arrayInventory `
+        -OutputName 'array-inventory-receipt.json' `
+        -ExpectedMessage '*continuity inventory must be a complete object*'
+
+    foreach ($field in @(
+            'passkeyCredentials',
+            'tasks',
+            'taskAudit',
+            'proposalReceipts',
+            'dataProtectionKeySha256')) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $missingField = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $missingField.continuity.PSObject.Properties.Remove($field)
+        Assert-TransitionRejected -Evidence $missingField `
+            -OutputName "missing-$field.json" `
+            -ExpectedMessage "*continuity inventory '$field' property is missing or duplicated*"
+    }
+
+    foreach ($field in @(
+            'passkeyCredentials',
+            'tasks',
+            'taskAudit',
+            'proposalReceipts')) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $invalidCount = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $invalidCount.continuity.$field = '1'
+        Assert-TransitionRejected -Evidence $invalidCount `
+            -OutputName "invalid-$field-type.json" `
+            -ExpectedMessage "*continuity inventory '$field' must be an integer*"
+    }
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $zeroCount = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $zeroCount.continuity.tasks = 0
+    Assert-TransitionRejected -Evidence $zeroCount `
+        -OutputName 'zero-count-receipt.json' `
+        -ExpectedMessage "*continuity inventory 'tasks' must be a positive integer*"
 
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
@@ -181,6 +341,70 @@ try {
     Assert-TransitionRejected -Evidence $invalidKeyHashes `
         -OutputName 'invalid-key-hashes-receipt.json' `
         -ExpectedMessage '*continuity inventory must include complete Data Protection key hashes*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $emptyKeyHashes = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $emptyKeyHashes.continuity.dataProtectionKeySha256 = @()
+    Assert-TransitionRejected -Evidence $emptyKeyHashes `
+        -OutputName 'empty-key-hashes-receipt.json' `
+        -ExpectedMessage '*continuity inventory must include complete Data Protection key hashes*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $malformedKeyHash = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $malformedKeyHash.continuity.dataProtectionKeySha256 = @(
+        ('c' * 64)
+        'invalid'
+    )
+    Assert-TransitionRejected -Evidence $malformedKeyHash `
+        -OutputName 'malformed-key-hash-receipt.json' `
+        -ExpectedMessage '*continuity inventory must include complete Data Protection key hashes*'
+
+    New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+        -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
+    $changedContinuity = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $changedContinuity.continuity.tasks = 2
+    Assert-TransitionRejected -Evidence $changedContinuity `
+        -OutputName 'changed-continuity-receipt.json' `
+        -ExpectedMessage '*continuity inventory differs from the baseline*'
+
+    $reorderedUpgrade = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    $reorderedUpgrade.continuity = [pscustomobject][ordered]@{
+        dataProtectionKeySha256 = @('c' * 64)
+        proposalReceipts = 1
+        taskAudit = 3
+        tasks = 1
+        passkeyCredentials = 1
+    }
+    $reorderedUpgrade | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $upgradePath -Encoding utf8NoBOM
+    $reorderedRollback = Get-Content -LiteralPath $rollbackPath -Raw |
+        ConvertFrom-Json -Depth 20
+    $reorderedRollback.continuity = [pscustomobject][ordered]@{
+        proposalReceipts = 1
+        passkeyCredentials = 1
+        dataProtectionKeySha256 = @('c' * 64)
+        tasks = 1
+        taskAudit = 3
+    }
+    $reorderedRollback | ConvertTo-Json -Depth 20 |
+        Set-Content -LiteralPath $rollbackPath -Encoding utf8NoBOM
+    $reorderedOutputPath = Join-Path $workspace 'reordered-receipt.json'
+    & $scriptPath `
+        -PairPlanPath $planPath `
+        -BaselineEvidencePath $baselinePath `
+        -UpgradeEvidencePath $upgradePath `
+        -RollbackEvidencePath $rollbackPath `
+        -OutputPath $reorderedOutputPath |
+        Out-Null
+    if (-not (Test-Path -LiteralPath $reorderedOutputPath -PathType Leaf)) {
+        throw 'Semantically equivalent reordered continuity inventories were rejected.'
+    }
 
     Write-Host 'Signed Compose transition identity and continuity receipt tests passed.'
 }
