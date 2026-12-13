@@ -3,6 +3,8 @@
   "sourceCommit": "<full source commit>",
   "appImage": "<repository>@sha256:<64 lowercase hex digits>",
   "reviewedAtUtc": "<ISO-8601 UTC timestamp>",
+  "reviewer": "<human reviewer's name or handle>",
+  "humanReviewAttested": false,
   "browser": "<browser and exact version>",
   "assistiveTechnology": {
     "name": "<screen reader or assistive technology>",

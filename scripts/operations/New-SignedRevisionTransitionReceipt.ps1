@@ -86,14 +86,26 @@ function Assert-Revision {
         throw "The $Label revision must be an object."
     }
 
+    $actualValues = @{}
     foreach ($field in @('sourceCommit', 'sourceRef', 'imageDigest')) {
         $actualProperty = Get-ExactProperty -InputObject $Actual `
             -Name $field -Label "$Label revision"
+        if ($actualProperty.Value -isnot [string]) {
+            throw "The $Label revision identity fields must be strings."
+        }
+        $actualValues[$field] = $actualProperty.Value
+    }
+    if ($actualValues.sourceRef -notmatch '^refs/tags/v[0-9]' -or
+        $actualValues.sourceCommit -notmatch '^[0-9a-f]{40,64}$' -or
+        $actualValues.imageDigest -notmatch '^sha256:[0-9a-f]{64}$') {
+        throw "The $Label revision has incomplete immutable identity metadata."
+    }
+
+    foreach ($field in @('sourceCommit', 'sourceRef', 'imageDigest')) {
         $expectedProperty = Get-ExactProperty -InputObject $Expected `
             -Name $field -Label 'signed pair plan revision'
-        if ($actualProperty.Value -isnot [string] -or
-            -not [string]::Equals(
-                $actualProperty.Value,
+        if (-not [string]::Equals(
+                $actualValues[$field],
                 $expectedProperty.Value,
                 [StringComparison]::Ordinal)) {
             throw "The $Label revision does not match the signed pair plan."
@@ -235,8 +247,42 @@ function Assert-DistinctPlanRevisions {
     }
 }
 
+function Assert-TransitionEvidenceMetadata {
+    param(
+        [Parameter(Mandatory)] $Evidence,
+        [Parameter(Mandatory)][string] $Label
+    )
+
+    if ($Evidence -isnot [pscustomobject]) {
+        throw "The $Label transition evidence must be an object."
+    }
+
+    foreach ($field in @('schema', 'status', 'operation')) {
+        $property = Get-ExactProperty -InputObject $Evidence `
+            -Name $field -Label "$Label transition evidence"
+        if ($property.Value -isnot [string]) {
+            throw "The $Label transition evidence '$field' must be a scalar string."
+        }
+    }
+
+    foreach ($field in @('disposable', 'externalProviderUsed')) {
+        $property = Get-ExactProperty -InputObject $Evidence `
+            -Name $field -Label "$Label transition evidence"
+        if ($property.Value -isnot [bool]) {
+            throw "The $Label transition evidence '$field' must be a scalar Boolean."
+        }
+    }
+}
+
 function Assert-PassedChecks {
     param([Parameter(Mandatory)] $Evidence, [Parameter(Mandatory)][string] $Label)
+
+    $checksProperty = Get-ExactProperty -InputObject $Evidence `
+        -Name 'checks' -Label "$Label transition evidence"
+    $checks = $checksProperty.Value
+    if ($checks -isnot [pscustomobject]) {
+        throw "The $Label transition checks must be an object."
+    }
 
     $requiredChecks = @(
         'readiness',
@@ -247,7 +293,14 @@ function Assert-PassedChecks {
         'dataProtectionKeys'
     )
     foreach ($check in $requiredChecks) {
-        if ($Evidence.checks.$check -ne $true) {
+        $property = Get-ExactProperty -InputObject $checks `
+            -Name $check -Label "$Label transition checks"
+        if ($property.Value -isnot [bool]) {
+            throw "The $Label transition check '$check' must be a scalar Boolean."
+        }
+    }
+    foreach ($check in $requiredChecks) {
+        if ($checks.$check -ne $true) {
             throw "The $Label transition check '$check' did not pass."
         }
     }
@@ -281,17 +334,20 @@ $resolvedRollback = (Resolve-Path -LiteralPath $RollbackEvidencePath).Path
 $baseline = Read-Json $resolvedBaseline
 $upgrade = Read-Json $resolvedUpgrade
 $rollback = Read-Json $resolvedRollback
+Assert-TransitionEvidenceMetadata -Evidence $baseline -Label 'baseline'
+Assert-TransitionEvidenceMetadata -Evidence $upgrade -Label 'upgrade'
+Assert-TransitionEvidenceMetadata -Evidence $rollback -Label 'rollback'
 foreach ($evidence in @($baseline, $upgrade, $rollback)) {
-    if ($evidence.schema -ne 'andreja-compose-transition-evidence-v1' -or
+    if ($evidence.schema -cne 'andreja-compose-transition-evidence-v1' -or
         $evidence.disposable -ne $true -or
         $evidence.externalProviderUsed -ne $false -or
-        $evidence.status -ne 'passed') {
+        $evidence.status -cne 'passed') {
         throw 'Every transition input must be passed, disposable, and provider-free evidence.'
     }
 }
-if ($baseline.operation -ne 'baseline' -or
-    $upgrade.operation -ne 'upgrade' -or
-    $rollback.operation -ne 'rollback') {
+if ($baseline.operation -cne 'baseline' -or
+    $upgrade.operation -cne 'upgrade' -or
+    $rollback.operation -cne 'rollback') {
     throw 'Transition evidence operation order is invalid.'
 }
 

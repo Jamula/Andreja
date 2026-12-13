@@ -1,7 +1,7 @@
 import { spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import {
-    chmod, lstat, mkdir, open, readFile, readdir, rm, writeFile,
+    chmod, lstat, mkdir, open, readFile, readdir, realpath, rm, writeFile,
 } from "node:fs/promises";
 import { once } from "node:events";
 import { pipeline } from "node:stream/promises";
@@ -84,6 +84,101 @@ if ($ruleIdentity.Value -ne $currentUser.Value -or
 
 function requireThat(condition, message) {
     if (!condition) throw new Error(`Recovery evidence: ${message}`);
+}
+
+function comparablePath(value) {
+    const resolved = path.resolve(value);
+    return process.platform === "win32" ? resolved.toLowerCase() : resolved;
+}
+
+function isInsideDirectory(directory, candidate) {
+    const relative = path.relative(
+        comparablePath(directory),
+        comparablePath(candidate));
+    return relative === ""
+        || (relative !== ".."
+            && !relative.startsWith(`..${path.sep}`)
+            && !path.isAbsolute(relative));
+}
+
+async function authorizedFixtureRoot(fixtureDirectory) {
+    const rootPath = path.resolve(fixtureDirectory);
+    const metadata = await lstat(rootPath);
+    requireThat(
+        metadata.isDirectory() && !metadata.isSymbolicLink(),
+        `authorized fixture root is not a regular directory: ${rootPath}`);
+    const realRoot = await realpath(rootPath);
+    requireThat(
+        comparablePath(realRoot) === comparablePath(rootPath),
+        `authorized fixture root traverses a link: ${rootPath}`);
+    return { rootPath, realRoot };
+}
+
+export async function ensureAuthorizedRecoveryDirectory(fixtureDirectory, directory) {
+    const { rootPath, realRoot } = await authorizedFixtureRoot(fixtureDirectory);
+    const target = path.resolve(directory);
+    requireThat(
+        isInsideDirectory(rootPath, target),
+        `recovery path must remain inside the authorized fixture directory: ${target}`);
+    if (comparablePath(target) === comparablePath(rootPath)) return;
+
+    const relative = path.relative(rootPath, target);
+    let current = rootPath;
+    for (const segment of relative.split(path.sep)) {
+        current = path.join(current, segment);
+        let metadata;
+        try {
+            metadata = await lstat(current);
+        } catch (error) {
+            if (error.code !== "ENOENT") throw error;
+            await mkdir(current, { mode: 0o700 });
+            metadata = await lstat(current);
+        }
+        requireThat(
+            metadata.isDirectory() && !metadata.isSymbolicLink(),
+            `recovery path contains a linked or non-directory ancestor: ${current}`);
+        const realCurrent = await realpath(current);
+        requireThat(
+            isInsideDirectory(realRoot, realCurrent),
+            `recovery path resolves outside the authorized fixture directory: ${current}`);
+    }
+}
+
+async function verifyAuthorizedRecoveryFile(
+    fixtureDirectory, filePath, file) {
+    const { rootPath, realRoot } = await authorizedFixtureRoot(fixtureDirectory);
+    requireThat(
+        isInsideDirectory(rootPath, path.resolve(filePath)),
+        `recovery file must remain inside the authorized fixture directory: ${filePath}`);
+    const namedMetadata = await lstat(filePath);
+    const openedMetadata = await file.stat();
+    requireThat(
+        namedMetadata.isFile()
+            && !namedMetadata.isSymbolicLink()
+            && openedMetadata.isFile()
+            && namedMetadata.dev === openedMetadata.dev
+            && namedMetadata.ino === openedMetadata.ino,
+        `recovery output is not the opened regular file: ${filePath}`);
+    const realFile = await realpath(filePath);
+    requireThat(
+        isInsideDirectory(realRoot, realFile),
+        `recovery file resolves outside the authorized fixture directory: ${filePath}`);
+}
+
+async function verifyExistingAuthorizedRecoveryFile(fixtureDirectory, filePath) {
+    const { rootPath, realRoot } = await authorizedFixtureRoot(fixtureDirectory);
+    const target = path.resolve(filePath);
+    requireThat(
+        isInsideDirectory(rootPath, target),
+        `recovery file must remain inside the authorized fixture directory: ${filePath}`);
+    const metadata = await lstat(target);
+    requireThat(
+        metadata.isFile() && !metadata.isSymbolicLink(),
+        `recovery output is not a regular file: ${filePath}`);
+    const realFile = await realpath(target);
+    requireThat(
+        isInsideDirectory(realRoot, realFile),
+        `recovery file resolves outside the authorized fixture directory: ${filePath}`);
 }
 
 function terminateChild(child) {
@@ -337,9 +432,16 @@ export function verifyRecoveryCounts(source, restored) {
     return { ...source, continuityMatches: true };
 }
 
-export async function completeRecoveryBrowserEvidence(evidencePath, browserEvidence) {
+export async function completeRecoveryBrowserEvidence(
+    evidencePath, browserEvidence, fixtureDirectory) {
+    await ensureAuthorizedRecoveryDirectory(
+        fixtureDirectory,
+        path.dirname(path.resolve(evidencePath)));
+    await verifyExistingAuthorizedRecoveryFile(fixtureDirectory, evidencePath);
     const file = await open(evidencePath, "r+");
     try {
+        await verifyAuthorizedRecoveryFile(
+            fixtureDirectory, evidencePath, file);
         const evidence = JSON.parse(await file.readFile("utf8"));
         requireThat(
             evidence.schema === "andreja-encrypted-recovery-evidence-v1"
@@ -353,6 +455,8 @@ export async function completeRecoveryBrowserEvidence(evidencePath, browserEvide
         evidence.browser = browserEvidence;
         evidence.status = "passed";
         evidence.completedAtUtc = new Date().toISOString();
+        await verifyAuthorizedRecoveryFile(
+            fixtureDirectory, evidencePath, file);
         await replaceFileContents(file, `${JSON.stringify(evidence, null, 2)}\n`);
         return evidence;
     } finally {
@@ -379,6 +483,69 @@ SELECT json_build_object(
         "--command", sql,
     ]);
     return JSON.parse(output);
+}
+
+function requireDisposableDatabaseFixture(fixture) {
+    requireThat(
+        fixture.disposable === true
+            && /^andreja-evidence-[a-z0-9][a-z0-9-]{2,39}$/.test(fixture.projectName),
+        "database evidence requires an explicitly disposable andreja-evidence-* fixture");
+    requireThat(
+        Array.isArray(fixture.cleanupProjects)
+            && fixture.cleanupProjects.length === 1
+            && fixture.cleanupProjects[0] === fixture.projectName,
+        "fixture authorization must name exactly its disposable project");
+}
+
+export async function queryProviderFailureCounts(fixture) {
+    requireDisposableDatabaseFixture(fixture);
+    const database = await runCompose(fixture, [
+        "exec", "--no-TTY", "postgres", "printenv", "POSTGRES_DB",
+    ]);
+    const username = await runCompose(fixture, [
+        "exec", "--no-TTY", "postgres", "printenv", "POSTGRES_USER",
+    ]);
+    const sql = `
+SELECT json_build_object(
+  'proposals', (SELECT count(*) FROM control_plane.proposals),
+  'tasks', (SELECT count(*) FROM open_loops.tasks)
+);`.replaceAll(/\s+/g, " ").trim();
+    const output = await runCompose(fixture, [
+        "exec", "--no-TTY", "postgres", "psql",
+        "--username", username,
+        "--dbname", database,
+        "--no-psqlrc", "--tuples-only", "--no-align",
+        "--command", sql,
+    ]);
+    const counts = JSON.parse(output);
+    requireThat(
+        Object.keys(counts).sort().join(",") === "proposals,tasks"
+            && [counts.proposals, counts.tasks]
+                .every(value => Number.isSafeInteger(value) && value >= 0),
+        "PostgreSQL provider-failure count query returned an invalid count object");
+    return counts;
+}
+
+export function verifyProviderFailureCounts(before, after) {
+    for (const counts of [before, after]) {
+        requireThat(
+            counts
+                && !Array.isArray(counts)
+                && Object.keys(counts).sort().join(",") === "proposals,tasks"
+                && [counts.proposals, counts.tasks]
+                    .every(value => Number.isSafeInteger(value) && value >= 0),
+            "provider-failure database evidence contains invalid counts");
+    }
+    requireThat(
+        before.proposals === after.proposals && before.tasks === after.tasks,
+        `provider failure persisted hidden writes; proposal count `
+            + `${before.proposals} -> ${after.proposals}, task count `
+            + `${before.tasks} -> ${after.tasks}`);
+    return {
+        before: { ...before },
+        after: { ...after },
+        unchanged: true,
+    };
 }
 
 async function copyFromContainer(fixture, containerId, source, destination) {
@@ -408,13 +575,7 @@ async function waitForPostgres(fixture, username, database) {
 }
 
 export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = () => {}) {
-    requireThat(fixture.disposable === true
-        && /^andreja-evidence-[a-z0-9][a-z0-9-]{2,39}$/.test(fixture.projectName),
-    "only an explicitly disposable andreja-evidence-* fixture may be destructively restored");
-    requireThat(Array.isArray(fixture.cleanupProjects)
-        && fixture.cleanupProjects.length === 1
-        && fixture.cleanupProjects[0] === fixture.projectName,
-    "fixture authorization must name exactly its disposable project");
+    requireDisposableDatabaseFixture(fixture);
 
     const workspace = path.join(
         fixture.fixtureDirectory,
@@ -427,10 +588,9 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
     const passphrasePath = path.join(workspace, "recovery-passphrase.txt");
     const dumpPath = path.join(sourceDirectory, "postgres.dump");
     const evidencePath = path.resolve(outputPath);
-    requireThat(
-        evidencePath.startsWith(`${path.resolve(fixture.fixtureDirectory)}${path.sep}`),
-        "evidence output must remain inside the authorized fixture directory");
-    await mkdir(path.dirname(evidencePath), { recursive: true, mode: 0o700 });
+    await ensureAuthorizedRecoveryDirectory(
+        fixture.fixtureDirectory,
+        path.dirname(evidencePath));
     await restrictOwnerOnlyAccess(path.dirname(evidencePath), true);
     let evidenceFile;
     try {
@@ -444,8 +604,10 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
         throw error;
     }
     try {
+        await verifyAuthorizedRecoveryFile(
+            fixture.fixtureDirectory, evidencePath, evidenceFile);
         await restrictOwnerOnlyAccess(evidencePath, false);
-        await mkdir(workspace, { mode: 0o700 });
+        await ensureAuthorizedRecoveryDirectory(fixture.fixtureDirectory, workspace);
         await restrictOwnerOnlyAccess(workspace, true);
         for (const directory of [
             sourceDirectory,
@@ -454,7 +616,8 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
             mountedKeys,
             bundleDirectory,
         ]) {
-            await mkdir(directory, { mode: 0o700 });
+            await ensureAuthorizedRecoveryDirectory(
+                fixture.fixtureDirectory, directory);
             await restrictOwnerOnlyAccess(directory, true);
         }
         await writeNewOwnerOnlyFile(
@@ -664,6 +827,8 @@ export async function rehearseEncryptedRecovery(fixture, outputPath, onPhase = (
                 auditContinuity: null,
             },
         };
+        await verifyAuthorizedRecoveryFile(
+            fixture.fixtureDirectory, evidencePath, evidenceFile);
         await replaceFileContents(
             evidenceFile,
             `${JSON.stringify(evidence, null, 2)}\n`);

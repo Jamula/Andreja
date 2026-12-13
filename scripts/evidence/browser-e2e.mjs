@@ -5,7 +5,9 @@ import { spawn } from "node:child_process";
 import { prepareFixture, restartApplication as restartFixtureApplication } from "./evidence-fixture.mjs";
 import {
     completeRecoveryBrowserEvidence,
+    queryProviderFailureCounts,
     rehearseEncryptedRecovery,
+    verifyProviderFailureCounts,
 } from "./encrypted-recovery-evidence.mjs";
 import {
     Cdp,
@@ -290,6 +292,7 @@ try {
     await waitFor("location.pathname === '/'");
     await waitFor("document.querySelector('#page-title')");
 
+    const providerFailureCountsBefore = await queryProviderFailureCounts(fixture);
     await setValue("#task-request", "[andreja-evidence-provider-failure]");
     await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
     await click(".composer form button[type='submit']");
@@ -306,6 +309,9 @@ try {
         || !providerFailure.text.includes("No task was saved.")) {
         throw new Error(`Provider-failure UX check failed: ${JSON.stringify(providerFailure)}`);
     }
+    providerFailure.databaseCounts = verifyProviderFailureCounts(
+        providerFailureCountsBefore,
+        await queryProviderFailureCounts(fixture));
 
     await setValue("#task-request", "Evidence task 44 synthetic");
     await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
@@ -359,7 +365,7 @@ try {
             === recovery.targetCounts.taskAudit
             && recovery.sourceCounts.securityAudit
                 === recovery.targetCounts.securityAudit,
-    });
+    }, fixture.fixtureDirectory);
 
     await click(".task-item .button-row > .button.secondary:last-child");
     await waitFor(`(() => {

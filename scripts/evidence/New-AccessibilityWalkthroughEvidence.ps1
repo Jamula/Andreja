@@ -21,8 +21,19 @@ $input = Get-Content -LiteralPath $resolvedInput -Raw |
 if ($input.schema -ne 'andreja-accessibility-walkthrough-input-v1') {
     throw 'The accessibility walkthrough input schema is invalid.'
 }
+if ($input.syntheticData -isnot [bool] -or
+    $input.externalProviderUsed -isnot [bool]) {
+    throw 'syntheticData and externalProviderUsed must be scalar Booleans.'
+}
 if ($input.syntheticData -ne $true -or $input.externalProviderUsed -ne $false) {
     throw 'The walkthrough must use synthetic data and no external provider.'
+}
+if ($input.reviewer -isnot [string] -or
+    [string]::IsNullOrWhiteSpace($input.reviewer)) {
+    throw 'A human reviewer attribution is required.'
+}
+if ($input.humanReviewAttested -isnot [bool]) {
+    throw 'humanReviewAttested must be a scalar Boolean.'
 }
 if ([string]::IsNullOrWhiteSpace($input.sourceCommit) -or
     $input.sourceCommit -notmatch '^[0-9a-f]{40,64}$') {
@@ -90,11 +101,13 @@ if ($outputDirectory) {
 [ordered]@{
     schema = 'andreja-accessibility-walkthrough-v1'
     createdAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
-    status = if ($allPassed) { 'passed' } else { 'blocked' }
+    status = if ($allPassed -and $input.humanReviewAttested) { 'passed' } else { 'blocked' }
     approval = 'evidence-only; this record does not claim release or accessibility certification'
     sourceCommit = $input.sourceCommit
     appImage = $input.appImage
     reviewedAtUtc = $reviewedAt.ToUniversalTime().ToString('O')
+    reviewer = $input.reviewer
+    humanReviewAttested = $input.humanReviewAttested
     browser = $input.browser
     assistiveTechnology = [ordered]@{
         name = $input.assistiveTechnology.name

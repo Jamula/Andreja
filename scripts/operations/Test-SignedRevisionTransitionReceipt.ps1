@@ -260,6 +260,136 @@ try {
             -ExpectedMessage '*revision does not match the signed pair plan*'
     }
 
+    foreach ($field in @('sourceRef', 'sourceCommit', 'imageDigest')) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $missingIdentity = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $missingIdentity.revision.PSObject.Properties.Remove($field)
+        Assert-TransitionRejected -Evidence $missingIdentity `
+            -OutputName "missing-revision-$field.json" `
+            -ExpectedMessage "*upgrade revision '$field' property is missing or duplicated*"
+    }
+
+    foreach ($invalidIdentity in @(
+            [pscustomobject]@{
+                Field = 'sourceRef'
+                Value = $null
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = @($candidateCommit)
+            },
+            [pscustomobject]@{
+                Field = 'imageDigest'
+                Value = 123
+            },
+            [pscustomobject]@{
+                Field = 'sourceRef'
+                Value = 'refs/heads/main'
+            },
+            [pscustomobject]@{
+                Field = 'sourceCommit'
+                Value = 'not-a-commit'
+            },
+            [pscustomobject]@{
+                Field = 'imageDigest'
+                Value = 'sha256:not-a-digest'
+            })) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $invalidRevision = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $invalidRevision.revision.($invalidIdentity.Field) =
+            $invalidIdentity.Value
+        $expectedMessage = if ($invalidIdentity.Value -is [string]) {
+            '*upgrade revision has incomplete immutable identity metadata*'
+        }
+        else {
+            '*upgrade revision identity fields must be strings*'
+        }
+        Assert-TransitionRejected -Evidence $invalidRevision `
+            -OutputName "invalid-revision-$($invalidIdentity.Field)-$([guid]::NewGuid().ToString('N')).json" `
+            -ExpectedMessage $expectedMessage
+    }
+
+    foreach ($field in @(
+            'readiness',
+            'passkeySignIn',
+            'taskContinuity',
+            'auditContinuity',
+            'idempotencyReceipts',
+            'dataProtectionKeys')) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $arrayCheck = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $arrayCheck.checks.$field = @($false)
+        Assert-TransitionRejected -Evidence $arrayCheck `
+            -OutputName "array-check-$field.json" `
+            -ExpectedMessage "*upgrade transition check '$field' must be a scalar Boolean*"
+
+        $malformedCheck = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $malformedCheck.checks.$field = 'true'
+        Assert-TransitionRejected -Evidence $malformedCheck `
+            -OutputName "malformed-check-$field.json" `
+            -ExpectedMessage "*upgrade transition check '$field' must be a scalar Boolean*"
+
+        $missingCheck = Get-Content -LiteralPath $upgradePath -Raw |
+            ConvertFrom-Json -Depth 20
+        $missingCheck.checks.PSObject.Properties.Remove($field)
+        Assert-TransitionRejected -Evidence $missingCheck `
+            -OutputName "missing-check-$field.json" `
+            -ExpectedMessage "*upgrade transition checks '$field' property is missing or duplicated*"
+    }
+
+    $validEvidence = Get-Content -LiteralPath $upgradePath -Raw |
+        ConvertFrom-Json -Depth 20
+    foreach ($field in @('schema', 'status', 'operation')) {
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        $validScalar = $validEvidence.$field
+        foreach ($invalidCase in @(
+                [pscustomobject]@{ Value = [object[]]@() },
+                [pscustomobject]@{ Value = [object[]]@($validScalar) },
+                [pscustomobject]@{ Value = 123 })) {
+            $invalidMetadata = Get-Content -LiteralPath $upgradePath -Raw |
+                ConvertFrom-Json -Depth 20
+            $invalidMetadata.$field = $invalidCase.Value
+            Assert-TransitionRejected -Evidence $invalidMetadata `
+                -OutputName "invalid-$field-$([guid]::NewGuid().ToString('N')).json" `
+                -ExpectedMessage "*upgrade transition evidence '$field' must be a scalar string*"
+        }
+    }
+
+    foreach ($field in @('disposable', 'externalProviderUsed')) {
+        $validScalar = $validEvidence.$field
+        New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
+            -Commit $candidateCommit `
+            -Ref 'refs/tags/v0.1.0-alpha.2' `
+            -Digest $candidateDigest
+        foreach ($invalidCase in @(
+                [pscustomobject]@{ Value = [object[]]@() },
+                [pscustomobject]@{ Value = [object[]]@($validScalar) },
+                [pscustomobject]@{ Value = 'true' })) {
+            $invalidFlag = Get-Content -LiteralPath $upgradePath -Raw |
+                ConvertFrom-Json -Depth 20
+            $invalidFlag.$field = $invalidCase.Value
+            Assert-TransitionRejected -Evidence $invalidFlag `
+                -OutputName "invalid-$field-$([guid]::NewGuid().ToString('N')).json" `
+                -ExpectedMessage "*upgrade transition evidence '$field' must be a scalar Boolean*"
+        }
+    }
+
     New-TransitionEvidence -Path $upgradePath -Operation 'upgrade' `
         -Commit $candidateCommit -Ref 'refs/tags/v0.1.0-alpha.2' -Digest $candidateDigest
     $missingInventory = Get-Content -LiteralPath $baselinePath -Raw |

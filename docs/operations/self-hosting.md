@@ -812,8 +812,10 @@ pwsh -NoProfile -File scripts\evidence\New-AccessibilityWalkthroughEvidence.ps1 
   -OutputPath .andreja\evidence\<project>\accessibility-walkthrough-evidence.json
 ```
 
-The normalized record preserves failed checks as blocked evidence and never
-claims accessibility certification or release approval. Exact proposed M02
+The normalized record preserves reviewer attribution and the human-review
+attestation. A failed walkthrough remains blocked evidence, while a passed
+artifact requires `humanReviewAttested: true` from the named human reviewer. It
+never claims accessibility certification or release approval. Exact proposed M02
 SLO/RPO/RTO/retention/spend values are versioned in
 [`m02-operating-bounds.proposed.json`](../phase-1a/m02-operating-bounds.proposed.json);
 they remain pending Cyrus's explicit approval and must not be treated as policy

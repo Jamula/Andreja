@@ -1,6 +1,8 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, readFile, writeFile, rm } from "node:fs/promises";
+import {
+    access, mkdir, mkdtemp, readFile, writeFile, rm, symlink,
+} from "node:fs/promises";
 import { Writable } from "node:stream";
 import path from "node:path";
 import {
@@ -13,6 +15,7 @@ import {
     restrictOwnerOnlyAccess,
     stagedDumpPlan,
     verifyOwnerOnlyAccess,
+    verifyProviderFailureCounts,
     verifyRecoveryCounts,
 } from "../encrypted-recovery-evidence.mjs";
 
@@ -25,6 +28,23 @@ test("recovery counts require exact continuity", () => {
     assert.throws(
         () => verifyRecoveryCounts({ tasks: 1 }, { tasks: 2 }),
         /differ from the source/);
+});
+
+test("provider failure rejects hidden persisted proposal and task writes", () => {
+    const before = { proposals: 0, tasks: 0 };
+    assert.deepEqual(
+        verifyProviderFailureCounts(before, { tasks: 0, proposals: 0 }),
+        {
+            before,
+            after: { proposals: 0, tasks: 0 },
+            unchanged: true,
+        });
+    assert.throws(
+        () => verifyProviderFailureCounts(before, { proposals: 1, tasks: 0 }),
+        /persisted hidden writes.*proposal count 0 -> 1/);
+    assert.throws(
+        () => verifyProviderFailureCounts(before, { proposals: 0, tasks: 1 }),
+        /persisted hidden writes.*task count 0 -> 1/);
 });
 
 test("approved application image requires a full OCI source revision", () => {
@@ -159,14 +179,14 @@ test("browser completion requires passkey, task, and audit continuity", async ()
                 passkeySignIn: true,
                 taskContinuity: false,
                 auditContinuity: true,
-            }),
+            }, directory),
             /continuity is incomplete/);
 
         const result = await completeRecoveryBrowserEvidence(evidencePath, {
             passkeySignIn: true,
             taskContinuity: true,
             auditContinuity: true,
-        });
+        }, directory);
         assert.equal(result.status, "passed");
         assert.equal(result.browser.passkeySignIn, true);
         assert.deepEqual(JSON.parse(await readFile(evidencePath, "utf8")), result);
@@ -194,5 +214,36 @@ test("an existing recovery evidence output is rejected before recovery phases be
         assert.equal(await readFile(evidencePath, "utf8"), "existing evidence");
     } finally {
         await rm(directory, { recursive: true, force: true });
+    }
+});
+
+test("a linked recovery output ancestor is rejected before any output is created", async () => {
+    const directory = await mkdtemp(path.join(root, ".andreja-recovery-evidence-test-"));
+    const outside = await mkdtemp(path.join(root, ".andreja-recovery-evidence-outside-"));
+    const linkedAncestor = path.join(directory, "linked");
+    const outputDirectory = path.join(linkedAncestor, "nested");
+    const evidencePath = path.join(outputDirectory, "evidence.json");
+    const projectName = "andreja-evidence-link-test";
+    let phases = 0;
+    try {
+        await symlink(
+            outside,
+            linkedAncestor,
+            process.platform === "win32" ? "junction" : "dir");
+        await assert.rejects(
+            rehearseEncryptedRecovery({
+                disposable: true,
+                projectName,
+                cleanupProjects: [projectName],
+                fixtureDirectory: directory,
+            }, evidencePath, () => phases++),
+            /linked or non-directory ancestor/);
+        assert.equal(phases, 0);
+        await assert.rejects(
+            access(path.join(outside, "nested")),
+            error => error.code === "ENOENT");
+    } finally {
+        await rm(directory, { recursive: true, force: true });
+        await rm(outside, { recursive: true, force: true });
     }
 });
