@@ -87,6 +87,8 @@ export class Cdp {
             this.pending.set(id, { resolve, reject });
         });
         try {
+            // The constructor rebuilds an exact-port/page-path 127.0.0.1 endpoint.
+            // codeql[js/file-access-to-http] Synthetic bootstrap data is intentionally sent over that local CDP socket.
             this.socket.send(JSON.stringify({ id, method, params }));
         } catch (error) {
             this.pending.delete(id);
