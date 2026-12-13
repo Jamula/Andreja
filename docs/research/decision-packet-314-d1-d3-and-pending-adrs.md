@@ -4,9 +4,28 @@
 - **Decision owner:** Cyrus Jamula
 - **Status:** Review-ready proposal; no ADR is ratified and no trust boundary,
   data flow, provider call, implementation, release, or spend is authorized.
-- **Evidence baseline:** `main`
-  `13e844dab3990b767dde0b9b8929216ec9134131`; live ruleset checked
-  2026-12-06.
+- **Evidence baseline:** `origin/main`
+  `2e9b82da4be328f69287afdf3d91e9026215218a` (also the preparation branch
+  tip); live repository and ruleset state checked 2026-12-12.
+- **Issue-artifact check:** no GitHub issue artifacts were attached to #314.
+  The issue has no comments or referenced images; repository documents are the
+  evidence sources for this packet.
+- **Exact decision payload:** the current text prepares a decision but must be
+  reviewed at the immutable commit identified in the exact-revision locator
+  below. A later source edit requires a new review; this packet is not
+  ratification evidence for any later revision.
+
+## Exact-revision locator
+
+The exact payload revision is recorded below. The immutable payload commit,
+rather than a floating branch, is the unit for D1, D2, D3, and each separate ADR
+disposition. The follow-up locator update changes only this pointer.
+
+- **Input source revision:** `2e9b82da4be328f69287afdf3d91e9026215218a`
+- **Substantive payload revision:** `11fe731ccf08141f8b1fa6bf75aab540d07f3318`
+- **Accepted plan hash retained:** `e2044133f47deba7dcbbd4d931f2ec0e9a866432726d982182617716f7abfad2`
+- **Current proposed plan hash:** `df02ca0fc18740469bc0a612c0ce0a1baa5f11ea5c146402b16df7faa5099fb2`
+- **Current proposed charter hash:** `c5bae1b99c420823a3bf4a1586cd295e20a0b28c8540620d9b61d92d12881008`
 
 ## Recommendation
 
@@ -137,9 +156,9 @@ All four ADRs remain **Proposed**. Merging this packet is not ratification.
 
 | ADR | Verified current evidence | Remaining disposition |
 |---|---|---|
-| 0006 Charter | Plan charter-seed reconciliation merged in #168 (`ccd4d8a`). Legal-advice/conflict-report routing is reconciled in this branch's prerequisite framework amendment, but it must merge before a later atomic charter acceptance PR. Current charter hash remains recorded as a proposed candidate. | Cyrus separately accepts/rejects/holds the exact charter/ADR/README/form/template revision; never accept in the prerequisite PR |
-| 0007 Test framework | #96 recorded the direction and #112 closed through PR #226. All five test projects use `MSTest.Sdk 4.5.1` + Microsoft Testing Platform; 65/65 DocsTests and the repository service-free validation establish current implementation health. Headless-host graphical IDE execution remains explicitly unverified. | Cyrus records `Accepted` for an exact revision or keeps Proposed with the IDE caveat |
-| 0011 Default-branch gates | Live ruleset `21199927` is active, has no bypass actors, requires linear squash PRs, resolved threads, Copilot code review, strict current-head status checks, and the four current required checks: Release build/test, formatting, NuGet audit, and C# SAST (DevSkim). | Cyrus records exact-revision acceptance. Re-evaluate any entitlement-dependent secret/push-protection consequence if #6 resolves the visibility question differently |
+| 0006 Charter | Charter-seed reconciliation merged in PR #168 (`ccd4d8a`). The legal-advice/conflict-report routing prerequisite merged in PR #323 (`d9ffd0c`). ADR 0006 now identifies the current proposed charter digest `c5bae1b9…81008`; both prerequisites are complete as prerequisites, not as charter acceptance. | Cyrus separately accepts/rejects/holds an exact later charter/ADR/README/form/template revision; never infer acceptance from the prerequisite merges |
+| 0007 Test framework | #96 recorded the direction and #112 closed through PR #226. Current `global.json` and all five test projects use `MSTest.Sdk 4.5.3` + Microsoft Testing Platform. The checked-in 2026-12-08 inventory records 67/67 DocsTests in each configuration and 513 Debug / 502 Release executions overall, all passing with zero skips. Graphical IDE execution remains explicitly unverified. | Cyrus records `Accepted` for an exact revision or keeps Proposed with the IDE caveat |
+| 0011 Default-branch gates | On 2026-12-12 live ruleset `21199927` remained active with no bypass actors, linear squash PRs, resolved threads, Copilot review, strict current-head checks, and exactly four required contexts: Release build/test, formatting, NuGet audit, and C# SAST (DevSkim). Debug remains non-required evidence. | Cyrus records exact-revision acceptance. Re-evaluate any entitlement-dependent secret/push-protection consequence if #6 resolves the visibility question differently |
 | 0012 Owner-device encryption | This packet clarifies the proposed `prf`/offline-recovery direction and isolates D1/D3 as separate explicit changes; current server/operator plaintext behavior remains nonconforming. | Exact `ADR 0012` v2, plan amendment, independent reviews, and Cyrus ratification required before any cutover |
 
 The branch/routing/text reconciliation PR and the later ADR-acceptance PR must
@@ -162,7 +181,7 @@ review, or issue closure substitutes for the record.
 | ADR 0007 | `accept exact revision` / `amend` / `hold` |
 | ADR 0011 | `accept exact revision` / `amend` / `hold for #6` |
 | ADR 0012 | `advance exact v2 for review` / `amend` / `defer` |
-| Decision scope/revision | Exact commit SHA, limits, prerequisites, residual risks, review links, expiry/review date |
+| Decision scope/revision | Substantive payload commit SHA, exact individual D1/D2/D3 and ADR scope, limits, prerequisites, residual risks, review links, expiry/review date |
 | Authority URL | Permanent GitHub issue/comment or approved decision-artifact link |
 
 Final M01 phase exit remains the separate human decision in

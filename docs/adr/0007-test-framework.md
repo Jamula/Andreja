@@ -134,7 +134,7 @@ evidence ratifies this ADR.
 
 Issue [#112](https://github.com/Jamula/Andreja/issues/112) closed through PR
 [#226](https://github.com/Jamula/Andreja/pull/226) after the migration evidence.
-Current `global.json` and all five test projects now use `MSTest.Sdk 4.5.1` with
+Current `global.json` and all five test projects now use `MSTest.Sdk 4.5.3` with
 Microsoft Testing Platform. The exact implementation/evidence inventory is
 summarized in the [#314 decision packet](../research/decision-packet-314-d1-d3-and-pending-adrs.md).
 

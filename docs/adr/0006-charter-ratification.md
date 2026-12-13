@@ -6,7 +6,7 @@
 - **Decision owner:** Cyrus Jamula
 - **Tracking issue:** [#3](https://github.com/Jamula/Andreja/issues/3)
 - **Charter:** [`docs/charter.md`](../charter.md)
-- **Charter SHA-256:** `d030d985c5de8260035eb83b17bc3be74876700487575408cf9679a05b4fa843`
+- **Proposed charter SHA-256:** `c5bae1b99c420823a3bf4a1586cd295e20a0b28c8540620d9b61d92d12881008`
 
 ## Context
 
@@ -34,25 +34,21 @@ ratification.
 Before an acceptance pull request is opened or merged, these prerequisites must
 already be satisfied:
 
-- [ ] Merge reviewed amendments that reconcile both the plan's charter seed and
-  conflicting ratified framework text, and record their merged pull requests
-  and commit SHAs in the later acceptance pull request. An open or linked
-  `type:decision` issue, an unmerged amendment, or changes made in the acceptance
-  pull request itself do not satisfy this prerequisite. This Proposed pull
-  request intentionally leaves `docs/plan.md` and the framework unchanged.
-- [ ] The merged plan amendment must resolve the known seed divergences:
+- [x] Reviewed amendments reconciled the plan's charter seed in PR #168
+  (`ccd4d8a`) and the conflicting framework text in PR #323 (`d9ffd0c`).
+  A later acceptance pull request must cite both merges and their exact SHAs.
+  This completion is prerequisite evidence only, not charter acceptance.
+- [x] The plan amendment merged in PR #168 resolved the known seed divergences:
   `Publish measurable indicators... before GA` versus the charter's internal
   indicator regime, and `inspect reasoning` versus `understand material
   recommendations`.
-- [ ] The merged framework amendment must split non-privileged legal research
+- [x] The framework amendment merged in PR #323 split non-privileged legal research
   from requests for legal advice or privilege-sensitive handling. It must also
   label the security- and privacy-incident RACI rows as confirmed
   non-conflict-class while preserving a distinct direct external-recipient row
-  with no Cyrus access for conflict-class reports. The reconciliation is
-  prepared in the #314 packet branch, but this checkbox is satisfied only after
-  that prerequisite amendment merges in a pull request preceding the
-  acceptance PR. Preserve that agent research is neither counsel nor privilege
-  and does not create a privileged channel.
+  with no Cyrus access for conflict-class reports. Agent research is neither
+  counsel nor privilege and does not create a privileged channel. This
+  prerequisite merge does not ratify the charter.
 
 After those prerequisite amendments have merged, the acceptance pull request
 must make these changes atomically:

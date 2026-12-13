@@ -16,10 +16,22 @@ W/"d1c64ab7a588aba79381c85ebf59734037b203fb9b80e3edbcde5fd53e635961"
 ```
 
 The ruleset requires pull requests, resolved review threads, squash-only linear
-history, strict current-branch status checks, and the five contexts listed in
-ADR 0011. It blocks deletion and non-fast-forward updates. Required human,
+history, strict current-branch status checks, and the contexts listed below.
+It blocks deletion and non-fast-forward updates. Required human,
 code-owner, and last-push approvals remain disabled for the documented
 one-human operating state.
+
+On 2026-12-12, a read-only check confirmed ruleset `21199927` remained active
+with no bypass actors and exactly four required contexts:
+
+- `Build and test (Release)`;
+- `Format verification`;
+- `NuGet vulnerability audit`; and
+- `C# SAST (DevSkim)`.
+
+`Build and test (Debug)` remains available as evidence but is not currently a
+required status context. This four-context list matches ADR 0011's current
+reconciliation; the earlier five-context inventory below is historical.
 
 Secret scanning and repository push protection report `enabled`. Both became
 available because the repository was observed public on 2026-09-07, which is
@@ -146,7 +158,7 @@ compile failure outside generated or vendored content.
    draft cannot distinguish the ruleset from draft status; only a ready
    (non-draft) pull request isolates the required-check failure as the cause.
 4. Revert the intentional failure on the same branch.
-5. Confirm the new head SHA receives all five required contexts and becomes
+5. Confirm the new head SHA receives the current required contexts and becomes
    eligible under the ruleset.
 6. Close the canary without merging and delete its branch, or retain only the
    clean policy change if the policy pull request itself was used as the
@@ -221,7 +233,7 @@ of the canary, with an immediate rollback path:
 2. Add the `merge_queue` rule with squash, build concurrency `1`, group size
    `1`, and only non-failing pull requests eligible.
 3. Enqueue one real pull request and record its generated merge-group SHA.
-4. Verify all five required contexts are actually emitted and pass for that
+4. Verify all four current required contexts are actually emitted and pass for that
    merge-group SHA, and that the queue drains to merge.
 5. If any context is missing, times out, or the queue cannot drain, restore
    the exact saved pre-change ruleset body immediately and continue serialized
