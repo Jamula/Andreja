@@ -881,6 +881,20 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task DeterministicEvidenceProviderFailureHasNoTaskEffect()
+    {
+        var fixture = CreateFixture();
+
+        var failed = await fixture.Assistant.ProposeTaskAsync(
+            fixture.Context,
+            "[andreja-evidence-provider-failure]");
+
+        Assert.AreEqual("provider-temporarily-unavailable", failed.ErrorCode);
+        Assert.IsNull(failed.Proposal);
+        Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+    }
+
+    [TestMethod]
     public async Task StreamingProposalBoundsCumulativeContentIncludingFinalUpdates()
     {
         var fixture = CreateFixture();

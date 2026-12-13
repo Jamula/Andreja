@@ -85,26 +85,34 @@ against one exact commit and source tree.
 - [x] Empty/prior-schema migrations pass; startup cannot migrate implicitly.
 - [ ] Encrypted PostgreSQL logical restore plus identity/key recovery succeeds in a
       clean instance and restored passkey sign-in completes. Database-only restore
-      and restart persistence passed, but combined encrypted recovery custody and
-      restored-key sign-in remain unproven.
+      and restart persistence passed. The operator-invoked disposable rehearsal
+      and receipt tooling now cover encrypted PostgreSQL plus Data Protection keys,
+      restored passkey sign-in, and task/audit continuity, but a candidate-revision
+      evidence record and approved recovery custody are still required before
+      this row can be checked.
 - [x] Portable Andreja export/import succeeds separately against disposable
       PostgreSQL and proves all declared exclusions and reauthorization
       requirements; see the supplemental #87 section in `evidence-44.md`.
 - [ ] Restart and approved update/rollback paths preserve data, identity,
       configuration, audit, and idempotency. Restart passed; a genuine second,
       separately approved and signed revision has not completed update and rollback.
+      A fail-closed pair-plan and transition-receipt package is implemented, but
+      it cannot substitute for Cyrus's exact two-tag authorization and the
+      independently verified hosted artifacts.
 - [x] Local OTel evidence queries run with nonzero sample counts and canary tests
       prove no task, prompt, response, token, recovery material, or raw user ID leaks.
 - [x] Production publish/image contains no fake-auth code or activation path.
 - [ ] Phone, tablet, and desktop viewport, keyboard/accessibility, reconnect, and
       provider-failure experiences pass. Real-browser 320/768/1280, reconnect, and
-      keyboard basics passed; human assistive-technology review and a complete
-      provider-failure experience remain outside the merged proof.
+      keyboard basics passed. The synthetic deterministic provider now has an
+      E2E failure mode that verifies an actionable alert and zero task mutation,
+      but human assistive-technology review remains outside the merged proof.
 - [ ] Threat/privacy/cost evidence is current and internal SLO/RPO/RTO targets are
       approved; no high/critical residual risk lacks explicit acceptance. Numeric
       SLO and RPO/RTO limits, numeric retention limits, the numeric Phase 1A
-      model-spend envelope/hard stop and Cyrus's final exit residual-risk
-      acceptance remain open.
+      model-spend envelope/hard stop are now captured as exact proposed values in
+      `m02-operating-bounds.proposed.json`. The proposal is unapproved; Cyrus's
+      explicit numeric-policy and final residual-risk acceptance remain open.
 
 ## Stop, de-scope, and exit rules
 

@@ -459,6 +459,18 @@ authorization. Run the service-free cryptographic round-trip with:
 pwsh -NoProfile -File scripts\operations\Test-EncryptedRecoveryBundle.ps1
 ```
 
+The disposable browser evidence runner additionally performs the operator-invoked
+combined rehearsal: it stops the app, captures a PostgreSQL custom dump and the
+Data Protection key inventory, creates and authenticates the encrypted bundle,
+removes the authorized synthetic Compose volumes, restores the dump into the
+clean database, restores the key files with app-process ownership, starts the
+same immutable image, verifies commit-safe identity/task/audit/receipt counts and
+key hashes, and completes a real passkey sign-in in the existing browser
+authenticator. It writes a content-free, SHA-256-bound receipt under the
+authorized `.andreja\evidence\<project>` fixture. This path is destructive by
+design and is limited to the evidence fixture's exact allowlisted disposable
+Compose project. It is not a production restore command or release authorization.
+
 These are logical recovery scripts, not PITR. WAL archiving, managed backups, and
 provider-specific restore are explicitly outside Phase 1A.
 
@@ -570,6 +582,26 @@ a database, deploy, or authorize production startup. Run the non-mutating bounda
 and distinct-commit checks with
 `pwsh -NoProfile -File scripts\operations\Test-SignedRevisionPairPlan.ps1`.
 
+After an independently authorized two-tag disposable rehearsal has produced
+baseline, candidate-upgrade, and rollback continuity evidence, normalize and
+fail-close the receipt with:
+
+```powershell
+pwsh -NoProfile -File scripts\operations\New-SignedRevisionTransitionReceipt.ps1 `
+  -PairPlanPath artifacts\operations\signed-revision-pair.json `
+  -BaselineEvidencePath artifacts\operations\baseline.json `
+  -UpgradeEvidencePath artifacts\operations\upgrade.json `
+  -RollbackEvidencePath artifacts\operations\rollback.json `
+  -OutputPath artifacts\operations\signed-compose-transition.json
+```
+
+The receipt accepts only passed, disposable, provider-free baseline/upgrade/
+rollback evidence for the exact planned revisions and requires passkey, task,
+audit, idempotency, readiness, and Data Protection-key continuity. It cannot
+authorize or create the protected `v*` tags. Each tag, trusted root, ref, commit,
+digest, and disposable Compose rehearsal still requires Cyrus's exact human
+authorization.
+
 If schemas are compatible, restore the prior app digest and restart. Otherwise stop
 the new revision and restore the complete pre-update database **and keys/config**
 into a clean instance. Never run a down-migration implicitly. A failed checksum,
@@ -609,7 +641,9 @@ observability choice.
 `browser-e2e.mjs`, `Test-TelemetryEvidence.ps1`, and `Test-OfflineEvidence.ps1`
 are **mutating fixture drills**, not read-only checks of an existing installation.
 The browser bootstraps an administrator, rotates recovery credentials, creates and
-deletes synthetic tasks, restarts the app, and removes its browser profile.
+deletes synthetic tasks, records an accessible provider-failure result, restarts
+the app, performs encrypted clean restore of PostgreSQL and Data Protection keys,
+and removes its browser profile.
 Telemetry invokes that same browser runner. Loopback, an empty database, or a
 passing restore clean-table query is **not authorization** to touch an installation.
 
@@ -763,3 +797,31 @@ production host, authorize signing/publication, or satisfy the remaining #41/#44
 recovery/runtime evidence gates. Ordinary backup, restore, and migration operator
 commands elsewhere in this runbook retain their explicit operator workflow; these
 evidence scripts do not invoke or authorize them.
+
+Automated keyboard, viewport, and screen-reader-unrelated DOM checks do not
+substitute for a human assistive-technology walkthrough. After a candidate
+runtime passes the browser drill, a human must review the synthetic-only flow
+using the checked-in input example, then normalize the result:
+
+```powershell
+Copy-Item scripts\evidence\accessibility-walkthrough-input.example.json `
+  .andreja\evidence\<project>\accessibility-walkthrough-input.json
+# Complete every field from an actual human walkthrough.
+pwsh -NoProfile -File scripts\evidence\New-AccessibilityWalkthroughEvidence.ps1 `
+  -InputPath .andreja\evidence\<project>\accessibility-walkthrough-input.json `
+  -OutputPath .andreja\evidence\<project>\accessibility-walkthrough-evidence.json
+```
+
+The normalized record preserves reviewer attribution and the human-review
+attestation. A failed walkthrough remains blocked evidence, while a passed
+artifact requires `humanReviewAttested: true` from the named human reviewer. It
+never claims accessibility certification or release approval. Exact proposed M02
+SLO/RPO/RTO/retention/spend values are versioned in
+[`m02-operating-bounds.proposed.json`](../phase-1a/m02-operating-bounds.proposed.json);
+they remain pending Cyrus's explicit approval and must not be treated as policy
+merely because the evidence runner enforces zero external-model units.
+
+The checked-in Compose helper image inventory also includes the optional dashboard
+digest `mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5@sha256:e2b7cf9a4ead932de46c6fa2a289c7d6159cfcf06a51aa65f38253a8fae75407`;
+the evidence fixture does not enable that profile or make the dashboard a
+runtime-evidence service.

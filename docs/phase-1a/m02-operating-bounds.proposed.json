@@ -1,0 +1,45 @@
+{
+  "schema": "andreja-m02-operating-bounds-v1",
+  "status": "proposed-pending-human-approval",
+  "scope": "bounded M02 self-host dogfood",
+  "approval": {
+    "requiredOwner": "Cyrus Jamula",
+    "approved": false,
+    "releaseAuthorization": false
+  },
+  "slo": {
+    "windowDays": 7,
+    "confirmedTaskCapturePercent": 99,
+    "confirmToPersistP95Milliseconds": 2000,
+    "passkeySignInPercent": 99,
+    "assistantTypedToolSuccessPercent": 95,
+    "contentPolicyViolations": 0,
+    "zeroDenominatorResult": "insufficient-evidence"
+  },
+  "recovery": {
+    "rpoHours": 24,
+    "rtoHours": 4,
+    "restoreDrillMaximumAgeDays": 30
+  },
+  "retention": {
+    "taskContentAfterLastWriteDays": 90,
+    "taskAndSecurityAuditDays": 180,
+    "operationalTelemetryDays": 30,
+    "providerUsageLedgerDays": 90,
+    "encryptedRecoveryBundleDays": 35,
+    "encryptedRecoveryCopiesMaximum": 2,
+    "userDeletePurgeHours": 24
+  },
+  "spend": {
+    "currency": "USD",
+    "cloudInfrastructureMaximum": 0,
+    "externalModelMaximum": 0,
+    "approvedExternalTotalUnits": 0,
+    "hardStopBeforeExternalIo": true
+  },
+  "evidenceBoundary": {
+    "syntheticDisposableDataOnly": true,
+    "externalProviderCall": false,
+    "cloudProvisioning": false
+  }
+}

@@ -1,0 +1,32 @@
+{
+  "schema": "andreja-accessibility-walkthrough-input-v1",
+  "sourceCommit": "<full source commit>",
+  "appImage": "<repository>@sha256:<64 lowercase hex digits>",
+  "reviewedAtUtc": "<ISO-8601 UTC timestamp>",
+  "reviewer": "<human reviewer's name or handle>",
+  "humanReviewAttested": false,
+  "browser": "<browser and exact version>",
+  "assistiveTechnology": {
+    "name": "<screen reader or assistive technology>",
+    "version": "<exact version>"
+  },
+  "syntheticData": true,
+  "externalProviderUsed": false,
+  "checks": {
+    "landmarksAndHeadings": { "passed": false, "notes": "<record walkthrough result>" },
+    "controlNamesAndRoles": { "passed": false, "notes": "<record walkthrough result>" },
+    "keyboardOrderAndFocus": { "passed": false, "notes": "<record walkthrough result>" },
+    "proposalFocus": { "passed": false, "notes": "<record walkthrough result>" },
+    "statusAnnouncements": { "passed": false, "notes": "<record walkthrough result>" },
+    "providerFailureAnnouncement": { "passed": false, "notes": "<record walkthrough result>" },
+    "passkeySignIn": { "passed": false, "notes": "<record walkthrough result>" },
+    "reconnect": { "passed": false, "notes": "<record walkthrough result>" },
+    "phoneViewport": { "passed": false, "notes": "<record walkthrough result>" },
+    "tabletViewport": { "passed": false, "notes": "<record walkthrough result>" },
+    "desktopViewport": { "passed": false, "notes": "<record walkthrough result>" },
+    "syntheticDataReview": { "passed": false, "notes": "<record walkthrough result>" }
+  },
+  "limitations": [
+    "<representative limitations, assistive technology or browser exclusions>"
+  ]
+}

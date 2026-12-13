@@ -3,6 +3,20 @@ import { once } from "node:events";
 import { readFile, rm } from "node:fs/promises";
 import { spawn } from "node:child_process";
 import { prepareFixture, restartApplication as restartFixtureApplication } from "./evidence-fixture.mjs";
+import {
+    completeRecoveryBrowserEvidence,
+    queryProviderFailureCounts,
+    rehearseEncryptedRecovery,
+    verifyProviderFailureCounts,
+} from "./encrypted-recovery-evidence.mjs";
+import {
+    Cdp,
+    clickWhenEnabled,
+    closeBrowser,
+    navigateAfterRecoveryReadiness,
+    navigateToFreshDocument,
+    recoveryEvidencePath,
+} from "./browser-e2e-runtime.mjs";
 
 if (process.argv.length !== 4 || process.argv[2] !== "--config") {
     throw new Error("Usage: browser-e2e.mjs --config <explicit disposable fixture JSON>");
@@ -13,53 +27,6 @@ const {
     bootstrapTokenFile: bootstrapTokenPath, userDataPath,
 } = fixture;
 const debuggingPort = 43000 + Math.floor(Math.random() * 1000);
-
-class Cdp {
-    constructor(url) {
-        this.nextId = 1;
-        this.pending = new Map();
-        this.listeners = new Map();
-        this.socket = new WebSocket(url);
-        this.opened = new Promise((resolve, reject) => {
-            this.socket.addEventListener("open", resolve, { once: true });
-            this.socket.addEventListener("error", reject, { once: true });
-        });
-        this.socket.addEventListener("message", event => {
-            const message = JSON.parse(event.data);
-            if (!message.id) {
-                for (const listener of this.listeners.get(message.method) ?? []) {
-                    listener(message.params);
-                }
-                return;
-            }
-            const pending = this.pending.get(message.id);
-            if (!pending) return;
-            this.pending.delete(message.id);
-            if (message.error) pending.reject(new Error(message.error.message));
-            else pending.resolve(message.result);
-        });
-    }
-
-    async send(method, params = {}) {
-        await this.opened;
-        const id = this.nextId++;
-        const result = new Promise((resolve, reject) => {
-            this.pending.set(id, { resolve, reject });
-        });
-        this.socket.send(JSON.stringify({ id, method, params }));
-        return result;
-    }
-
-    close() {
-        this.socket.close();
-    }
-
-    on(method, listener) {
-        const listeners = this.listeners.get(method) ?? [];
-        listeners.push(listener);
-        this.listeners.set(method, listeners);
-    }
-}
 
 const sleep = milliseconds => new Promise(resolve => setTimeout(resolve, milliseconds));
 
@@ -89,8 +56,11 @@ async function evaluate(expression) {
 }
 
 async function navigate(relativePath) {
-    await cdp.send("Page.navigate", { url: new URL(relativePath, baseUrl).href });
-    await waitFor("document.readyState === 'complete'");
+    await navigateToFreshDocument(
+        evaluate,
+        url => cdp.send("Page.navigate", { url }),
+        waitFor,
+        new URL(relativePath, baseUrl).href);
 }
 
 async function setValue(selector, value) {
@@ -158,7 +128,7 @@ async function restartApplication() {
     }
     if (child.exitCode !== 0) throw new Error("Compose application restart failed.");
     await waitForHealth();
-    await waitFor("!document.querySelector('#components-reconnect-modal')?.open", 60000);
+    await navigateAfterRecoveryReadiness(navigate, waitFor);
     return reconnectObserved;
 }
 
@@ -245,6 +215,7 @@ async function keyboardEvidence() {
 }
 
 let edge;
+let evidenceError;
 try {
     const certificate = new X509Certificate(await readFile(certificatePath));
     const spki = certificate.publicKey.export({ type: "spki", format: "der" });
@@ -283,7 +254,7 @@ try {
     }
     if (!target) throw new Error("Edge DevTools endpoint did not become ready.");
 
-    cdp = new Cdp(target.webSocketDebuggerUrl);
+    cdp = new Cdp(target.webSocketDebuggerUrl, debuggingPort);
     await Promise.all([
         cdp.send("Page.enable"),
         cdp.send("Runtime.enable"),
@@ -327,9 +298,31 @@ try {
     await waitFor("location.pathname === '/'");
     await waitFor("document.querySelector('#page-title')");
 
+    const providerFailureCountsBefore = await queryProviderFailureCounts(fixture);
+    await setValue("#task-request", "[andreja-evidence-provider-failure]");
+    await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
+    await click(".composer form button[type='submit']");
+    const providerFailure = await waitFor(`(() => {
+        const alert = document.querySelector(".error-message[role='alert']");
+        if (!alert) return null;
+        return {
+            text: alert.textContent.trim(),
+            noProposal: !document.querySelector("#proposal-heading"),
+            noTask: document.querySelectorAll(".task-item").length === 0
+        };
+    })()`);
+    if (!providerFailure.noProposal || !providerFailure.noTask
+        || !providerFailure.text.includes("No task was saved.")) {
+        throw new Error(`Provider-failure UX check failed: ${JSON.stringify(providerFailure)}`);
+    }
+    providerFailure.databaseCounts = verifyProviderFailureCounts(
+        providerFailureCountsBefore,
+        await queryProviderFailureCounts(fixture));
+
     await setValue("#task-request", "Evidence task 44 synthetic");
     await waitFor("!document.querySelector('.composer form button[type=\"submit\"]')?.disabled");
     await click(".composer form button[type='submit']");
+    await waitFor("!document.querySelector('.error-message')");
     const proposalOutcome = await waitFor(`(() => {
         if (document.querySelector("#proposal-heading")) return { success: true };
         const error = document.querySelector(".error-message");
@@ -354,10 +347,34 @@ try {
     if (exportCount !== 1) throw new Error("Task export did not contain one task.");
 
     const reconnectObserved = await restartApplication();
-    await navigate("/");
     await waitFor(
         "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
-    await click(".task-item .button.secondary");
+
+    const recoveryReceiptPath = recoveryEvidencePath(fixture.fixtureDirectory);
+    const recovery = await rehearseEncryptedRecovery(
+        fixture,
+        recoveryReceiptPath);
+    await waitForHealth();
+    await navigateAfterRecoveryReadiness(navigate, waitFor);
+    const taskContinuity = await waitFor(
+        "document.querySelector('.task-item .state-chip')?.textContent.trim() === 'Completed'");
+    if (!taskContinuity) throw new Error("Recovered task continuity was not observed.");
+
+    await signOut();
+    await signIn();
+    await completeRecoveryBrowserEvidence(recoveryReceiptPath, {
+        passkeySignIn: true,
+        taskContinuity: true,
+        auditContinuity: recovery.sourceCounts.taskAudit
+            === recovery.targetCounts.taskAudit
+            && recovery.sourceCounts.securityAudit
+                === recovery.targetCounts.securityAudit,
+    }, fixture.fixtureDirectory);
+
+    await clickWhenEnabled(
+        waitFor,
+        click,
+        ".task-item .button-row > .button.secondary:last-child");
     await waitFor(`(() => {
         const button = document.querySelector(".task-item .button.danger");
         return Boolean(button && !button.disabled);
@@ -365,8 +382,6 @@ try {
     await click(".task-item .button.danger");
     await waitFor("document.querySelectorAll('.task-item').length === 0");
 
-    await signOut();
-    await signIn();
     await signOut();
 
     for (const credential of bootstrapCredentials) {
@@ -415,8 +430,14 @@ try {
             export: true,
             delete: true,
         },
+        providerFailure,
         restartPersistence: true,
         reconnectObserved,
+        encryptedRecovery: {
+            status: "passed",
+            evidencePath: recoveryReceiptPath,
+            databaseCounts: recovery.targetCounts,
+        },
         credentials: {
             afterBootstrap: bootstrapCredentials.length,
             afterRecovery: recoveredCredentials.length,
@@ -424,8 +445,10 @@ try {
         viewports,
         keyboardTabs,
     }));
+} catch (error) {
+    evidenceError = error;
 } finally {
-    cdp?.close();
+    await closeBrowser(cdp);
     if (edge && edge.exitCode === null) {
         edge.kill();
         await Promise.race([once(edge, "exit"), sleep(5000)]);
@@ -435,8 +458,17 @@ try {
             await rm(userDataPath, { recursive: true, force: true });
             break;
         } catch (error) {
-            if (error.code !== "EBUSY" || attempt === 19) throw error;
-            await sleep(250);
+            if (error.code === "EBUSY" && attempt < 19) {
+                await sleep(250);
+                continue;
+            }
+            evidenceError ??= error;
+            if (evidenceError !== error) {
+                console.error(`Browser profile cleanup failed: ${error.message}`);
+            }
+            break;
         }
     }
 }
+
+if (evidenceError) throw evidenceError;

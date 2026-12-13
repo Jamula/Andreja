@@ -82,6 +82,12 @@ if (Test-Path -LiteralPath $resolvedOutput) {
     schema = 'andreja-signed-revision-pair-plan-v1'
     createdAtUtc = [DateTimeOffset]::UtcNow.ToString('O')
     authorization = 'preflight-only; no tag push, publication, or Compose switch performed'
+    humanAuthorizationRequired = @(
+        'Cyrus must explicitly authorize the protected v* tag for the current revision',
+        'Cyrus must explicitly authorize a distinct protected v* tag for the candidate revision',
+        'Cyrus must authorize the disposable-only signed Compose upgrade and rollback rehearsal',
+        'the human authorization must name the exact refs, commits, image digests, trusted root, and evidence custody'
+    )
     rollback = [ordered]@{
         sourceRef = $current.source.ref
         sourceCommit = $current.source.commit
@@ -106,7 +112,8 @@ if (Test-Path -LiteralPath $resolvedOutput) {
         'recovery bundle SHA-256 and clean-restore receipt',
         'pre-update readiness, identity, audit, and portability checks',
         'candidate migration approval and readiness evidence',
-        'candidate-to-rollback data and key continuity receipt'
+        'candidate-to-rollback data, Data Protection key, passkey, audit, and idempotency receipt',
+        'human assistive-technology walkthrough receipt for the exact candidate digest'
     )
 } | ConvertTo-Json -Depth 8 |
     Set-Content -LiteralPath $resolvedOutput -Encoding utf8NoBOM
