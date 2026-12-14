@@ -3,6 +3,7 @@ using Andreja.Adapters.Assistant.OpenAiCompatible;
 using Andreja.Adapters.OpenTelemetry;
 using Andreja.AppHost.Hosting;
 using Andreja.AppHost.OpenLoops;
+using Andreja.Modules.Assistant;
 using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
@@ -502,7 +503,7 @@ public sealed class ExtensionsAiAssistantAdapterTests
         Assert.AreSame(
             externalClient,
             externalProvider.GetRequiredService<IChatClient>());
-        Assert.IsInstanceOfType<ExtensionsAiAssistantAdapter>(
+        Assert.IsInstanceOfType<AssistantRuntimeProvider>(
             externalProvider.GetRequiredService<IAssistantProvider>());
 
         var loopbackHttpsServices = new ServiceCollection();

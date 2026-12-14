@@ -616,7 +616,7 @@ public sealed class OpenAiCompatibleConformanceTests
     }
 
     [TestMethod]
-    public void OpenLoopsSelectionResolvesConfiguredByokAdapter()
+    public async Task OpenLoopsSelectionResolvesConfiguredByokAdapter()
     {
         var configuration = CreateByokConfiguration();
         var services = new ServiceCollection();
@@ -628,7 +628,9 @@ public sealed class OpenAiCompatibleConformanceTests
 
         var provider = serviceProvider.GetRequiredService<IAssistantProvider>();
 
-        Assert.IsInstanceOfType<OpenAiCompatibleAssistantAdapter>(provider);
+        Assert.IsInstanceOfType<AssistantRuntimeProvider>(provider);
+        var capabilities = await provider.GetCapabilitiesAsync(CancellationToken.None);
+        Assert.AreEqual("openai-compatible", capabilities.Provider);
     }
 
     [TestMethod]

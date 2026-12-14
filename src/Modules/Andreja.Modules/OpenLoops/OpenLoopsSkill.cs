@@ -231,7 +231,8 @@ public static class OpenLoopsSkill
                 AssistantCapability.TextCompletion
                     | AssistantCapability.TypedTools
                     | AssistantCapability.UsageReporting
-                    | AssistantCapability.Cancellation),
+                    | AssistantCapability.Cancellation
+                    | AssistantCapability.Streaming),
             static (request, cancellationToken) =>
             {
                 cancellationToken.ThrowIfCancellationRequested();
