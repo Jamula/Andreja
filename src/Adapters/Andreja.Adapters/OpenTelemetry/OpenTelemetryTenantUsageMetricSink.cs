@@ -4,7 +4,9 @@ namespace Andreja.Adapters.OpenTelemetry;
 
 public sealed class OpenTelemetryTenantUsageMetricSink : ITenantUsageMetricSink
 {
-    public void RecordUnits(TenantMeteringDimension dimension, long units)
+    public TenantUsagePublicationResult RecordUnits(
+        TenantMeteringDimension dimension,
+        long units)
     {
         if (!TenantMeteringContract.IsUsableDimension(dimension))
         {
@@ -20,6 +22,7 @@ public sealed class OpenTelemetryTenantUsageMetricSink : ITenantUsageMetricSink
             new KeyValuePair<string, object?>(
                 "andreja.meter.dimension",
                 DimensionTag(dimension)));
+        return TenantUsagePublicationResult.Success;
     }
 
     private static string DimensionTag(TenantMeteringDimension dimension) =>

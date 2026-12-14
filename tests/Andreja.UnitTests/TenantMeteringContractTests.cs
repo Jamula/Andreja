@@ -140,6 +140,26 @@ public sealed class TenantMeteringContractTests
     }
 
     [TestMethod]
+    public async Task ProcessLocalMeterAllowsQueuedWorkAfterPublicationReturns()
+    {
+        var time = new FixedTimeProvider(SyntheticWindowStart);
+        var sink = new QueueDuringPublicationTenantUsageMetricSink();
+        var meter = new ProcessLocalTenantMeter(time, sink);
+        sink.Attach(meter);
+
+        meter.RecordUnits(
+            SyntheticTenantA,
+            TenantMeteringDimension.QueueOperations,
+            1);
+        sink.Release();
+        await sink.QueuedWork;
+
+        Assert.AreEqual(
+            3L,
+            Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
+    }
+
+    [TestMethod]
     public void ProcessLocalMeterPublishesOutsideStateLock()
     {
         var time = new FixedTimeProvider(SyntheticWindowStart);
@@ -172,7 +192,7 @@ public sealed class TenantMeteringContractTests
                 TenantMeteringDimension.StorageByteDays,
                 9));
 
-        Assert.IsInstanceOfType<InvalidOperationException>(publicationFailure.InnerException);
+        Assert.IsNull(publicationFailure.InnerException);
         Assert.AreEqual(9L, sink.PublishedUnits);
         Assert.AreEqual(9L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
     }
@@ -461,7 +481,9 @@ public sealed class TenantMeteringContractTests
 
         public void Attach(ProcessLocalTenantMeter target) => meter = target;
 
-        public void RecordUnits(TenantMeteringDimension dimension, long units)
+        public TenantUsagePublicationResult RecordUnits(
+            TenantMeteringDimension dimension,
+            long units)
         {
             SnapshotDuringPublication = Task.Run(
                 () => (meter ?? throw new InvalidOperationException(
@@ -469,6 +491,7 @@ public sealed class TenantMeteringContractTests
                 .WaitAsync(TimeSpan.FromSeconds(5))
                 .GetAwaiter()
                 .GetResult();
+            return TenantUsagePublicationResult.Success;
         }
     }
 
@@ -476,10 +499,12 @@ public sealed class TenantMeteringContractTests
     {
         public long PublishedUnits { get; private set; }
 
-        public void RecordUnits(TenantMeteringDimension dimension, long units)
+        public TenantUsagePublicationResult RecordUnits(
+            TenantMeteringDimension dimension,
+            long units)
         {
             PublishedUnits += units;
-            throw new InvalidOperationException("Synthetic metric sink failure after publication.");
+            return TenantUsagePublicationResult.Failure;
         }
     }
 
@@ -492,8 +517,54 @@ public sealed class TenantMeteringContractTests
 
         public void Attach(ProcessLocalTenantMeter target) => meter = target;
 
-        public void RecordUnits(TenantMeteringDimension _, long __) =>
-            (meter ?? throw new InvalidOperationException("Synthetic sink was not attached."))
-                .RecordUnits(tenantId, dimension, units);
+        public TenantUsagePublicationResult RecordUnits(
+            TenantMeteringDimension _,
+            long __)
+        {
+            try
+            {
+                (meter ?? throw new InvalidOperationException("Synthetic sink was not attached."))
+                    .RecordUnits(tenantId, dimension, units);
+                return TenantUsagePublicationResult.Success;
+            }
+            catch (InvalidOperationException)
+            {
+                return TenantUsagePublicationResult.Failure;
+            }
+        }
+    }
+
+    private sealed class QueueDuringPublicationTenantUsageMetricSink
+        : ITenantUsageMetricSink
+    {
+        private ProcessLocalTenantMeter? meter;
+        private int queued;
+        private readonly TaskCompletionSource release =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+
+        public Task QueuedWork { get; private set; } = Task.CompletedTask;
+
+        public void Attach(ProcessLocalTenantMeter target) => meter = target;
+
+        public void Release() => release.SetResult();
+
+        public TenantUsagePublicationResult RecordUnits(
+            TenantMeteringDimension dimension,
+            long units)
+        {
+            if (Interlocked.Exchange(ref queued, 1) == 0)
+            {
+                QueuedWork = Task.Run(async () =>
+                {
+                    await release.Task;
+                    (meter ?? throw new InvalidOperationException(
+                        "Synthetic sink was not attached.")).RecordUnits(
+                        SyntheticTenantA,
+                        TenantMeteringDimension.QueueOperations,
+                        2);
+                });
+            }
+            return TenantUsagePublicationResult.Success;
+        }
     }
 }

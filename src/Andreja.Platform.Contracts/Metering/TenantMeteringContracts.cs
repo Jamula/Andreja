@@ -73,7 +73,20 @@ public sealed record ProcessLocalMeterInvoiceComparison(
 
 public interface ITenantUsageMetricSink
 {
-    void RecordUnits(TenantMeteringDimension dimension, long units);
+    /// <summary>
+    /// Publishes one aggregate measurement. Publication failures are returned rather
+    /// than thrown so committed local usage can be distinguished from record failures.
+    /// </summary>
+    TenantUsagePublicationResult RecordUnits(
+        TenantMeteringDimension dimension,
+        long units);
+}
+
+public readonly record struct TenantUsagePublicationResult(bool IsSuccessful)
+{
+    public static TenantUsagePublicationResult Success { get; } = new(true);
+
+    public static TenantUsagePublicationResult Failure { get; } = new(false);
 }
 
 public sealed class NullTenantUsageMetricSink : ITenantUsageMetricSink
@@ -84,7 +97,7 @@ public sealed class NullTenantUsageMetricSink : ITenantUsageMetricSink
     {
     }
 
-    public void RecordUnits(TenantMeteringDimension dimension, long units)
-    {
-    }
+    public TenantUsagePublicationResult RecordUnits(
+        TenantMeteringDimension dimension,
+        long units) => TenantUsagePublicationResult.Success;
 }

@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using Andreja.Platform.Contracts.Metering;
 
 namespace Andreja.Modules.Metering;
@@ -5,7 +6,7 @@ namespace Andreja.Modules.Metering;
 public sealed class ProcessLocalTenantMeter
 {
     private readonly object gate = new();
-    private readonly AsyncLocal<bool> recordInProgress = new();
+    private readonly ConcurrentDictionary<int, byte> recordingThreadIds = [];
     private readonly TimeProvider timeProvider;
     private readonly ITenantUsageMetricSink metricSink;
     private readonly Dictionary<(MeteringTenantId TenantId, TenantMeteringDimension Dimension), long>
@@ -24,7 +25,7 @@ public sealed class ProcessLocalTenantMeter
     }
 
     /// <remarks>
-    /// The local reading is committed before aggregate publication. If the sink throws,
+    /// The local reading is committed before aggregate publication. If the sink reports failure,
     /// <see cref="TenantUsagePublicationException"/> reports that publication is
     /// indeterminate but the local reading remains committed; callers must not retry
     /// the same logical usage event.
@@ -46,12 +47,12 @@ public sealed class ProcessLocalTenantMeter
         {
             throw new ArgumentOutOfRangeException(nameof(units), units, "Units must be positive.");
         }
-        if (recordInProgress.Value)
+        var currentThreadId = Environment.CurrentManagedThreadId;
+        if (!recordingThreadIds.TryAdd(currentThreadId, 0))
         {
             throw new InvalidOperationException(
                 "Reentrant process-local metering is not supported.");
         }
-        recordInProgress.Value = true;
 
         try
         {
@@ -70,18 +71,15 @@ public sealed class ProcessLocalTenantMeter
                 lastObservedAtUtc = observedAtUtc;
             }
 
-            try
+            var publication = metricSink.RecordUnits(dimension, units);
+            if (!publication.IsSuccessful)
             {
-                metricSink.RecordUnits(dimension, units);
-            }
-            catch (Exception publicationFailure)
-            {
-                throw new TenantUsagePublicationException(publicationFailure);
+                throw new TenantUsagePublicationException();
             }
         }
         finally
         {
-            recordInProgress.Value = false;
+            recordingThreadIds.TryRemove(currentThreadId, out _);
         }
     }
 
