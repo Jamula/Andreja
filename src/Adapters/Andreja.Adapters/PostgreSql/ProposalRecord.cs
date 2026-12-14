@@ -104,8 +104,7 @@ internal sealed class ProposalRecord
 
     public void CancelAndRedactTaskContent()
     {
-        State = ProposalState.Cancelled;
-        Version++;
+        Transition(ProposalAction.Cancel);
         RedactTaskContent();
     }
 }

@@ -1467,6 +1467,9 @@ public sealed class PostgreSqlIdentityTests
                 Assert.IsNotNull(persisted);
                 Assert.IsFalse(ProposalRedaction.IsRedacted(persisted));
                 Assert.AreEqual(target.Task.Id, persistedLegacy.ActiveTaskId);
+                Assert.AreEqual(
+                    """{"title":"Migrated proposal"}""",
+                    persistedLegacy.CanonicalPayload);
                 Assert.IsFalse(
                     ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
                 Assert.Contains(
@@ -1478,6 +1481,9 @@ public sealed class PostgreSqlIdentityTests
             {
                 Assert.IsNull(persisted);
                 Assert.IsNull(persistedLegacy.ActiveTaskId);
+                Assert.AreEqual(
+                    """{"title":"Migrated proposal"}""",
+                    persistedLegacy.CanonicalPayload);
                 Assert.IsFalse(
                     ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
                 Assert.DoesNotContain(

@@ -453,7 +453,6 @@ public sealed class PostgreSqlOpenLoopsTaskStore : IOpenLoopsTaskStore
                     {
                         proposal.RedactTaskContent();
                     }
-                    proposal.RedactTaskContent();
                 }
 
                 var proposalReceipts = await database.ProposalReceipts
