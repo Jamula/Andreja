@@ -130,6 +130,25 @@ public sealed class TenantMeteringContractTests
     }
 
     [TestMethod]
+    public void ProcessLocalMeterRejectsSynchronousSinkReentrancyBeforeCommittingEitherReading()
+    {
+        var time = new FixedTimeProvider(SyntheticWindowStart);
+        var sink = new ReentrantTenantUsageMetricSink(
+            SyntheticTenantA,
+            TenantMeteringDimension.QueueOperations,
+            2);
+        var meter = new ProcessLocalTenantMeter(time, sink);
+        sink.Attach(meter);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            meter.RecordUnits(
+                SyntheticTenantA,
+                TenantMeteringDimension.QueueOperations,
+                1));
+        Assert.IsEmpty(meter.GetSnapshot().Readings);
+    }
+
+    [TestMethod]
     public void ProcessLocalComparisonMatchesSameWindowWithoutClaimingFinancialReconciliation()
     {
         var time = new FixedTimeProvider(SyntheticWindowStart);
@@ -315,5 +334,19 @@ public sealed class TenantMeteringContractTests
     {
         public void RecordUnits(TenantMeteringDimension dimension, long units) =>
             throw new InvalidOperationException("Synthetic metric sink failure.");
+    }
+
+    private sealed class ReentrantTenantUsageMetricSink(
+        MeteringTenantId tenantId,
+        TenantMeteringDimension dimension,
+        long units) : ITenantUsageMetricSink
+    {
+        private ProcessLocalTenantMeter? meter;
+
+        public void Attach(ProcessLocalTenantMeter target) => meter = target;
+
+        public void RecordUnits(TenantMeteringDimension _, long __) =>
+            (meter ?? throw new InvalidOperationException("Synthetic sink was not attached."))
+                .RecordUnits(tenantId, dimension, units);
     }
 }

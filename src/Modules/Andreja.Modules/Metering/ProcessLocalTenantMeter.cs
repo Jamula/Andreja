@@ -37,6 +37,11 @@ public sealed class ProcessLocalTenantMeter
         {
             throw new ArgumentOutOfRangeException(nameof(units), units, "Units must be positive.");
         }
+        if (Monitor.IsEntered(gate))
+        {
+            throw new InvalidOperationException(
+                "Reentrant process-local metering is not supported.");
+        }
 
         lock (gate)
         {
