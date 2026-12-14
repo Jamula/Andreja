@@ -153,6 +153,40 @@ public sealed class CircuitDelegationTests
     }
 
     [TestMethod]
+    public void ReverseSampleOrderDoesNotRejectFreshClaims()
+    {
+        var dataProtection = new EphemeralDataProtectionProvider();
+        var replayStore = new InMemoryCircuitDelegationReplayStore();
+        var earlierTime = new MutableTimeProvider(Now);
+        var laterTime = new MutableTimeProvider(Now);
+        laterTime.Advance(TimeSpan.FromSeconds(10));
+        var earlierValidator = new CircuitDelegationTokenService(
+            dataProtection,
+            earlierTime,
+            replayStore);
+        var laterValidator = new CircuitDelegationTokenService(
+            dataProtection,
+            laterTime,
+            replayStore);
+        var earlier = earlierValidator.Issue(
+            Principal(),
+            CircuitDelegation.OpenLoopsAudience);
+        var later = laterValidator.Issue(
+            Principal(),
+            CircuitDelegation.OpenLoopsAudience);
+
+        var laterClaim = laterValidator.ValidateAndConsume(
+            later,
+            CircuitDelegation.OpenLoopsAudience);
+        var earlierClaim = earlierValidator.ValidateAndConsume(
+            earlier,
+            CircuitDelegation.OpenLoopsAudience);
+
+        Assert.IsTrue(laterClaim.Succeeded);
+        Assert.IsTrue(earlierClaim.Succeeded);
+    }
+
+    [TestMethod]
     public void MissingOrConflictingTenantAndPrincipalClaimsCannotBeDelegated()
     {
         var service = CreateService(out _);

@@ -48,18 +48,18 @@
     "Andreja.UnitTests": {
       "path": "tests/Andreja.UnitTests/Andreja.UnitTests.csproj",
       "Debug": {
-        "discovered": 364,
-        "trx_total": 364,
-        "executed": 364,
-        "passed": 364,
+        "discovered": 365,
+        "trx_total": 365,
+        "executed": 365,
+        "passed": 365,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 353,
-        "trx_total": 353,
-        "executed": 353,
-        "passed": 353,
+        "discovered": 354,
+        "trx_total": 354,
+        "executed": 354,
+        "passed": 354,
         "failed": 0,
         "skipped": 0
       }

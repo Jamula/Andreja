@@ -5,6 +5,7 @@ public sealed class InMemoryCircuitDelegationReplayStore
 {
     private readonly object sync = new();
     private readonly Dictionary<Guid, DateTimeOffset> consumedNonces = [];
+    private readonly PriorityQueue<Guid, DateTimeOffset> expirations = new();
     private DateTimeOffset latestObservedNow = DateTimeOffset.MinValue;
 
     public CircuitDelegationReplayClaimResult TryClaim(
@@ -20,23 +21,31 @@ public sealed class InMemoryCircuitDelegationReplayStore
 
         lock (sync)
         {
-            if (now < latestObservedNow)
+            var effectiveNow = now > latestObservedNow ? now : latestObservedNow;
+            if (expiresAt <= effectiveNow)
             {
                 return CircuitDelegationReplayClaimResult.Unavailable;
             }
 
-            latestObservedNow = now;
-            foreach (var expired in consumedNonces
-                         .Where(entry => entry.Value <= now)
-                         .Select(entry => entry.Key)
-                         .ToArray())
+            latestObservedNow = effectiveNow;
+            while (expirations.TryPeek(out var expiredNonce, out var expires)
+                   && expires <= effectiveNow)
             {
-                consumedNonces.Remove(expired);
+                expirations.Dequeue();
+                if (consumedNonces.TryGetValue(expiredNonce, out var retained)
+                    && retained == expires)
+                {
+                    consumedNonces.Remove(expiredNonce);
+                }
             }
 
-            return consumedNonces.TryAdd(nonce, expiresAt)
-                ? CircuitDelegationReplayClaimResult.Acquired
-                : CircuitDelegationReplayClaimResult.Replayed;
+            if (!consumedNonces.TryAdd(nonce, expiresAt))
+            {
+                return CircuitDelegationReplayClaimResult.Replayed;
+            }
+
+            expirations.Enqueue(nonce, expiresAt);
+            return CircuitDelegationReplayClaimResult.Acquired;
         }
     }
 }
