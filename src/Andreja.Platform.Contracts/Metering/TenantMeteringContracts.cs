@@ -82,11 +82,17 @@ public interface ITenantUsageMetricSink
         long units);
 }
 
-public readonly record struct TenantUsagePublicationResult(bool IsSuccessful)
+public readonly record struct TenantUsagePublicationResult(
+    bool IsSuccessful,
+    Exception? PublicationFailure)
 {
-    public static TenantUsagePublicationResult Success { get; } = new(true);
+    public static TenantUsagePublicationResult Success { get; } = new(true, null);
 
-    public static TenantUsagePublicationResult Failure { get; } = new(false);
+    public static TenantUsagePublicationResult Failed(Exception publicationFailure)
+    {
+        ArgumentNullException.ThrowIfNull(publicationFailure);
+        return new(false, publicationFailure);
+    }
 }
 
 public sealed class NullTenantUsageMetricSink : ITenantUsageMetricSink

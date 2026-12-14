@@ -192,9 +192,40 @@ public sealed class TenantMeteringContractTests
                 TenantMeteringDimension.StorageByteDays,
                 9));
 
-        Assert.IsNull(publicationFailure.InnerException);
+        Assert.IsInstanceOfType<InvalidOperationException>(publicationFailure.InnerException);
         Assert.AreEqual(9L, sink.PublishedUnits);
         Assert.AreEqual(9L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public void ProcessLocalMeterDistinguishesThrowingMetricListenerAsPublicationFailure()
+    {
+        using var listener = new MeterListener();
+        listener.InstrumentPublished = (instrument, meterListener) =>
+        {
+            if (instrument.Meter.Name == AndrejaTelemetry.MeterName
+                && instrument.Name == "andreja_product_metered_units_total")
+            {
+                meterListener.EnableMeasurementEvents(instrument);
+            }
+        };
+        listener.SetMeasurementEventCallback<long>(
+            (_, _, _, _) => throw new InvalidOperationException(
+                "Synthetic throwing metric listener."));
+        listener.Start();
+        var meter = new ProcessLocalTenantMeter(
+            new FixedTimeProvider(SyntheticWindowStart),
+            new OpenTelemetryTenantUsageMetricSink());
+
+        var failure = Assert.ThrowsExactly<TenantUsagePublicationException>(() =>
+            meter.RecordUnits(
+                SyntheticTenantA,
+                TenantMeteringDimension.ModelInputTokens,
+                1));
+
+        Assert.IsInstanceOfType<InvalidOperationException>(failure.InnerException);
+        Assert.AreEqual(1L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
     }
 
     [TestMethod]
@@ -504,7 +535,9 @@ public sealed class TenantMeteringContractTests
             long units)
         {
             PublishedUnits += units;
-            return TenantUsagePublicationResult.Failure;
+            return TenantUsagePublicationResult.Failed(
+                new InvalidOperationException(
+                    "Synthetic metric sink failure after publication."));
         }
     }
 
@@ -529,7 +562,9 @@ public sealed class TenantMeteringContractTests
             }
             catch (InvalidOperationException)
             {
-                return TenantUsagePublicationResult.Failure;
+                return TenantUsagePublicationResult.Failed(
+                    new InvalidOperationException(
+                        "Synthetic reentrant metric publication."));
             }
         }
     }

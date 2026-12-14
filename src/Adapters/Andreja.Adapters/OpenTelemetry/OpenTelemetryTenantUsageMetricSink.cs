@@ -1,9 +1,14 @@
+using System.Diagnostics.CodeAnalysis;
 using Andreja.Platform.Contracts.Metering;
 
 namespace Andreja.Adapters.OpenTelemetry;
 
 public sealed class OpenTelemetryTenantUsageMetricSink : ITenantUsageMetricSink
 {
+    [SuppressMessage(
+        "Design",
+        "CA1031:Do not catch general exception types",
+        Justification = "Meter listeners execute synchronously inside Counter.Add and may throw arbitrary user exceptions. The adapter must convert non-fatal listener failures into the explicit publication result contract.")]
     public TenantUsagePublicationResult RecordUnits(
         TenantMeteringDimension dimension,
         long units)
@@ -17,13 +22,23 @@ public sealed class OpenTelemetryTenantUsageMetricSink : ITenantUsageMetricSink
             throw new ArgumentOutOfRangeException(nameof(units), units, "Units must be positive.");
         }
 
-        AndrejaTelemetry.TenantUsageUnits.Add(
-            units,
-            new KeyValuePair<string, object?>(
-                "andreja.meter.dimension",
-                DimensionTag(dimension)));
-        return TenantUsagePublicationResult.Success;
+        try
+        {
+            AndrejaTelemetry.TenantUsageUnits.Add(
+                units,
+                new KeyValuePair<string, object?>(
+                    "andreja.meter.dimension",
+                    DimensionTag(dimension)));
+            return TenantUsagePublicationResult.Success;
+        }
+        catch (Exception publicationFailure) when (!IsFatal(publicationFailure))
+        {
+            return TenantUsagePublicationResult.Failed(publicationFailure);
+        }
     }
+
+    private static bool IsFatal(Exception failure) =>
+        failure is OutOfMemoryException or StackOverflowException or AccessViolationException;
 
     private static string DimensionTag(TenantMeteringDimension dimension) =>
         dimension switch

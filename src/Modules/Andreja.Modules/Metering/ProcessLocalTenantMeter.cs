@@ -74,7 +74,9 @@ public sealed class ProcessLocalTenantMeter
             var publication = metricSink.RecordUnits(dimension, units);
             if (!publication.IsSuccessful)
             {
-                throw new TenantUsagePublicationException();
+                throw publication.PublicationFailure is { } failure
+                    ? new TenantUsagePublicationException(failure)
+                    : new TenantUsagePublicationException();
             }
         }
         finally
