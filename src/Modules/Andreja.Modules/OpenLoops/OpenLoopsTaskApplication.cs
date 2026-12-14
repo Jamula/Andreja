@@ -1,4 +1,5 @@
 using Andreja.Modules.Identity;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Observability;
 using Andreja.Platform.Contracts.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
@@ -16,6 +17,8 @@ public sealed class OpenLoopsTaskApplication(
     ILocalOpenLoopsImportParser? importParser = null,
     IRecurringTaskScheduler? recurrenceScheduler = null)
 {
+    internal const int MaximumProposalCanonicalLength = 8192;
+
     private readonly IControlPlaneTelemetry telemetry =
         telemetry ?? NullControlPlaneTelemetry.Instance;
     private const long CanonicalTimestampResolutionTicks = TimeSpan.TicksPerMicrosecond;
@@ -47,10 +50,14 @@ public sealed class OpenLoopsTaskApplication(
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(skillId);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceReference);
+        var normalizedSkillId = skillId.Trim();
+        var normalizedSourceReference = sourceReference.Trim();
+        var sourceDigest = Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(normalizedSourceReference)));
         return await ProposeWithSourceAsync(
             context,
             input,
-            $"{skillId}:{sourceReference}",
+            $"{normalizedSkillId}:{sourceDigest}",
             "manual-skill",
             cancellationToken).ConfigureAwait(false);
     }
@@ -141,6 +148,13 @@ public sealed class OpenLoopsTaskApplication(
             task.RecurrenceRule,
             task.Recurrence);
         var canonical = JsonSerializer.Serialize(payload, CanonicalJson);
+        if (canonical.Length > MaximumProposalCanonicalLength)
+        {
+            throw new ArgumentException(
+                "The canonical proposal payload exceeds the supported persistence limit.",
+                nameof(input));
+        }
+
         var proposal = new Proposal(
             Guid.CreateVersion7(),
             1,
@@ -161,7 +175,7 @@ public sealed class OpenLoopsTaskApplication(
         if (!await proposalStore.TryCreateAsync(proposal, cancellationToken).ConfigureAwait(false))
         {
             telemetry.RecordProposalEvent("proposal_create_failed", "conflict");
-            throw new InvalidOperationException("The proposal could not be created.");
+            throw new ProposalPersistenceException("The proposal could not be created.");
         }
 
         telemetry.RecordProposalEvent("proposal_created", "pending");

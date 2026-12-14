@@ -1,5 +1,6 @@
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Modules.Proposals;
 using Andreja.Modules.Skills;
 using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Sharing;
@@ -10,6 +11,9 @@ namespace Andreja.Modules.ManualSkills;
 
 public static class ManualFirstPartySkills
 {
+    private const string CompleteTimestampFormat =
+        "yyyy-MM-dd'T'HH:mm:ss.FFFFFFFK";
+
     public const string CalendarCommitmentsSkillId = "calendar-commitments";
     public const string FinanceAdministrationSkillId = "finance-administration";
     public const string InterestsReadingPodcastsSkillId = "interests-reading-podcasts";
@@ -105,24 +109,36 @@ public static class ManualFirstPartySkills
         ManualSkillDefinition definition) =>
         async (invocation, context, cancellationToken) =>
         {
-            var title = invocation.Arguments["title"].GetString();
-            var sourceReference = invocation.Arguments["sourceReference"].GetString();
-            if (string.IsNullOrWhiteSpace(title)
-                || string.IsNullOrWhiteSpace(sourceReference))
+            if (context.EffectiveDisclosure != DisclosureLevel.Full)
+            {
+                return new(
+                    SkillResultStatus.Denied,
+                    null,
+                    null,
+                    new(
+                        "full-disclosure-required",
+                        "Exact proposal review requires full disclosure authorization."));
+            }
+
+            var requestedTitle = invocation.Arguments["title"].GetString();
+            var requestedSourceReference =
+                invocation.Arguments["sourceReference"].GetString();
+            if (string.IsNullOrWhiteSpace(requestedTitle)
+                || string.IsNullOrWhiteSpace(requestedSourceReference))
             {
                 return Invalid(
                     "required-input",
                     "A title and source reference are required.");
             }
 
+            var title = requestedTitle.Trim();
+            var sourceReference = requestedSourceReference.Trim();
             DateTimeOffset? dueAt = null;
             if (invocation.Arguments.TryGetValue("dueAt", out var dueAtValue)
                 && !string.IsNullOrWhiteSpace(dueAtValue.GetString()))
             {
-                if (!DateTimeOffset.TryParse(
+                if (!TryParseCompleteTimestamp(
                         dueAtValue.GetString(),
-                        System.Globalization.CultureInfo.InvariantCulture,
-                        System.Globalization.DateTimeStyles.RoundtripKind,
                         out var parsedDueAt))
                 {
                     return Invalid(
@@ -167,7 +183,17 @@ public static class ManualFirstPartySkills
                     "invalid-proposal",
                     "The proposed item is invalid.");
             }
-            catch (InvalidOperationException)
+            catch (IdentityAccessDeniedException)
+            {
+                return new(
+                    SkillResultStatus.Denied,
+                    null,
+                    null,
+                    new(
+                        "authorization-denied",
+                        "The proposal is not authorized for this tenant or principal."));
+            }
+            catch (ProposalPersistenceException)
             {
                 return new(
                     SkillResultStatus.Failed,
@@ -200,6 +226,47 @@ public static class ManualFirstPartySkills
                 null);
         };
 
+    private static bool TryParseCompleteTimestamp(
+        string? value,
+        out DateTimeOffset timestamp)
+    {
+        if (string.IsNullOrWhiteSpace(value)
+            || !HasExplicitOffset(value)
+            || !DateTimeOffset.TryParseExact(
+                value,
+                CompleteTimestampFormat,
+                System.Globalization.CultureInfo.InvariantCulture,
+                System.Globalization.DateTimeStyles.None,
+                out timestamp))
+        {
+            timestamp = default;
+            return false;
+        }
+
+        return true;
+    }
+
+    private static bool HasExplicitOffset(string value)
+    {
+        if (value.EndsWith('Z'))
+        {
+            return true;
+        }
+
+        if (value.Length < 6)
+        {
+            return false;
+        }
+
+        var offset = value.Length - 6;
+        return value[offset] is '+' or '-'
+            && char.IsAsciiDigit(value[offset + 1])
+            && char.IsAsciiDigit(value[offset + 2])
+            && value[offset + 3] == ':'
+            && char.IsAsciiDigit(value[offset + 4])
+            && char.IsAsciiDigit(value[offset + 5]);
+    }
+
     private static SkillManifest CreateManifest(ManualSkillDefinition definition) =>
         new(
             "andreja.skill-manifest.v1",
@@ -218,7 +285,7 @@ public static class ManualFirstPartySkills
                 [OpenLoopsPolicy.ProposeCapability],
                 [OpenLoopsPolicy.Purpose],
                 [OpenLoopsPolicy.TaskDataClass],
-                DisclosureLevel.Summary),
+                DisclosureLevel.Full),
             new(
                 ManifestExecutionMode.FirstPartyInProcess,
                 [definition.ToolName],
@@ -259,7 +326,7 @@ public static class ManualFirstPartySkills
                     definition.Description,
                     OpenLoopsPolicy.ProposeOperation,
                     OpenLoopsPolicy.TaskDataClass,
-                    DisclosureLevel.Summary,
+                    DisclosureLevel.Full,
                     [
                         new("title", ToolValueKind.Text, true),
                         new("details", ToolValueKind.Text, false),

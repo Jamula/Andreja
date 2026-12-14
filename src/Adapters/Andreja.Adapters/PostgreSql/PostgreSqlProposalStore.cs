@@ -1,5 +1,6 @@
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Proposals;
 using Microsoft.EntityFrameworkCore;
 using System.Security.Cryptography;
@@ -58,7 +59,7 @@ public sealed class PostgreSqlProposalStore
             await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }
-        catch (DbUpdateException)
+        catch (DbUpdateException exception)
         {
             database.ChangeTracker.Clear();
             if (await database.Proposals
@@ -68,8 +69,9 @@ public sealed class PostgreSqlProposalStore
             {
                 return false;
             }
-
-            throw;
+            throw new ProposalPersistenceException(
+                "The proposal could not be persisted.",
+                exception);
         }
     }
 

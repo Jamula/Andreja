@@ -7,6 +7,8 @@ using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Andreja.UnitTests;
@@ -40,6 +42,8 @@ public sealed class ManualFirstPartySkillTests
                 manifest.Permissions.AllowedPurposes.ToArray());
             Assert.AreEqual(OpenLoopsPolicy.ProposeOperation, tool.Operation);
             Assert.AreEqual(OpenLoopsPolicy.TaskDataClass, tool.DataClass);
+            Assert.AreEqual(DisclosureLevel.Full, manifest.Permissions.MaximumDisclosure);
+            Assert.AreEqual(DisclosureLevel.Full, tool.MaximumDisclosure);
             Assert.IsTrue(tool.InputSchema.Any(field =>
                 field.Name == "sourceReference" && field.Required));
         }
@@ -51,7 +55,7 @@ public sealed class ManualFirstPartySkillTests
         await AssertScenarioAsync(
             ManualFirstPartySkills.CalendarCommitmentsManifest,
             "Review office hours conflict",
-            "manual-calendar-note",
+            "manual-calendar-note ",
             "2026-12-15T16:00:00+00:00",
             "calendar");
     }
@@ -62,7 +66,7 @@ public sealed class ManualFirstPartySkillTests
         await AssertScenarioAsync(
             ManualFirstPartySkills.FinanceAdministrationManifest,
             "Review utility bill",
-            "manual-bill-follow-up",
+            "private://accounts/synthetic-8842",
             "2026-12-20T17:00:00+00:00",
             "finance-admin");
     }
@@ -98,25 +102,57 @@ public sealed class ManualFirstPartySkillTests
             Invocation(
                 calendar,
                 Arguments(" ", "manual-note", null)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             CancellationToken.None);
         var noSourceResult = await fixture.Host.InvokeAsync(
             Invocation(
                 calendar,
                 Arguments("Review a meeting", null, null)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             CancellationToken.None);
         var malformedDateResult = await fixture.Host.InvokeAsync(
             Invocation(
                 calendar,
                 Arguments("Review a meeting", "manual-note", "not-a-date")),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
+            CancellationToken.None);
+        var timeOnlyResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                calendar,
+                Arguments("Review a meeting", "manual-note", "09:00")),
+            SkillContext(),
+            CancellationToken.None);
+        var offsetFreeResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                calendar,
+                Arguments(
+                    "Review a meeting",
+                    "manual-note",
+                    "2026-12-15T09:00:00")),
+            SkillContext(),
             CancellationToken.None);
         var reminderWithoutTime = await fixture.Host.InvokeAsync(
             Invocation(
                 ManualFirstPartySkills.RemindersManifest,
                 Arguments("Review a reminder", "manual-reminder", null)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
+            CancellationToken.None);
+        var summaryDisclosureResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                calendar,
+                Arguments("Review a meeting", "manual-note", null),
+                requestedDisclosure: DisclosureLevel.Summary),
+            SkillContext(DisclosureLevel.Summary),
+            CancellationToken.None);
+        var oversizedNotesResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                calendar,
+                Arguments(
+                    "Review long notes",
+                    "manual-note",
+                    null,
+                    new string('\u7814', 1500))),
+            SkillContext(),
             CancellationToken.None);
 
         Assert.AreEqual(SkillResultStatus.Invalid, whitespaceTitleResult.Status);
@@ -125,26 +161,54 @@ public sealed class ManualFirstPartySkillTests
         Assert.AreEqual("missing-argument", noSourceResult.Failure?.Code);
         Assert.AreEqual(SkillResultStatus.Invalid, malformedDateResult.Status);
         Assert.AreEqual("invalid-due-date", malformedDateResult.Failure?.Code);
+        Assert.AreEqual(SkillResultStatus.Invalid, timeOnlyResult.Status);
+        Assert.AreEqual("invalid-due-date", timeOnlyResult.Failure?.Code);
+        Assert.AreEqual(SkillResultStatus.Invalid, offsetFreeResult.Status);
+        Assert.AreEqual("invalid-due-date", offsetFreeResult.Failure?.Code);
         Assert.AreEqual(SkillResultStatus.Invalid, reminderWithoutTime.Status);
         Assert.AreEqual("missing-argument", reminderWithoutTime.Failure?.Code);
+        Assert.AreEqual(SkillResultStatus.Denied, summaryDisclosureResult.Status);
+        Assert.AreEqual(
+            "full-disclosure-required",
+            summaryDisclosureResult.Failure?.Code);
+        Assert.AreEqual(SkillResultStatus.Invalid, oversizedNotesResult.Status);
+        Assert.AreEqual("invalid-proposal", oversizedNotesResult.Failure?.Code);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
     }
 
     [TestMethod]
     public async Task ManualSkillsReturnFailureWhenLocalProposalPersistenceFails()
     {
-        var fixture = CreateFixture(new RejectingProposalStore());
-        var result = await fixture.Host.InvokeAsync(
+        foreach (var proposalStore in new IProposalStore[]
+                 {
+                     new RejectingProposalStore(),
+                     new ThrowingProposalStore(),
+                 })
+        {
+            var fixture = CreateFixture(proposalStore);
+            var result = await fixture.Host.InvokeAsync(
+                Invocation(
+                    ManualFirstPartySkills.FinanceAdministrationManifest,
+                    Arguments("Review a bank statement", "manual-statement", null)),
+                SkillContext(),
+                CancellationToken.None);
+
+            Assert.AreEqual(SkillResultStatus.Failed, result.Status);
+            Assert.AreEqual("proposal-persistence-failed", result.Failure?.Code);
+            Assert.IsNull(result.Proposal);
+            Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+        }
+
+        var deniedFixture = CreateFixture(new DenyingProposalStore());
+        var deniedResult = await deniedFixture.Host.InvokeAsync(
             Invocation(
                 ManualFirstPartySkills.FinanceAdministrationManifest,
                 Arguments("Review a bank statement", "manual-statement", null)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             CancellationToken.None);
-
-        Assert.AreEqual(SkillResultStatus.Failed, result.Status);
-        Assert.AreEqual("proposal-persistence-failed", result.Failure?.Code);
-        Assert.IsNull(result.Proposal);
-        Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual(SkillResultStatus.Denied, deniedResult.Status);
+        Assert.AreEqual("authorization-denied", deniedResult.Failure?.Code);
+        Assert.IsEmpty(await deniedFixture.Application.ListAsync(deniedFixture.Context));
     }
 
     [TestMethod]
@@ -158,7 +222,7 @@ public sealed class ManualFirstPartySkillTests
             Invocation(
                 ManualFirstPartySkills.InterestsReadingPodcastsManifest,
                 Arguments("Review podcast", "manual-podcast", null)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             cancellation.Token);
 
         Assert.AreEqual(SkillResultStatus.Cancelled, result.Status);
@@ -186,7 +250,7 @@ public sealed class ManualFirstPartySkillTests
                     manifest,
                     Arguments("Review only", $"manual-{index}", null),
                     prohibitedTools[index]),
-                ExecutionContractFixture.SkillContext(),
+                SkillContext(),
                 CancellationToken.None);
             var changedOperation = Invocation(
                 manifest,
@@ -197,7 +261,7 @@ public sealed class ManualFirstPartySkillTests
                 };
             var operationResult = await fixture.Host.InvokeAsync(
                 changedOperation,
-                ExecutionContractFixture.SkillContext(),
+                SkillContext(),
                 CancellationToken.None);
 
             Assert.AreEqual(SkillResultStatus.Denied, result.Status);
@@ -220,15 +284,20 @@ public sealed class ManualFirstPartySkillTests
                     "Review an expiring reminder",
                     "manual-expiry",
                     "2026-12-14T12:00:00+00:00")),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             CancellationToken.None);
-        Assert.IsNotNull(result.Proposal);
+        if (result.Proposal is not { } proposal)
+        {
+            Assert.Fail("Expected a pending proposal.");
+            return;
+        }
+
         fixture.Time.Advance(TimeSpan.FromMinutes(11));
 
         var confirmation = await fixture.Application.ConfirmAsync(
             fixture.Context,
-            result.Proposal!.ProposalId,
-            result.Proposal.Version,
+            proposal.ProposalId,
+            proposal.Version,
             "confirm-expired-manual-proposal",
             CancellationToken.None);
 
@@ -247,23 +316,41 @@ public sealed class ManualFirstPartySkillTests
         var fixture = CreateFixture();
         var result = await fixture.Host.InvokeAsync(
             Invocation(manifest, Arguments(title, sourceReference, dueAt)),
-            ExecutionContractFixture.SkillContext(),
+            SkillContext(),
             CancellationToken.None);
 
         Assert.AreEqual(SkillResultStatus.Proposed, result.Status);
-        Assert.IsNotNull(result.Proposal);
-        Assert.IsNotNull(result.Output);
-        Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
-        Assert.AreEqual("manual-skill", result.Proposal.Source.Kind);
-        Assert.AreEqual(
-            $"{manifest.SkillId}:{sourceReference}",
-            result.Proposal.Source.Reference);
-        Assert.AreEqual(ProposalState.Pending, result.Proposal.State);
+        if (result.Proposal is not { } proposal)
+        {
+            Assert.Fail("Expected a pending proposal.");
+            return;
+        }
+        if (result.Output is not { } output)
+        {
+            Assert.Fail("Expected an accessible proposal output.");
+            return;
+        }
 
-        var output = result.Output.Value;
+        var normalizedSourceReference = sourceReference.Trim();
+        var storedSourceReference = StoredSourceReference(
+            manifest.SkillId,
+            normalizedSourceReference);
+        Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+        Assert.AreEqual("manual-skill", proposal.Source.Kind);
+        Assert.AreEqual(
+            storedSourceReference,
+            proposal.Source.Reference);
+        Assert.AreEqual(ProposalState.Pending, proposal.State);
+        Assert.DoesNotContain(
+            normalizedSourceReference,
+            proposal.Diff.AfterCanonical,
+            StringComparison.Ordinal);
         Assert.AreEqual(
             manifest.SkillId,
             output.GetProperty("skillId").GetString());
+        Assert.AreEqual(
+            normalizedSourceReference,
+            output.GetProperty("sourceReference").GetString());
         Assert.AreEqual(
             true,
             output.GetProperty("requiresConfirmation").GetBoolean());
@@ -282,8 +369,8 @@ public sealed class ManualFirstPartySkillTests
 
         var confirmation = await fixture.Application.ConfirmAsync(
             fixture.Context,
-            result.Proposal.ProposalId,
-            result.Proposal.Version,
+            proposal.ProposalId,
+            proposal.Version,
             $"confirm-{manifest.SkillId}",
             CancellationToken.None);
         Assert.IsNotNull(confirmation.Task);
@@ -291,7 +378,7 @@ public sealed class ManualFirstPartySkillTests
         Assert.AreEqual(ProposalTransitionOutcome.Applied, confirmation.Outcome);
         Assert.AreEqual("manual-skill", task.SourceKind);
         Assert.AreEqual(
-            $"{manifest.SkillId}:{sourceReference}",
+            storedSourceReference,
             task.SourceReference);
         CollectionAssert.AreEquivalent(
             new[] { "manual", expectedTag },
@@ -310,15 +397,30 @@ public sealed class ManualFirstPartySkillTests
             CancellationToken.None);
         Assert.AreEqual(TaskMutationOutcome.Applied, deletion.Outcome);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+        Assert.IsTrue(
+            fixture.TaskStore.AuditEntries.All(entry =>
+                !entry.SourceReference.Contains(
+                    normalizedSourceReference,
+                    StringComparison.Ordinal)));
+        if (fixture.ProposalStore is InMemoryProposalStore proposalStore)
+        {
+            Assert.IsTrue(
+                proposalStore.AuditEntries.All(entry =>
+                    !entry.SourceReference.Contains(
+                        normalizedSourceReference,
+                        StringComparison.Ordinal)));
+        }
     }
 
     private static TestFixture CreateFixture(IProposalStore? proposalStore = null)
     {
         var time = new MutableTimeProvider(Now);
         var taskStore = new InMemoryOpenLoopsTaskStore();
+        var selectedProposalStore =
+            proposalStore ?? new InMemoryProposalStore();
         var application = new OpenLoopsTaskApplication(
             taskStore,
-            proposalStore ?? new InMemoryProposalStore(),
+            selectedProposalStore,
             time);
         return new(
             application,
@@ -328,13 +430,16 @@ public sealed class ManualFirstPartySkillTests
                 new(ExecutionContractFixture.AppUserId),
                 new(ExecutionContractFixture.PrincipalId),
                 OpenLoopsPolicy.Purpose),
-            time);
+            time,
+            taskStore,
+            selectedProposalStore);
     }
 
     private static SkillInvocation Invocation(
         SkillManifest manifest,
         IReadOnlyDictionary<string, JsonElement> arguments,
-        string? toolName = null)
+        string? toolName = null,
+        DisclosureLevel requestedDisclosure = DisclosureLevel.Full)
     {
         var tool = Assert.ContainsSingle(manifest.Tools);
         var context = ExecutionContractFixture.SkillContext();
@@ -348,7 +453,7 @@ public sealed class ManualFirstPartySkillTests
             context.Purpose,
             tool.Operation,
             tool.DataClass,
-            DisclosureLevel.Summary,
+            requestedDisclosure,
             OpenLoopsPolicy.ResourceReference,
             arguments,
             InMemorySkillHost.ComputeManifestDigest(manifest));
@@ -357,13 +462,13 @@ public sealed class ManualFirstPartySkillTests
     private static Dictionary<string, JsonElement> Arguments(
         string title,
         string? sourceReference,
-        string? dueAt)
+        string? dueAt,
+        string? details = "Synthetic local review content only.")
     {
         var arguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
         {
             ["title"] = JsonSerializer.SerializeToElement(title),
-            ["details"] = JsonSerializer.SerializeToElement(
-                "Synthetic local review content only."),
+            ["details"] = JsonSerializer.SerializeToElement(details),
         };
         if (sourceReference is not null)
         {
@@ -378,11 +483,52 @@ public sealed class ManualFirstPartySkillTests
         return arguments;
     }
 
+    private static SkillExecutionContext SkillContext(
+        DisclosureLevel disclosure = DisclosureLevel.Full)
+    {
+        var context = ExecutionContractFixture.SkillContext();
+        if (disclosure == DisclosureLevel.Summary)
+        {
+            return context;
+        }
+
+        var authorization = context.Authorization;
+        return context with
+        {
+            Authorization = authorization with
+            {
+                UserPolicy = authorization.UserPolicy with
+                {
+                    MaximumDisclosure = DisclosureLevel.Full,
+                },
+                Grant = authorization.Grant with
+                {
+                    MaximumDisclosure = DisclosureLevel.Full,
+                },
+                Consent = authorization.Consent with
+                {
+                    Terms = authorization.Consent.Terms with
+                    {
+                        MaximumDisclosure = DisclosureLevel.Full,
+                    },
+                },
+            },
+        };
+    }
+
+    private static string StoredSourceReference(
+        string skillId,
+        string sourceReference) =>
+        $"{skillId}:{Convert.ToHexString(
+            SHA256.HashData(Encoding.UTF8.GetBytes(sourceReference)))}";
+
     private sealed record TestFixture(
         OpenLoopsTaskApplication Application,
         ISkillHost Host,
         TenantPrincipalContext Context,
-        MutableTimeProvider Time);
+        MutableTimeProvider Time,
+        InMemoryOpenLoopsTaskStore TaskStore,
+        IProposalStore ProposalStore);
 
     private sealed class MutableTimeProvider(DateTimeOffset now) : TimeProvider
     {
@@ -420,6 +566,70 @@ public sealed class ManualFirstPartySkillTests
             return ValueTask.FromResult(
                 new ProposalTransitionResult(
                     ProposalTransitionOutcome.NotFound,
+                    null));
+        }
+    }
+
+    private sealed class ThrowingProposalStore : IProposalStore
+    {
+        public ValueTask<bool> TryCreateAsync(
+            Proposal proposal,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new ProposalPersistenceException(
+                "Synthetic proposal persistence failure.");
+        }
+
+        public ValueTask<Proposal?> GetAsync(
+            Guid tenantId,
+            Guid proposalId,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<Proposal?>(null);
+        }
+
+        public ValueTask<ProposalTransitionResult> TryTransitionAsync(
+            ProposalTransitionRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(
+                new ProposalTransitionResult(
+                    ProposalTransitionOutcome.NotFound,
+                    null));
+        }
+    }
+
+    private sealed class DenyingProposalStore : IProposalStore
+    {
+        public ValueTask<bool> TryCreateAsync(
+            Proposal proposal,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            throw new IdentityAccessDeniedException(
+                "Synthetic inactive tenant membership.");
+        }
+
+        public ValueTask<Proposal?> GetAsync(
+            Guid tenantId,
+            Guid proposalId,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult<Proposal?>(null);
+        }
+
+        public ValueTask<ProposalTransitionResult> TryTransitionAsync(
+            ProposalTransitionRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(
+                new ProposalTransitionResult(
+                    ProposalTransitionOutcome.Denied,
                     null));
         }
     }
