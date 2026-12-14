@@ -1,7 +1,9 @@
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Proposals;
 using Microsoft.EntityFrameworkCore;
+using System.Data.Common;
 using System.Security.Cryptography;
 using System.Text;
 
@@ -13,11 +15,12 @@ public sealed class PostgreSqlProposalStore
     private readonly AndrejaIdentityDbContext database;
     private readonly ITenantPrincipalContextAccessor contextAccessor;
     private readonly IProposalConfirmationFaultInjector? faultInjector;
+    private readonly IProposalCreationFaultInjector? creationFaultInjector;
 
     public PostgreSqlProposalStore(
         AndrejaIdentityDbContext database,
         ITenantPrincipalContextAccessor contextAccessor)
-        : this(database, contextAccessor, null)
+        : this(database, contextAccessor, null, null)
     {
     }
 
@@ -25,10 +28,20 @@ public sealed class PostgreSqlProposalStore
         AndrejaIdentityDbContext database,
         ITenantPrincipalContextAccessor contextAccessor,
         IProposalConfirmationFaultInjector? faultInjector)
+        : this(database, contextAccessor, faultInjector, null)
+    {
+    }
+
+    internal PostgreSqlProposalStore(
+        AndrejaIdentityDbContext database,
+        ITenantPrincipalContextAccessor contextAccessor,
+        IProposalConfirmationFaultInjector? faultInjector,
+        IProposalCreationFaultInjector? creationFaultInjector)
     {
         this.database = database;
         this.contextAccessor = contextAccessor;
         this.faultInjector = faultInjector;
+        this.creationFaultInjector = creationFaultInjector;
     }
 
     public async ValueTask<bool> TryCreateAsync(
@@ -44,32 +57,223 @@ public sealed class PostgreSqlProposalStore
             throw new ArgumentException("The proposal is invalid.", nameof(proposal));
         }
 
-        var context = RequireCurrent(proposal.TenantId, proposal.ActorId, proposal.Purpose);
-        if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
-        {
-            throw new IdentityAccessDeniedException(
-                "The proposal actor is not an active tenant membership.");
-        }
-
-        ValidateOperation(proposal, context);
-        database.Proposals.Add(ProposalRecord.FromDomain(proposal, context.AppUserId));
         try
         {
-            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
-            return true;
-        }
-        catch (DbUpdateException)
-        {
-            database.ChangeTracker.Clear();
+            if (creationFaultInjector is not null)
+            {
+                await creationFaultInjector.OnCheckpointAsync(
+                    ProposalCreationCheckpoint.BeforeActorBindingRead,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            var context = RequireCurrent(proposal.TenantId, proposal.ActorId, proposal.Purpose);
+            if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IdentityAccessDeniedException(
+                    "The proposal actor is not an active tenant membership.");
+            }
+
+            ValidateOperation(proposal, context);
             if (await database.Proposals
                     .AsNoTracking()
-                    .AnyAsync(candidate => candidate.Id == proposal.ProposalId, cancellationToken)
+                    .AnyAsync(
+                        candidate => candidate.Id == proposal.ProposalId,
+                        cancellationToken)
                     .ConfigureAwait(false))
             {
                 return false;
             }
 
+            database.Proposals.Add(ProposalRecord.FromDomain(proposal, context.AppUserId));
+            if (creationFaultInjector is not null)
+            {
+                await creationFaultInjector.OnCheckpointAsync(
+                    ProposalCreationCheckpoint.BeforeWrite,
+                    cancellationToken).ConfigureAwait(false);
+            }
+
+            try
+            {
+                await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            catch (DbUpdateException exception)
+            {
+                database.ChangeTracker.Clear();
+                if (await database.Proposals
+                        .AsNoTracking()
+                        .AnyAsync(
+                            candidate => candidate.Id == proposal.ProposalId,
+                            cancellationToken)
+                        .ConfigureAwait(false))
+                {
+                    return false;
+                }
+
+                throw new ProposalPersistenceException(
+                    "The proposal could not be persisted.",
+                    exception);
+            }
+        }
+        catch (OperationCanceledException)
+        {
             throw;
+        }
+        catch (IdentityAccessDeniedException)
+        {
+            throw;
+        }
+        catch (ProposalPersistenceException)
+        {
+            throw;
+        }
+        catch (DbUpdateException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The proposal could not be persisted.",
+                exception);
+        }
+        catch (DbException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The proposal could not be persisted.",
+                exception);
+        }
+    }
+
+    public async ValueTask PurgeTaskContentAsync(
+        Guid tenantId,
+        Guid actorId,
+        string resourceReference,
+        CancellationToken cancellationToken)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceReference);
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var context = RequireCurrent(tenantId, actorId, OpenLoopsPolicy.Purpose);
+            if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IdentityAccessDeniedException(
+                    "The proposal actor is not an active tenant membership.");
+            }
+
+            var proposals = await database.Proposals
+                .Where(proposal =>
+                    proposal.TenantId == context.TenantId
+                    && proposal.ActorId == context.PrincipalId
+                    && proposal.State == ProposalState.Confirmed
+                    && proposal.Operation == "open-loops.create-task"
+                    && proposal.ResourceReference == resourceReference)
+                .ToArrayAsync(cancellationToken)
+                .ConfigureAwait(false);
+            if (proposals.Length == 0)
+            {
+                return;
+            }
+
+            foreach (var proposal in proposals)
+            {
+                proposal.DetachTask();
+                proposal.RedactTaskContent();
+            }
+
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (IdentityAccessDeniedException)
+        {
+            throw;
+        }
+        catch (ProposalPersistenceException)
+        {
+            throw;
+        }
+        catch (DbUpdateException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The proposal content could not be purged.",
+                exception);
+        }
+        catch (DbException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The proposal content could not be purged.",
+                exception);
+        }
+    }
+
+    public async ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+        Guid tenantId,
+        Guid actorId,
+        Guid proposalId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var context = RequireCurrent(tenantId, actorId, OpenLoopsPolicy.Purpose);
+            if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IdentityAccessDeniedException(
+                    "The proposal actor is not an active tenant membership.");
+            }
+
+            var proposal = await database.Proposals
+                .SingleOrDefaultAsync(
+                    candidate =>
+                        candidate.Id == proposalId
+                        && candidate.TenantId == context.TenantId
+                        && candidate.ActorId == context.PrincipalId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (proposal is null
+                || proposal.State == ProposalState.Confirmed
+                || !string.Equals(
+                    proposal.SourceKind,
+                    "manual-skill",
+                    StringComparison.Ordinal)
+                || ProposalRedaction.IsRedacted(proposal.ToDomain()))
+            {
+                return false;
+            }
+
+            proposal.CancelAndRedactTaskContent();
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (IdentityAccessDeniedException)
+        {
+            throw;
+        }
+        catch (ProposalPersistenceException)
+        {
+            throw;
+        }
+        catch (DbUpdateException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The unconfirmed proposal could not be purged.",
+                exception);
+        }
+        catch (DbException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The unconfirmed proposal could not be purged.",
+                exception);
         }
     }
 
@@ -143,7 +347,10 @@ public sealed class PostgreSqlProposalStore
         }
 
         var domain = proposal.ToDomain();
-        return CanAccessOperation(current, domain) ? domain : null;
+        return !ProposalRedaction.IsRedacted(domain)
+               && CanAccessOperation(current, domain)
+            ? domain
+            : null;
     }
 
     public async ValueTask<ProposalTransitionResult> TryTransitionAsync(
@@ -421,7 +628,7 @@ public sealed class PostgreSqlProposalStore
 
         if (!string.Equals(receipt.Intent, intent, StringComparison.Ordinal))
         {
-            return new(ProposalTransitionOutcome.Conflict, proposal?.ToDomain());
+            return new(ProposalTransitionOutcome.Conflict, null);
         }
 
         return new(
@@ -464,7 +671,7 @@ public sealed class PostgreSqlProposalStore
 
         if (!string.Equals(receipt.Intent, intent, StringComparison.Ordinal))
         {
-            return new(ProposalTransitionOutcome.Conflict, task, proposal?.ToDomain());
+            return new(ProposalTransitionOutcome.Conflict, null, null);
         }
 
         return new(
@@ -483,7 +690,8 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(
                 candidate =>
-                    candidate.ActorId == context.PrincipalId
+                    candidate.TenantId == context.TenantId
+                    && candidate.ActorId == context.PrincipalId
                     && candidate.IdempotencyKey == idempotencyKey,
                 cancellationToken);
 

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Andreja.Api.Contracts.OpenLoops;
@@ -145,6 +146,13 @@ public sealed record TaskProposalDto(
     string SourceReference,
     DateTimeOffset ExpiresAt,
     ProposalPolicyDto Policy);
+
+public sealed record ManualSkillProposalRequest(
+    IReadOnlyDictionary<string, JsonElement> Arguments);
+
+public sealed record ManualSkillProposalResponse(
+    TaskProposalDto Proposal,
+    JsonElement Review);
 
 public sealed record AssistantTaskResponse(
     TaskProposalDto? Proposal,

@@ -6,6 +6,7 @@ using Andreja.Adapters.PostgreSql;
 using Andreja.AppHost.Hosting;
 using Andreja.Modules.Assistant;
 using Andreja.Modules.Identity;
+using Andreja.Modules.ManualSkills;
 using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Assistant;
@@ -151,6 +152,7 @@ public static class OpenLoopsServiceCollectionExtensions
             provider => OpenLoopsSkill.CreateHost(
                 provider.GetRequiredService<OpenLoopsTaskApplication>(),
                 provider.GetRequiredService<IControlPlaneTelemetry>()));
+        services.AddScoped<ManualSkillProposalService>();
         if (openLoops.AssistantProvider == "openai-compatible")
         {
             services.AddSingleton(provider =>

@@ -92,4 +92,19 @@ internal sealed class ProposalRecord
     }
 
     public void DetachTask() => ActiveTaskId = null;
+
+    public void RedactTaskContent()
+    {
+        var redacted = ProposalRedaction.Apply(ToDomain());
+        CanonicalPayload = redacted.Operation.CanonicalPayload;
+        PayloadDigest = redacted.Operation.PayloadDigest;
+        BeforeCanonical = redacted.Diff.BeforeCanonical;
+        AfterCanonical = redacted.Diff.AfterCanonical;
+    }
+
+    public void CancelAndRedactTaskContent()
+    {
+        Transition(ProposalAction.Cancel);
+        RedactTaskContent();
+    }
 }

@@ -1,4 +1,5 @@
 using Andreja.Modules.Identity;
+using Andreja.Modules.ManualSkills;
 using Andreja.Platform.Contracts.Assistant;
 using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Observability;
@@ -164,6 +165,7 @@ public static class OpenLoopsSkill
                     return new(SkillResultStatus.Proposed, null, proposal, null);
                 },
             });
+        ManualFirstPartySkills.Register(host, application);
         return host;
     }
 

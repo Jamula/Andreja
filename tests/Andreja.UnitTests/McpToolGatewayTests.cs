@@ -447,6 +447,20 @@ public sealed class McpToolGatewayTests
             ProposalTransitionRequest request,
             CancellationToken cancellationToken) =>
             throw new NotSupportedException();
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class RecordingAuditSink : IExecutionAuditSink

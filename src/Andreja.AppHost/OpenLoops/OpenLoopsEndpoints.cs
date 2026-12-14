@@ -1,10 +1,13 @@
 using Andreja.Api.Contracts.OpenLoops;
 using Andreja.Modules.Identity;
+using Andreja.Modules.ManualSkills;
 using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
+using Andreja.Platform.Contracts.Skills;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.Options;
 using Andreja.Platform.Contracts.Assistant;
+using System.Text.Json;
 
 namespace Andreja.AppHost.OpenLoops;
 
@@ -130,6 +133,86 @@ public static class OpenLoopsEndpoints
             }
 
             return Results.Empty;
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/skills/{skillId}/proposals", async (
+            string skillId,
+            ManualSkillProposalRequest request,
+            HttpContext httpContext,
+            ManualSkillProposalService service,
+            CancellationToken cancellationToken) =>
+        {
+            if (request?.Arguments is null)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-request",
+                    "Manual skill arguments are required."));
+            }
+
+            var result = await service.ProposeAsync(
+                TaskRequestContext.Require(httpContext),
+                skillId,
+                request.Arguments,
+                cancellationToken);
+            if (result.Status == SkillResultStatus.Proposed
+                && result.Proposal is not null
+                && result.Output is JsonElement review)
+            {
+                return Results.Ok(new ManualSkillProposalResponse(
+                    ToDto(result.Proposal),
+                    review));
+            }
+
+            return result.Failure?.Code switch
+            {
+                "skill-not-declared" => Results.NotFound(new ApiErrorDto(
+                    "skill-not-declared",
+                    "The requested manual skill is not registered.")),
+                _ when result.Status == SkillResultStatus.Invalid => Results.BadRequest(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "invalid-request",
+                        result.Failure?.Message ?? "The manual skill request is invalid.")),
+                _ when result.Status == SkillResultStatus.Denied => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "manual-skill-denied",
+                        result.Failure?.Message
+                        ?? "The manual skill request is not authorized."),
+                    statusCode: StatusCodes.Status403Forbidden),
+                _ when result.Status == SkillResultStatus.Failed => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "manual-skill-failed",
+                        result.Failure?.Message
+                        ?? "The manual skill request could not be completed."),
+                    statusCode: StatusCodes.Status503ServiceUnavailable),
+                _ when result.Status == SkillResultStatus.Cancelled => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "cancelled",
+                        result.Failure?.Message
+                        ?? "The manual skill request was cancelled."),
+                    statusCode: StatusCodes.Status408RequestTimeout),
+                _ => Results.Json(
+                    new ApiErrorDto(
+                        "manual-skill-failed",
+                        "The manual skill request could not be completed."),
+                    statusCode: StatusCodes.Status500InternalServerError),
+            };
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapDelete("/skills/manual-proposals/{proposalId:guid}", async (
+            Guid proposalId,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var deleted = await application.DeleteManualProposalAsync(
+                TaskRequestContext.Require(httpContext),
+                proposalId,
+                cancellationToken);
+            return deleted
+                ? Results.NoContent()
+                : Results.NotFound(new ApiErrorDto(
+                    "manual-proposal-not-found",
+                    "The unconfirmed manual proposal was not found or cannot be deleted."));
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPost("/imports/local", async (
