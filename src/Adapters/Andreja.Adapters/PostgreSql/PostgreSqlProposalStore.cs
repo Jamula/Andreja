@@ -210,6 +210,73 @@ public sealed class PostgreSqlProposalStore
         }
     }
 
+    public async ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+        Guid tenantId,
+        Guid actorId,
+        Guid proposalId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        try
+        {
+            var context = RequireCurrent(tenantId, actorId, OpenLoopsPolicy.Purpose);
+            if (!await HasActorBindingAsync(context, cancellationToken).ConfigureAwait(false))
+            {
+                throw new IdentityAccessDeniedException(
+                    "The proposal actor is not an active tenant membership.");
+            }
+
+            var proposal = await database.Proposals
+                .SingleOrDefaultAsync(
+                    candidate =>
+                        candidate.Id == proposalId
+                        && candidate.TenantId == context.TenantId
+                        && candidate.ActorId == context.PrincipalId,
+                    cancellationToken)
+                .ConfigureAwait(false);
+            if (proposal is null
+                || proposal.State == ProposalState.Confirmed
+                || !string.Equals(
+                    proposal.SourceKind,
+                    "manual-skill",
+                    StringComparison.Ordinal)
+                || ProposalRedaction.IsRedacted(proposal.ToDomain()))
+            {
+                return false;
+            }
+
+            proposal.RedactTaskContent();
+            await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
+            return true;
+        }
+        catch (OperationCanceledException)
+        {
+            throw;
+        }
+        catch (IdentityAccessDeniedException)
+        {
+            throw;
+        }
+        catch (ProposalPersistenceException)
+        {
+            throw;
+        }
+        catch (DbUpdateException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The unconfirmed proposal could not be purged.",
+                exception);
+        }
+        catch (DbException exception)
+        {
+            database.ChangeTracker.Clear();
+            throw new ProposalPersistenceException(
+                "The unconfirmed proposal could not be purged.",
+                exception);
+        }
+    }
+
     private static void ValidateOperation(
         Proposal proposal,
         TenantPrincipalContext context)

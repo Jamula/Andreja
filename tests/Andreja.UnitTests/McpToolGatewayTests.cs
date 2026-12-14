@@ -454,6 +454,13 @@ public sealed class McpToolGatewayTests
             string resourceReference,
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class RecordingAuditSink : IExecutionAuditSink

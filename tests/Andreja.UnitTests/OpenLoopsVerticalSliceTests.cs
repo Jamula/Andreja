@@ -1507,6 +1507,13 @@ public sealed class OpenLoopsVerticalSliceTests
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
 
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
         public Task<ProposalConfirmationResult> ConfirmAsync(
             TenantPrincipalContext context,
             Guid proposalId,
@@ -1553,6 +1560,13 @@ public sealed class OpenLoopsVerticalSliceTests
             string resourceReference,
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class FixedImportParser(

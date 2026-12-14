@@ -571,6 +571,56 @@ public sealed class OpenLoopsApiIntegrationTests
         Assert.ContainsSingle(await client.GetFromJsonAsync<TaskDto[]>(
             $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
 
+        foreach (var invalidManualBody in new[] { "{}", """{"arguments":null}""" })
+        {
+            using var invalidManual = new HttpRequestMessage(
+                HttpMethod.Post,
+                $"{OpenLoopsApi.RoutePrefix}/skills/reminders/proposals")
+            {
+                Content = new StringContent(
+                    invalidManualBody,
+                    System.Text.Encoding.UTF8,
+                    "application/json"),
+            };
+            invalidManual.Headers.Add(
+                OpenLoopsApi.AntiforgeryHeader,
+                token.Token);
+            using var invalidManualResponse = await client.SendAsync(invalidManual);
+            Assert.AreEqual(
+                HttpStatusCode.BadRequest,
+                invalidManualResponse.StatusCode);
+            var invalidManualError = Assert.IsInstanceOfType<ApiErrorDto>(
+                await invalidManualResponse.Content.ReadFromJsonAsync<ApiErrorDto>());
+            Assert.AreEqual("invalid-request", invalidManualError.Code);
+        }
+
+        using var pendingManual = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/skills/interests-reading-podcasts/proposals")
+        {
+            Content = JsonContent.Create(new ManualSkillProposalRequest(
+                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+                {
+                    ["title"] = JsonSerializer.SerializeToElement(
+                        "Discard local queue item"),
+                    ["sourceReference"] = JsonSerializer.SerializeToElement(
+                        "manual-api-pending"),
+                })),
+        };
+        pendingManual.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var pendingManualResponse = await client.SendAsync(pendingManual);
+        pendingManualResponse.EnsureSuccessStatusCode();
+        var pendingManualProposal = Assert.IsInstanceOfType<ManualSkillProposalResponse>(
+            await pendingManualResponse.Content
+                .ReadFromJsonAsync<ManualSkillProposalResponse>());
+        using var discardManual = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"{OpenLoopsApi.RoutePrefix}/skills/manual-proposals/"
+            + pendingManualProposal.Proposal.Id);
+        discardManual.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var discardedManualResponse = await client.SendAsync(discardManual);
+        Assert.AreEqual(HttpStatusCode.NoContent, discardedManualResponse.StatusCode);
+
         using var manualSkill = new HttpRequestMessage(
             HttpMethod.Post,
             $"{OpenLoopsApi.RoutePrefix}/skills/reminders/proposals")

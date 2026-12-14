@@ -205,6 +205,45 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         return ValueTask.CompletedTask;
     }
 
+    public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+        Guid tenantId,
+        Guid actorId,
+        Guid proposalId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (!proposals.TryGetValue(proposalId, out var proposal)
+                || proposal.TenantId != tenantId
+                || proposal.ActorId != actorId
+                || proposal.State == ProposalState.Confirmed
+                || !string.Equals(
+                    proposal.Source.Kind,
+                    "manual-skill",
+                    StringComparison.Ordinal)
+                || ProposalRedaction.IsRedacted(proposal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            var redacted = ProposalRedaction.Apply(proposal);
+            proposals[proposalId] = redacted;
+            foreach (var receipt in receipts
+                         .Where(pair => pair.Value.Request.ProposalId == proposalId)
+                         .ToArray())
+            {
+                var result = receipt.Value.Result;
+                receipts[receipt.Key] = receipt.Value with
+                {
+                    Result = result with { Proposal = redacted },
+                };
+            }
+
+            return ValueTask.FromResult(true);
+        }
+    }
+
     public ValueTask AppendAsync(
         ProposalAuditEntry entry,
         CancellationToken cancellationToken)

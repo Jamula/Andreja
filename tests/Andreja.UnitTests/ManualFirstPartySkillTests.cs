@@ -127,6 +127,29 @@ public sealed class ManualFirstPartySkillTests
     public async Task ManualTaskDeletionPurgesOnlyTargetProposalAndKeepsReplayTombstone()
     {
         var fixture = CreateFixture();
+        var pendingResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.InterestsReadingPodcastsManifest,
+                Arguments(
+                    "Discard pending item",
+                    "manual-pending-item",
+                    null)),
+            SkillContext(),
+            CancellationToken.None);
+        if (pendingResult.Proposal is not { } pendingProposal)
+        {
+            Assert.Fail("Expected a pending manual proposal.");
+            return;
+        }
+        Assert.IsTrue(await fixture.Application.DeleteManualProposalAsync(
+            fixture.Context,
+            pendingProposal.ProposalId,
+            CancellationToken.None));
+        Assert.IsNull(await fixture.Application.GetProposalAsync(
+            fixture.Context,
+            pendingProposal.ProposalId,
+            CancellationToken.None));
+
         var targetResult = await fixture.Host.InvokeAsync(
             Invocation(
                 ManualFirstPartySkills.CalendarCommitmentsManifest,
@@ -150,6 +173,10 @@ public sealed class ManualFirstPartySkillTests
             confirmationKey,
             CancellationToken.None);
         var targetTask = Assert.IsInstanceOfType<OpenLoopTask>(confirmation.Task);
+        Assert.IsFalse(await fixture.Application.DeleteManualProposalAsync(
+            fixture.Context,
+            targetProposal.ProposalId,
+            CancellationToken.None));
         var otherOperation = await CreateConfirmedProposalAsync(
             fixture,
             fixture.Context.PrincipalId.Value,
@@ -491,7 +518,7 @@ public sealed class ManualFirstPartySkillTests
             output.GetProperty("externalActionBoundary").GetString()!,
             StringComparison.Ordinal);
         Assert.Contains(
-            "removes its associated proposal content",
+            "replaces its proposal content with a tombstone",
             output.GetProperty("persistenceBoundary").GetString()!,
             StringComparison.Ordinal);
 
@@ -744,6 +771,13 @@ public sealed class ManualFirstPartySkillTests
             string resourceReference,
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class ThrowingProposalStore : IProposalStore
@@ -783,6 +817,13 @@ public sealed class ManualFirstPartySkillTests
             string resourceReference,
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 
     private sealed class DenyingProposalStore : IProposalStore
@@ -822,5 +863,12 @@ public sealed class ManualFirstPartySkillTests
             string resourceReference,
             CancellationToken cancellationToken) =>
             ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
     }
 }

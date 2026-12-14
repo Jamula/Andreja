@@ -1232,6 +1232,17 @@ public sealed class PostgreSqlIdentityTests
                 proposal.Operation.CanonicalPayload,
                 persisted.Operation.CanonicalPayload);
             Assert.AreEqual(proposal.Operation.PayloadDigest, persisted.Operation.PayloadDigest);
+            var discarded = await application.ProposeManualSkillAsync(
+                context,
+                new("Discard pending manual item", "Sensitive pending notes.", null),
+                "finance-administration",
+                "manual-pending-item");
+            Assert.IsTrue(await application.DeleteManualProposalAsync(
+                context,
+                discarded.ProposalId));
+            Assert.IsNull(await application.GetProposalAsync(
+                context,
+                discarded.ProposalId));
             applied = await application.ConfirmAsync(
                 context,
                 proposal.ProposalId,

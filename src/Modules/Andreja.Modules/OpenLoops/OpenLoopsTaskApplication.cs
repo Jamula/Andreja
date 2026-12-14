@@ -591,6 +591,19 @@ public sealed class OpenLoopsTaskApplication(
         return result;
     }
 
+    public async Task<bool> DeleteManualProposalAsync(
+        TenantPrincipalContext context,
+        Guid proposalId,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        return await proposalStore.PurgeUnconfirmedManualProposalAsync(
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            proposalId,
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<TaskExport> ExportAsync(
         TenantPrincipalContext context,
         CancellationToken cancellationToken = default)

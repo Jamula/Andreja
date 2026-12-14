@@ -142,6 +142,13 @@ public static class OpenLoopsEndpoints
             ManualSkillProposalService service,
             CancellationToken cancellationToken) =>
         {
+            if (request?.Arguments is null)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-request",
+                    "Manual skill arguments are required."));
+            }
+
             var result = await service.ProposeAsync(
                 TaskRequestContext.Require(httpContext),
                 skillId,
@@ -165,11 +172,47 @@ public static class OpenLoopsEndpoints
                     new ApiErrorDto(
                         result.Failure?.Code ?? "invalid-request",
                         result.Failure?.Message ?? "The manual skill request is invalid.")),
-                _ when result.Status == SkillResultStatus.Denied => Results.StatusCode(403),
-                _ when result.Status == SkillResultStatus.Failed => Results.StatusCode(503),
-                _ when result.Status == SkillResultStatus.Cancelled => Results.StatusCode(408),
-                _ => Results.StatusCode(500),
+                _ when result.Status == SkillResultStatus.Denied => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "manual-skill-denied",
+                        result.Failure?.Message
+                        ?? "The manual skill request is not authorized."),
+                    statusCode: StatusCodes.Status403Forbidden),
+                _ when result.Status == SkillResultStatus.Failed => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "manual-skill-failed",
+                        result.Failure?.Message
+                        ?? "The manual skill request could not be completed."),
+                    statusCode: StatusCodes.Status503ServiceUnavailable),
+                _ when result.Status == SkillResultStatus.Cancelled => Results.Json(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "cancelled",
+                        result.Failure?.Message
+                        ?? "The manual skill request was cancelled."),
+                    statusCode: StatusCodes.Status408RequestTimeout),
+                _ => Results.Json(
+                    new ApiErrorDto(
+                        "manual-skill-failed",
+                        "The manual skill request could not be completed."),
+                    statusCode: StatusCodes.Status500InternalServerError),
             };
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapDelete("/skills/manual-proposals/{proposalId:guid}", async (
+            Guid proposalId,
+            HttpContext httpContext,
+            OpenLoopsTaskApplication application,
+            CancellationToken cancellationToken) =>
+        {
+            var deleted = await application.DeleteManualProposalAsync(
+                TaskRequestContext.Require(httpContext),
+                proposalId,
+                cancellationToken);
+            return deleted
+                ? Results.NoContent()
+                : Results.NotFound(new ApiErrorDto(
+                    "manual-proposal-not-found",
+                    "The unconfirmed manual proposal was not found or cannot be deleted."));
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPost("/imports/local", async (

@@ -231,7 +231,7 @@ public static class ManualFirstPartySkills
                 sourceReference,
                 summary,
                 true,
-                "Pending proposals expire in the Open Loops proposal store. Deleting a confirmed task removes its associated proposal content; confirmed tasks also use tenant/principal-scoped export controls.",
+                "Owners can delete unconfirmed manual proposals before they expire. Deleting a confirmed task replaces its proposal content with a tombstone; confirmed tasks also use tenant/principal-scoped export controls.",
                 "No provider call, connector, account activation, money movement, publication, notification, or external action is performed.");
             return new(
                 SkillResultStatus.Proposed,
@@ -310,7 +310,7 @@ public static class ManualFirstPartySkills
             new(
                 ManifestField.NotApplicable<string>(
                     "This proposal-only skill has no skill-specific settings schema."),
-                "The skill retains no independent content. Pending proposals expire and confirmed tasks use Open Loops persistence, export, and deletion controls.",
+                "The skill retains no independent content. Owners can delete pending manual proposals, pending proposals expire, and confirmed task deletion redacts the proposal through a content-free tombstone.",
                 ManifestField.NotApplicable<string>(
                     "First-party in-process resource limits are enforced by the application host.")),
             new(
