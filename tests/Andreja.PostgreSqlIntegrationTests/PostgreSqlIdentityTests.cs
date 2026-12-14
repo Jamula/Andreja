@@ -3,6 +3,7 @@ using Andreja.Adapters.Identity.AspNetCore;
 using Andreja.Adapters.OpenLoops;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.OpenLoops;
 using Microsoft.AspNetCore.DataProtection;
@@ -17,6 +18,7 @@ using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
 using System.Buffers.Binary;
+using System.Data.Common;
 using System.Formats.Cbor;
 using System.Security.Cryptography;
 using System.Text;
@@ -1258,6 +1260,57 @@ public sealed class PostgreSqlIdentityTests
         Assert.AreEqual(0, persistedTask.CreatedAt.Ticks % TimeSpan.TicksPerMicrosecond);
         Assert.AreEqual(TimeSpan.Zero, persistedTask.DueAt?.Offset);
         Assert.AreEqual(0, persistedTask.DueAt?.Ticks % TimeSpan.TicksPerMicrosecond);
+
+        var deleted = await restarted.DeleteAsync(
+            context,
+            persistedTask.Id,
+            persistedTask.Version,
+            "precision-delete");
+        Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
+        Assert.IsNull(await restarted.GetProposalAsync(context, proposal.ProposalId));
+    }
+
+    [TestMethod]
+    public async Task ProposalCreationTranslatesDatabaseFailuresAndPreservesDuplicateConflict()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-CREATE-FAILURE");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        foreach (var checkpoint in new[]
+                 {
+                     ProposalCreationCheckpoint.BeforeActorBindingRead,
+                     ProposalCreationCheckpoint.BeforeWrite,
+                 })
+        {
+            await using var services = CreateProposalServiceProvider(
+                creationFaultInjector: new ThrowDbAtCreationCheckpoint(checkpoint));
+            await using var scope = services.CreateAsyncScope();
+            scope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+
+            await Assert.ThrowsExactlyAsync<ProposalPersistenceException>(() =>
+                application.ProposeAsync(
+                    context,
+                    new($"Failure at {checkpoint}", "Synthetic failure.", null),
+                    $"assistant:{checkpoint}"));
+        }
+
+        await using var normalServices = CreateProposalServiceProvider();
+        await using var normalScope = normalServices.CreateAsyncScope();
+        normalScope.ServiceProvider
+            .GetRequiredService<ScopedTenantPrincipalContext>()
+            .Set(context);
+        var normalApplication =
+            normalScope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+        var proposal = await normalApplication.ProposeAsync(
+            context,
+            new("Duplicate proposal", null, null),
+            "assistant:duplicate-proposal");
+        var store = normalScope.ServiceProvider.GetRequiredService<IProposalStore>();
+
+        Assert.IsFalse(await store.TryCreateAsync(proposal, CancellationToken.None));
     }
 
     [TestMethod]
@@ -2099,7 +2152,8 @@ public sealed class PostgreSqlIdentityTests
 
     private ServiceProvider CreateProposalServiceProvider(
         IProposalConfirmationFaultInjector? faultInjector = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IProposalCreationFaultInjector? creationFaultInjector = null)
     {
         var collection = new ServiceCollection();
         collection.AddLogging();
@@ -2109,12 +2163,13 @@ public sealed class PostgreSqlIdentityTests
         collection.AddAndrejaOpenLoopsPostgreSql();
         collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         collection.AddScoped<OpenLoopsTaskApplication>();
-        if (faultInjector is not null)
+        if (faultInjector is not null || creationFaultInjector is not null)
         {
             collection.AddScoped<PostgreSqlProposalStore>(provider => new(
                 provider.GetRequiredService<AndrejaIdentityDbContext>(),
                 provider.GetRequiredService<ITenantPrincipalContextAccessor>(),
-                faultInjector));
+                faultInjector,
+                creationFaultInjector));
         }
 
         return collection.BuildServiceProvider(
@@ -2148,6 +2203,25 @@ public sealed class PostgreSqlIdentityTests
             return ValueTask.CompletedTask;
         }
     }
+
+    private sealed class ThrowDbAtCreationCheckpoint(ProposalCreationCheckpoint target)
+        : IProposalCreationFaultInjector
+    {
+        public ValueTask OnCheckpointAsync(
+            ProposalCreationCheckpoint checkpoint,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkpoint == target)
+            {
+                throw new SimulatedDbException();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SimulatedDbException : DbException;
 
     private sealed class SimulatedProcessCrashException : Exception;
 

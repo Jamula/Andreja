@@ -571,6 +571,29 @@ public sealed class OpenLoopsApiIntegrationTests
         Assert.ContainsSingle(await client.GetFromJsonAsync<TaskDto[]>(
             $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
 
+        using var oversizedForm = new MultipartFormDataContent();
+        using var oversizedFile = new ByteArrayContent(
+            System.Text.Encoding.UTF8.GetBytes(
+                "From: local@example.test\r\n"
+                + "To: owner@example.test\r\n"
+                + "Subject: Oversized local notes\r\n"
+                + "Content-Type: text/plain; charset=utf-8\r\n\r\n"
+                + new string('\u7814', 1500)));
+        oversizedFile.Headers.ContentType = new("message/rfc822");
+        oversizedForm.Add(oversizedFile, "file", "oversized.eml");
+        using var oversizedImport = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/imports/local")
+        {
+            Content = oversizedForm,
+        };
+        oversizedImport.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var oversizedResponse = await client.SendAsync(oversizedImport);
+        Assert.AreEqual(HttpStatusCode.BadRequest, oversizedResponse.StatusCode);
+        var oversizedError = Assert.IsInstanceOfType<ApiErrorDto>(
+            await oversizedResponse.Content.ReadFromJsonAsync<ApiErrorDto>());
+        Assert.AreEqual("invalid-import", oversizedError.Code);
+
         using var delete = new HttpRequestMessage(
             HttpMethod.Delete,
             $"{OpenLoopsApi.RoutePrefix}/tasks/{task.Id:D}" +

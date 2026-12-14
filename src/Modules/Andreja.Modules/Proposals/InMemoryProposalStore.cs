@@ -141,6 +141,43 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         }
     }
 
+    public ValueTask PurgeTaskContentAsync(
+        Guid tenantId,
+        Guid actorId,
+        string resourceReference,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceReference);
+        lock (gate)
+        {
+            var proposalIds = proposals.Values
+                .Where(proposal =>
+                    proposal.TenantId == tenantId
+                    && proposal.ActorId == actorId
+                    && string.Equals(
+                        proposal.Operation.ResourceReference,
+                        resourceReference,
+                        StringComparison.Ordinal))
+                .Select(proposal => proposal.ProposalId)
+                .ToHashSet();
+            foreach (var proposalId in proposalIds)
+            {
+                proposals.Remove(proposalId);
+            }
+
+            var receiptKeys = receipts.Keys
+                .Where(key => proposalIds.Contains(key.ProposalId))
+                .ToArray();
+            foreach (var receiptKey in receiptKeys)
+            {
+                receipts.Remove(receiptKey);
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
     public ValueTask AppendAsync(
         ProposalAuditEntry entry,
         CancellationToken cancellationToken)

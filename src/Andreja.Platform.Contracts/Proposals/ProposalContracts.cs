@@ -92,6 +92,12 @@ public interface IProposalStore
     ValueTask<ProposalTransitionResult> TryTransitionAsync(
         ProposalTransitionRequest request,
         CancellationToken cancellationToken);
+
+    ValueTask PurgeTaskContentAsync(
+        Guid tenantId,
+        Guid actorId,
+        string resourceReference,
+        CancellationToken cancellationToken);
 }
 
 public interface IProposalAuditSink

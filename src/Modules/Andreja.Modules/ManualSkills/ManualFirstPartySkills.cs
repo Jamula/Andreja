@@ -217,7 +217,7 @@ public static class ManualFirstPartySkills
                 sourceReference,
                 summary,
                 true,
-                "Pending proposals expire in the Open Loops proposal store. Confirmed tasks use tenant/principal-scoped export and deletion controls.",
+                "Pending proposals expire in the Open Loops proposal store. Deleting a confirmed task removes its associated proposal content; confirmed tasks also use tenant/principal-scoped export controls.",
                 "No provider call, connector, account activation, money movement, publication, notification, or external action is performed.");
             return new(
                 SkillResultStatus.Proposed,

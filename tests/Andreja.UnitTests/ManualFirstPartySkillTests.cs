@@ -7,8 +7,6 @@ using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
-using System.Security.Cryptography;
-using System.Text;
 using System.Text.Json;
 
 namespace Andreja.UnitTests;
@@ -69,6 +67,36 @@ public sealed class ManualFirstPartySkillTests
             "private://accounts/synthetic-8842",
             "2026-12-20T17:00:00+00:00",
             "finance-admin");
+
+        var fixture = CreateFixture();
+        var first = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.FinanceAdministrationManifest,
+                Arguments(
+                    "Review first statement",
+                    "private://accounts/synthetic-8842",
+                    null)),
+            SkillContext(),
+            CancellationToken.None);
+        var second = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.FinanceAdministrationManifest,
+                Arguments(
+                    "Review second statement",
+                    "private://accounts/synthetic-8842",
+                    null)),
+            SkillContext(),
+            CancellationToken.None);
+        if (first.Proposal is not { } firstProposal
+            || second.Proposal is not { } secondProposal)
+        {
+            Assert.Fail("Expected two pending proposals.");
+            return;
+        }
+
+        Assert.AreNotEqual(
+            firstProposal.Source.Reference,
+            secondProposal.Source.Reference);
     }
 
     [TestMethod]
@@ -179,13 +207,13 @@ public sealed class ManualFirstPartySkillTests
     [TestMethod]
     public async Task ManualSkillsReturnFailureWhenLocalProposalPersistenceFails()
     {
-        foreach (var proposalStore in new IProposalStore[]
-                 {
-                     new RejectingProposalStore(),
-                     new ThrowingProposalStore(),
-                 })
+        var fixtures = new IProposalStore[]
         {
-            var fixture = CreateFixture(proposalStore);
+            new RejectingProposalStore(),
+            new ThrowingProposalStore(),
+        }.Select(CreateFixture);
+        foreach (var fixture in fixtures)
+        {
             var result = await fixture.Host.InvokeAsync(
                 Invocation(
                     ManualFirstPartySkills.FinanceAdministrationManifest,
@@ -331,14 +359,12 @@ public sealed class ManualFirstPartySkillTests
         }
 
         var normalizedSourceReference = sourceReference.Trim();
-        var storedSourceReference = StoredSourceReference(
-            manifest.SkillId,
-            normalizedSourceReference);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
         Assert.AreEqual("manual-skill", proposal.Source.Kind);
-        Assert.AreEqual(
-            storedSourceReference,
-            proposal.Source.Reference);
+        Assert.StartsWith(
+            $"{manifest.SkillId}:",
+            proposal.Source.Reference,
+            StringComparison.Ordinal);
         Assert.AreEqual(ProposalState.Pending, proposal.State);
         Assert.DoesNotContain(
             normalizedSourceReference,
@@ -362,7 +388,7 @@ public sealed class ManualFirstPartySkillTests
             output.GetProperty("externalActionBoundary").GetString()!,
             StringComparison.Ordinal);
         Assert.Contains(
-            "export and deletion controls",
+            "removes its associated proposal content",
             output.GetProperty("persistenceBoundary").GetString()!,
             StringComparison.Ordinal);
 
@@ -376,9 +402,7 @@ public sealed class ManualFirstPartySkillTests
         var task = confirmation.Task;
         Assert.AreEqual(ProposalTransitionOutcome.Applied, confirmation.Outcome);
         Assert.AreEqual("manual-skill", task.SourceKind);
-        Assert.AreEqual(
-            storedSourceReference,
-            task.SourceReference);
+        Assert.AreEqual(proposal.Source.Reference, task.SourceReference);
         CollectionAssert.AreEquivalent(
             new[] { "manual", expectedTag },
             task.Tags.ToArray());
@@ -396,6 +420,10 @@ public sealed class ManualFirstPartySkillTests
             CancellationToken.None);
         Assert.AreEqual(TaskMutationOutcome.Applied, deletion.Outcome);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
+        Assert.IsNull(await fixture.Application.GetProposalAsync(
+            fixture.Context,
+            proposal.ProposalId,
+            CancellationToken.None));
         Assert.IsTrue(
             fixture.TaskStore.AuditEntries.All(entry =>
                 !entry.SourceReference.Contains(
@@ -515,12 +543,6 @@ public sealed class ManualFirstPartySkillTests
         };
     }
 
-    private static string StoredSourceReference(
-        string skillId,
-        string sourceReference) =>
-        $"{skillId}:{Convert.ToHexString(
-            SHA256.HashData(Encoding.UTF8.GetBytes(sourceReference)))}";
-
     private sealed record TestFixture(
         OpenLoopsTaskApplication Application,
         ISkillHost Host,
@@ -567,6 +589,13 @@ public sealed class ManualFirstPartySkillTests
                     ProposalTransitionOutcome.NotFound,
                     null));
         }
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     private sealed class ThrowingProposalStore : IProposalStore
@@ -599,6 +628,13 @@ public sealed class ManualFirstPartySkillTests
                     ProposalTransitionOutcome.NotFound,
                     null));
         }
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 
     private sealed class DenyingProposalStore : IProposalStore
@@ -631,5 +667,12 @@ public sealed class ManualFirstPartySkillTests
                     ProposalTransitionOutcome.Denied,
                     null));
         }
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
     }
 }

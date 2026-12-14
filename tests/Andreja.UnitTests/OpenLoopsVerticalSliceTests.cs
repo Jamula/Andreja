@@ -252,6 +252,43 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task LocalImportPreflightsEveryItemBeforeCreatingAnyProposal()
+    {
+        var proposalStore = new CountingProposalStore();
+        var parser = new FixedImportParser(
+        [
+            new(
+                "Valid first item",
+                "Short notes",
+                null,
+                ["import"],
+                null,
+                "test-import",
+                "local:test:1"),
+            new(
+                "Invalid later item",
+                new string('\u7814', 1500),
+                null,
+                ["import"],
+                null,
+                "test-import",
+                "local:test:2"),
+        ]);
+        var application = new OpenLoopsTaskApplication(
+            new InMemoryOpenLoopsTaskStore(),
+            proposalStore,
+            new MutableTimeProvider(Now),
+            importParser: parser);
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            application.ImportLocalAsync(
+                NewContext(),
+                new("batch.ics", "text/calendar", ReadOnlyMemory<byte>.Empty)));
+
+        Assert.AreEqual(0, proposalStore.CreateCalls);
+    }
+
+    [TestMethod]
     public async Task ManualTaskPreservesSupportedTagsAndMaximumNotes()
     {
         var fixture = CreateFixture();
@@ -1463,6 +1500,13 @@ public sealed class OpenLoopsVerticalSliceTests
                 new ProposalTransitionResult(ProposalTransitionOutcome.Conflict, null));
         }
 
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
         public Task<ProposalConfirmationResult> ConfirmAsync(
             TenantPrincipalContext context,
             Guid proposalId,
@@ -1477,6 +1521,50 @@ public sealed class OpenLoopsVerticalSliceTests
                     ProposalTransitionOutcome.Conflict,
                     null,
                     null));
+        }
+    }
+
+    private sealed class CountingProposalStore : IProposalStore
+    {
+        public int CreateCalls { get; private set; }
+
+        public ValueTask<bool> TryCreateAsync(
+            Proposal proposal,
+            CancellationToken cancellationToken)
+        {
+            CreateCalls++;
+            return ValueTask.FromResult(true);
+        }
+
+        public ValueTask<Proposal?> GetAsync(
+            Guid tenantId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Proposal?>(null);
+
+        public ValueTask<ProposalTransitionResult> TryTransitionAsync(
+            ProposalTransitionRequest request,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+    }
+
+    private sealed class FixedImportParser(
+        IReadOnlyList<LocalOpenLoopsImportItem> items)
+        : ILocalOpenLoopsImportParser
+    {
+        public ValueTask<IReadOnlyList<LocalOpenLoopsImportItem>> ParseAsync(
+            LocalOpenLoopsImportRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(items);
         }
     }
 
