@@ -1,12 +1,39 @@
 import { createHash } from "node:crypto";
 
-const FORBIDDEN_ENVELOPE_FIELDS = new Set([
-  "plaintext",
-  "contentkey",
-  "recoverysecret",
-  "recoveryfactor",
-  "decryptionkey",
-]);
+const SYNC_STATE_FIELDS = [
+  "localRevision",
+  "serverRevision",
+  "pendingLocalMutation",
+  "appliedOperations",
+];
+const SYNC_MUTATION_FIELDS = [
+  "operationId",
+  "baseRevision",
+  "resultingRevision",
+  "encryptedPayload",
+];
+const ENCRYPTED_PAYLOAD_FIELDS = [
+  "objectReference",
+  "ciphertextBase64",
+  "ciphertextSha256",
+];
+const APPLIED_OPERATION_FIELDS = [
+  "operationId",
+  "objectReference",
+  "baseRevision",
+  "resultingRevision",
+  "ciphertextSha256",
+];
+const RECOVERY_EVIDENCE_FIELDS = [
+  "independentlyVerifiedClient",
+  "ciphertextAvailable",
+  "ownerDeviceKeyAvailable",
+  "emergencyRecoveryKitAvailable",
+  "separateRecoveryFactorAvailable",
+  "operatorBackupRestored",
+  "identityRecoveryComplete",
+  "recoveryMaterialConfirmedLost",
+];
 
 const NOTIFICATION_BODIES = Object.freeze({
   updateAvailable: "Open Andreja to review an update.",
@@ -47,44 +74,32 @@ const USER_FAILURES = Object.freeze({
 });
 
 export function evaluateSync(state) {
-  requireObject(state, "state");
-  rejectForbiddenFields(state, "state");
+  requireExactFields(state, SYNC_STATE_FIELDS, "state");
   requireRevision(state.localRevision, "state.localRevision");
   requireRevision(state.serverRevision, "state.serverRevision");
-  const appliedOperations = state.appliedOperations ?? [];
-  if (!Array.isArray(appliedOperations)) {
+  if (!Array.isArray(state.appliedOperations)) {
     throw new TypeError("state.appliedOperations must be an array.");
   }
 
-  for (const operation of appliedOperations) {
-    requireObject(operation, "state.appliedOperations item");
-    rejectForbiddenFields(operation, "state.appliedOperations item");
+  for (const operation of state.appliedOperations) {
+    validateAppliedOperation(operation);
   }
 
   if (state.pendingLocalMutation === null) {
-    if (state.localRevision === state.serverRevision) {
-      return decision("current", "no-pending-change");
-    }
-
-    if (state.localRevision < state.serverRevision) {
-      return decision("pullCiphertext", "server-newer");
-    }
-
-    return decision("conflict", "server-lag-requires-recovery");
+    return reconcileRevisions(
+      state.localRevision,
+      state.serverRevision,
+      "no-pending-change",
+    );
   }
 
   const mutation = state.pendingLocalMutation;
-  requireObject(mutation, "state.pendingLocalMutation");
-  rejectForbiddenFields(mutation, "state.pendingLocalMutation");
-  requireOperationId(mutation.operationId);
+  requireExactFields(mutation, SYNC_MUTATION_FIELDS, "state.pendingLocalMutation");
+  requireUuid(mutation.operationId, "mutation.operationId");
   requireRevision(mutation.baseRevision, "mutation.baseRevision");
   requireRevision(mutation.resultingRevision, "mutation.resultingRevision");
   if (mutation.resultingRevision <= mutation.baseRevision) {
     throw new RangeError("The resulting revision must advance the base revision.");
-  }
-
-  if (state.localRevision !== mutation.resultingRevision) {
-    return decision("conflict", "local-revision-mismatch");
   }
 
   assertCiphertextEnvelope(mutation.encryptedPayload);
@@ -92,13 +107,23 @@ export function evaluateSync(state) {
     return decision("rejectCorruptObject", "ciphertext-digest-mismatch");
   }
 
-  const prior = appliedOperations.find(
+  if (state.localRevision !== mutation.resultingRevision) {
+    return decision("conflict", "local-revision-mismatch");
+  }
+
+  const prior = state.appliedOperations.find(
     (operation) => operation.operationId === mutation.operationId,
   );
   if (prior) {
-    return prior.ciphertextSha256 === mutation.encryptedPayload.ciphertextSha256
-      ? decision("current", "operation-already-applied")
-      : decision("rejectReplay", "operation-id-reused");
+    if (!replayFingerprintMatches(prior, mutation)) {
+      return decision("rejectReplay", "operation-id-reused");
+    }
+
+    return reconcileRevisions(
+      state.localRevision,
+      state.serverRevision,
+      "operation-already-applied",
+    );
   }
 
   return mutation.baseRevision === state.serverRevision
@@ -107,7 +132,20 @@ export function evaluateSync(state) {
 }
 
 export function evaluateRecovery(evidence) {
-  requireObject(evidence, "evidence");
+  requireExactFields(evidence, RECOVERY_EVIDENCE_FIELDS, "evidence");
+  for (const field of RECOVERY_EVIDENCE_FIELDS) {
+    requireBoolean(evidence[field], `evidence.${field}`);
+  }
+
+  if (
+    evidence.recoveryMaterialConfirmedLost &&
+    (evidence.emergencyRecoveryKitAvailable ||
+      evidence.separateRecoveryFactorAvailable)
+  ) {
+    throw new TypeError(
+      "Confirmed total recovery loss cannot include available recovery material.",
+    );
+  }
 
   if (!evidence.independentlyVerifiedClient) {
     return recoveryDecision(
@@ -144,24 +182,30 @@ export function evaluateRecovery(evidence) {
     );
   }
 
+  if (evidence.recoveryMaterialConfirmedLost) {
+    return recoveryDecision(
+      "permanentlyUnrecoverable",
+      evidence.identityRecoveryComplete || evidence.operatorBackupRestored
+        ? "confirmed-total-loss-identity-or-operator-restore-cannot-decrypt"
+        : "confirmed-total-owner-key-and-recovery-loss",
+      false,
+    );
+  }
+
   return recoveryDecision(
-    "permanentlyUnrecoverable",
-    evidence.identityRecoveryComplete || evidence.operatorBackupRestored
-      ? "identity-or-operator-restore-cannot-decrypt"
-      : "owner-key-and-recovery-material-missing",
+    "ownerRecoveryRequired",
+    "owner-recovery-material-unavailable-or-incomplete",
     false,
   );
 }
 
 export function minimizeNotification(kind, opaqueSubjectToken) {
-  const body = NOTIFICATION_BODIES[kind];
-  if (!body) {
+  if (typeof kind !== "string" || !Object.hasOwn(NOTIFICATION_BODIES, kind)) {
     throw new RangeError(`Unknown mobile notification kind: ${String(kind)}`);
   }
 
-  if (typeof opaqueSubjectToken !== "string" || opaqueSubjectToken.length === 0) {
-    throw new TypeError("The opaque notification subject token is required.");
-  }
+  requireUuid(opaqueSubjectToken, "opaqueSubjectToken");
+  const body = NOTIFICATION_BODIES[kind];
 
   return Object.freeze({
     title: "Andreja",
@@ -173,24 +217,22 @@ export function minimizeNotification(kind, opaqueSubjectToken) {
 }
 
 export function createUserFacingFailure(kind) {
-  const failure = USER_FAILURES[kind];
-  if (!failure) {
+  if (typeof kind !== "string" || !Object.hasOwn(USER_FAILURES, kind)) {
     throw new RangeError(`Unknown mobile user failure kind: ${String(kind)}`);
   }
 
+  const failure = USER_FAILURES[kind];
   return { ...failure };
 }
 
 function assertCiphertextEnvelope(envelope) {
-  requireObject(envelope, "encryptedPayload");
-  rejectForbiddenFields(envelope, "encryptedPayload");
+  requireExactFields(
+    envelope,
+    ENCRYPTED_PAYLOAD_FIELDS,
+    "encryptedPayload",
+  );
 
-  if (
-    typeof envelope.objectReference !== "string" ||
-    envelope.objectReference.length === 0
-  ) {
-    throw new TypeError("The encrypted object reference is required.");
-  }
+  requireObjectReference(envelope.objectReference, "objectReference");
 
   if (
     typeof envelope.ciphertextBase64 !== "string" ||
@@ -204,12 +246,62 @@ function assertCiphertextEnvelope(envelope) {
   }
 }
 
-function rejectForbiddenFields(envelope, path) {
-  for (const field of Object.keys(envelope)) {
-    if (FORBIDDEN_ENVELOPE_FIELDS.has(field.toLowerCase())) {
-      throw new TypeError(`${path}.${field} is forbidden.`);
-    }
+function validateAppliedOperation(operation) {
+  requireExactFields(
+    operation,
+    APPLIED_OPERATION_FIELDS,
+    "state.appliedOperations item",
+  );
+  requireUuid(operation.operationId, "appliedOperation.operationId");
+  requireObjectReference(
+    operation.objectReference,
+    "appliedOperation.objectReference",
+  );
+  requireRevision(operation.baseRevision, "appliedOperation.baseRevision");
+  requireRevision(
+    operation.resultingRevision,
+    "appliedOperation.resultingRevision",
+  );
+  if (operation.resultingRevision <= operation.baseRevision) {
+    throw new RangeError(
+      "The applied resulting revision must advance the base revision.",
+    );
   }
+  requireSha256(
+    operation.ciphertextSha256,
+    "appliedOperation.ciphertextSha256",
+  );
+}
+
+function replayFingerprintMatches(applied, mutation) {
+  return (
+    applied.objectReference === mutation.encryptedPayload.objectReference &&
+    applied.baseRevision === mutation.baseRevision &&
+    applied.resultingRevision === mutation.resultingRevision &&
+    applied.ciphertextSha256 === mutation.encryptedPayload.ciphertextSha256
+  );
+}
+
+function reconcileRevisions(localRevision, serverRevision, matchingReason) {
+  if (localRevision === serverRevision) {
+    return decision("current", matchingReason);
+  }
+
+  if (localRevision < serverRevision) {
+    return decision(
+      "pullCiphertext",
+      matchingReason === "no-pending-change"
+        ? "server-newer"
+        : `${matchingReason}-server-newer`,
+    );
+  }
+
+  return decision(
+    "conflict",
+    matchingReason === "no-pending-change"
+      ? "server-lag-requires-recovery"
+      : `${matchingReason}-server-lag`,
+  );
 }
 
 function digestMatches(envelope) {
@@ -243,19 +335,59 @@ function requireObject(value, name) {
   }
 }
 
+function requireExactFields(value, fields, name) {
+  requireObject(value, name);
+  const prototype = Object.getPrototypeOf(value);
+  if (prototype !== Object.prototype && prototype !== null) {
+    throw new TypeError(`${name} must be a plain object.`);
+  }
+
+  const allowed = new Set(fields);
+  const actual = Reflect.ownKeys(value);
+  for (const key of actual) {
+    if (typeof key !== "string" || !allowed.has(key)) {
+      throw new TypeError(`${name}.${String(key)} is not an allowed field.`);
+    }
+  }
+
+  for (const field of fields) {
+    if (!Object.hasOwn(value, field)) {
+      throw new TypeError(`${name}.${field} is required.`);
+    }
+  }
+}
+
+function requireBoolean(value, name) {
+  if (typeof value !== "boolean") {
+    throw new TypeError(`${name} must be a boolean.`);
+  }
+}
+
+function requireObjectReference(value, name) {
+  if (typeof value !== "string" || value.length === 0) {
+    throw new TypeError(`${name} is required.`);
+  }
+}
+
 function requireRevision(value, name) {
   if (!Number.isSafeInteger(value) || value < 0) {
     throw new RangeError(`${name} must be a non-negative safe integer.`);
   }
 }
 
-function requireOperationId(value) {
+function requireSha256(value, name) {
+  if (typeof value !== "string" || !/^[0-9a-f]{64}$/.test(value)) {
+    throw new TypeError(`${name} must be a lowercase SHA-256 digest.`);
+  }
+}
+
+function requireUuid(value, name) {
   if (
     typeof value !== "string" ||
     !/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(
       value,
     )
   ) {
-    throw new TypeError("The sync operation id must be a UUID.");
+    throw new TypeError(`${name} must be a UUID.`);
   }
 }

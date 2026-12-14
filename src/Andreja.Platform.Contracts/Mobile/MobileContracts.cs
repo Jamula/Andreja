@@ -23,6 +23,9 @@ public sealed record EncryptedSyncMutation(
 
 public sealed record AppliedSyncOperation(
     Guid OperationId,
+    string ObjectReference,
+    long BaseRevision,
+    long ResultingRevision,
     string CiphertextSha256);
 
 public sealed record MobileSyncState(
@@ -51,7 +54,8 @@ public sealed record MobileRestoreEvidence(
     bool EmergencyRecoveryKitAvailable,
     bool SeparateRecoveryFactorAvailable,
     bool OperatorBackupRestored,
-    bool IdentityRecoveryComplete);
+    bool IdentityRecoveryComplete,
+    bool RecoveryMaterialConfirmedLost);
 
 public sealed record MobileRecoveryDecision(
     MobileRecoveryDisposition Disposition,
