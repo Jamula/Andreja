@@ -101,4 +101,11 @@ internal sealed class ProposalRecord
         BeforeCanonical = redacted.Diff.BeforeCanonical;
         AfterCanonical = redacted.Diff.AfterCanonical;
     }
+
+    public void CancelAndRedactTaskContent()
+    {
+        State = ProposalState.Cancelled;
+        Version++;
+        RedactTaskContent();
+    }
 }

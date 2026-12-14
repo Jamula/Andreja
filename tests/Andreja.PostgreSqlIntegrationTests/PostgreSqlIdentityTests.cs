@@ -1243,6 +1243,25 @@ public sealed class PostgreSqlIdentityTests
             Assert.IsNull(await application.GetProposalAsync(
                 context,
                 discarded.ProposalId));
+            var staleDiscardConfirmation = await application.ConfirmAsync(
+                context,
+                discarded.ProposalId,
+                discarded.Version,
+                "confirm-discarded-manual-pg");
+            Assert.AreEqual(
+                ProposalTransitionOutcome.Conflict,
+                staleDiscardConfirmation.Outcome);
+            Assert.AreEqual(
+                ProposalState.Cancelled,
+                staleDiscardConfirmation.Proposal?.State);
+            Assert.AreEqual(
+                discarded.Version + 1,
+                staleDiscardConfirmation.Proposal?.Version);
+            Assert.IsTrue(ProposalRedaction.IsRedacted(
+                staleDiscardConfirmation.Proposal
+                ?? throw new InvalidOperationException(
+                    "Expected a cancelled proposal tombstone.")));
+            Assert.IsNull(staleDiscardConfirmation.Task);
             applied = await application.ConfirmAsync(
                 context,
                 proposal.ProposalId,

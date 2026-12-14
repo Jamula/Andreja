@@ -25,6 +25,16 @@ public static class ProposalRedaction
         };
     }
 
+    public static Proposal CancelAndApply(Proposal proposal)
+    {
+        var redacted = Apply(proposal);
+        return redacted with
+        {
+            Version = proposal.Version + 1,
+            State = ProposalState.Cancelled,
+        };
+    }
+
     public static bool IsRedacted(Proposal proposal)
     {
         ArgumentNullException.ThrowIfNull(proposal);

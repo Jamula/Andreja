@@ -245,7 +245,7 @@ public sealed class PostgreSqlProposalStore
                 return false;
             }
 
-            proposal.RedactTaskContent();
+            proposal.CancelAndRedactTaskContent();
             await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
             return true;
         }

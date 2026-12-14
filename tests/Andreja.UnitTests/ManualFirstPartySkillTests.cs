@@ -149,6 +149,21 @@ public sealed class ManualFirstPartySkillTests
             fixture.Context,
             pendingProposal.ProposalId,
             CancellationToken.None));
+        var staleConfirmation = await fixture.Application.ConfirmAsync(
+            fixture.Context,
+            pendingProposal.ProposalId,
+            pendingProposal.Version,
+            "confirm-discarded-manual",
+            CancellationToken.None);
+        Assert.AreEqual(
+            ProposalTransitionOutcome.Conflict,
+            staleConfirmation.Outcome);
+        Assert.AreEqual(ProposalState.Cancelled, staleConfirmation.Proposal?.State);
+        Assert.IsTrue(ProposalRedaction.IsRedacted(
+            staleConfirmation.Proposal
+            ?? throw new InvalidOperationException(
+                "Expected a cancelled proposal tombstone.")));
+        Assert.IsNull(staleConfirmation.Task);
 
         var targetResult = await fixture.Host.InvokeAsync(
             Invocation(

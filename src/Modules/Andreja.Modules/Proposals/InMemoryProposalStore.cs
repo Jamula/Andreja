@@ -227,7 +227,7 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
                 return ValueTask.FromResult(false);
             }
 
-            var redacted = ProposalRedaction.Apply(proposal);
+            var redacted = ProposalRedaction.CancelAndApply(proposal);
             proposals[proposalId] = redacted;
             foreach (var receipt in receipts
                          .Where(pair => pair.Value.Request.ProposalId == proposalId)
