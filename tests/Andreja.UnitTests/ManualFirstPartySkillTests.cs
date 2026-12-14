@@ -297,6 +297,18 @@ public sealed class ManualFirstPartySkillTests
             Assert.AreEqual("operation-denied", operationResult.Failure?.Code);
         }
 
+        var wrongResource = "other/task-collection";
+        var resourceResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.CalendarCommitmentsManifest,
+                Arguments("Review scoped resource", "manual-resource", null),
+                resourceReference: wrongResource),
+            SkillContext(resourceReference: wrongResource),
+            CancellationToken.None);
+        Assert.AreEqual(SkillResultStatus.Denied, resourceResult.Status);
+        Assert.AreEqual(
+            "resource-reference-mismatch",
+            resourceResult.Failure?.Code);
         Assert.IsEmpty(await fixture.Application.ListAsync(fixture.Context));
     }
 
@@ -466,7 +478,8 @@ public sealed class ManualFirstPartySkillTests
         SkillManifest manifest,
         IReadOnlyDictionary<string, JsonElement> arguments,
         string? toolName = null,
-        DisclosureLevel requestedDisclosure = DisclosureLevel.Full)
+        DisclosureLevel requestedDisclosure = DisclosureLevel.Full,
+        string resourceReference = OpenLoopsPolicy.ResourceReference)
     {
         var tool = Assert.ContainsSingle(manifest.Tools);
         var context = ExecutionContractFixture.SkillContext();
@@ -481,7 +494,7 @@ public sealed class ManualFirstPartySkillTests
             tool.Operation,
             tool.DataClass,
             requestedDisclosure,
-            OpenLoopsPolicy.ResourceReference,
+            resourceReference,
             arguments,
             InMemorySkillHost.ComputeManifestDigest(manifest));
     }
@@ -511,14 +524,10 @@ public sealed class ManualFirstPartySkillTests
     }
 
     private static SkillExecutionContext SkillContext(
-        DisclosureLevel disclosure = DisclosureLevel.Full)
+        DisclosureLevel disclosure = DisclosureLevel.Full,
+        string resourceReference = OpenLoopsPolicy.ResourceReference)
     {
         var context = ExecutionContractFixture.SkillContext();
-        if (disclosure == DisclosureLevel.Summary)
-        {
-            return context;
-        }
-
         var authorization = context.Authorization;
         return context with
         {
@@ -526,17 +535,18 @@ public sealed class ManualFirstPartySkillTests
             {
                 UserPolicy = authorization.UserPolicy with
                 {
-                    MaximumDisclosure = DisclosureLevel.Full,
+                    MaximumDisclosure = disclosure,
                 },
                 Grant = authorization.Grant with
                 {
-                    MaximumDisclosure = DisclosureLevel.Full,
+                    MaximumDisclosure = disclosure,
+                    ResourceReference = resourceReference,
                 },
                 Consent = authorization.Consent with
                 {
                     Terms = authorization.Consent.Terms with
                     {
-                        MaximumDisclosure = DisclosureLevel.Full,
+                        MaximumDisclosure = disclosure,
                     },
                 },
             },

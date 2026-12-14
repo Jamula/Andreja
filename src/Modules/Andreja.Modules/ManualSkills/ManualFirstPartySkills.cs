@@ -120,6 +120,20 @@ public static class ManualFirstPartySkills
                         "Exact proposal review requires full disclosure authorization."));
             }
 
+            if (!string.Equals(
+                    invocation.ResourceReference,
+                    OpenLoopsPolicy.ResourceReference,
+                    StringComparison.Ordinal))
+            {
+                return new(
+                    SkillResultStatus.Denied,
+                    null,
+                    null,
+                    new(
+                        "resource-reference-mismatch",
+                        "The manual skill is restricted to the Open Loops task collection."));
+            }
+
             var requestedTitle = invocation.Arguments["title"].GetString();
             var requestedSourceReference =
                 invocation.Arguments["sourceReference"].GetString();

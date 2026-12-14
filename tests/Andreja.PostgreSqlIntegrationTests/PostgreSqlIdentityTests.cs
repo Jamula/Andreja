@@ -1281,9 +1281,9 @@ public sealed class PostgreSqlIdentityTests
                      ProposalCreationCheckpoint.BeforeWrite,
                  })
         {
-            await using var services = CreateProposalServiceProvider(
+            await using var failingServices = CreateProposalServiceProvider(
                 creationFaultInjector: new ThrowDbAtCreationCheckpoint(checkpoint));
-            await using var scope = services.CreateAsyncScope();
+            await using var scope = failingServices.CreateAsyncScope();
             scope.ServiceProvider
                 .GetRequiredService<ScopedTenantPrincipalContext>()
                 .Set(context);

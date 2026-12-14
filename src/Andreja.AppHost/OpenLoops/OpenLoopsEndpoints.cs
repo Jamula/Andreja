@@ -1,10 +1,13 @@
 using Andreja.Api.Contracts.OpenLoops;
 using Andreja.Modules.Identity;
+using Andreja.Modules.ManualSkills;
 using Andreja.Modules.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
+using Andreja.Platform.Contracts.Skills;
 using Microsoft.AspNetCore.Antiforgery;
 using Microsoft.Extensions.Options;
 using Andreja.Platform.Contracts.Assistant;
+using System.Text.Json;
 
 namespace Andreja.AppHost.OpenLoops;
 
@@ -130,6 +133,43 @@ public static class OpenLoopsEndpoints
             }
 
             return Results.Empty;
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
+        group.MapPost("/skills/{skillId}/proposals", async (
+            string skillId,
+            ManualSkillProposalRequest request,
+            HttpContext httpContext,
+            ManualSkillProposalService service,
+            CancellationToken cancellationToken) =>
+        {
+            var result = await service.ProposeAsync(
+                TaskRequestContext.Require(httpContext),
+                skillId,
+                request.Arguments,
+                cancellationToken);
+            if (result.Status == SkillResultStatus.Proposed
+                && result.Proposal is not null
+                && result.Output is JsonElement review)
+            {
+                return Results.Ok(new ManualSkillProposalResponse(
+                    ToDto(result.Proposal),
+                    review));
+            }
+
+            return result.Failure?.Code switch
+            {
+                "skill-not-declared" => Results.NotFound(new ApiErrorDto(
+                    "skill-not-declared",
+                    "The requested manual skill is not registered.")),
+                _ when result.Status == SkillResultStatus.Invalid => Results.BadRequest(
+                    new ApiErrorDto(
+                        result.Failure?.Code ?? "invalid-request",
+                        result.Failure?.Message ?? "The manual skill request is invalid.")),
+                _ when result.Status == SkillResultStatus.Denied => Results.StatusCode(403),
+                _ when result.Status == SkillResultStatus.Failed => Results.StatusCode(503),
+                _ when result.Status == SkillResultStatus.Cancelled => Results.StatusCode(408),
+                _ => Results.StatusCode(500),
+            };
         }).AddEndpointFilter<AntiforgeryValidationFilter>();
 
         group.MapPost("/imports/local", async (

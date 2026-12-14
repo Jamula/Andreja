@@ -571,6 +571,54 @@ public sealed class OpenLoopsApiIntegrationTests
         Assert.ContainsSingle(await client.GetFromJsonAsync<TaskDto[]>(
             $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
 
+        using var manualSkill = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/skills/reminders/proposals")
+        {
+            Content = JsonContent.Create(new ManualSkillProposalRequest(
+                new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+                {
+                    ["title"] = JsonSerializer.SerializeToElement(
+                        "Review the local reminder"),
+                    ["details"] = JsonSerializer.SerializeToElement(
+                        "Synthetic local reminder notes."),
+                    ["sourceReference"] = JsonSerializer.SerializeToElement(
+                        "manual-api-reminder"),
+                    ["dueAt"] = JsonSerializer.SerializeToElement(
+                        "2026-12-15T16:00:00+00:00"),
+                })),
+        };
+        manualSkill.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var manualSkillResponse = await client.SendAsync(manualSkill);
+        manualSkillResponse.EnsureSuccessStatusCode();
+        var manualProposal = Assert.IsInstanceOfType<ManualSkillProposalResponse>(
+            await manualSkillResponse.Content
+                .ReadFromJsonAsync<ManualSkillProposalResponse>());
+        Assert.AreEqual(
+            true,
+            manualProposal.Review.GetProperty("requiresConfirmation").GetBoolean());
+        Assert.ContainsSingle(await client.GetFromJsonAsync<TaskDto[]>(
+            $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
+
+        using var confirmManualSkill = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/proposals/{manualProposal.Proposal.Id:D}/confirm")
+        {
+            Content = JsonContent.Create(new ConfirmProposalRequest
+            {
+                ExpectedVersion = manualProposal.Proposal.Version,
+                IdempotencyKey = "api-confirm-manual-skill-0001",
+            }),
+        };
+        confirmManualSkill.Headers.Add(
+            OpenLoopsApi.AntiforgeryHeader,
+            token.Token);
+        using var confirmedManualResponse = await client.SendAsync(confirmManualSkill);
+        confirmedManualResponse.EnsureSuccessStatusCode();
+        var confirmedManual = Assert.IsInstanceOfType<ProposalOutcomeDto>(
+            await confirmedManualResponse.Content.ReadFromJsonAsync<ProposalOutcomeDto>());
+        var confirmedManualTask = Assert.IsInstanceOfType<TaskDto>(confirmedManual.Task);
+
         using var oversizedForm = new MultipartFormDataContent();
         using var oversizedFile = new ByteArrayContent(
             System.Text.Encoding.UTF8.GetBytes(
@@ -601,6 +649,14 @@ public sealed class OpenLoopsApiIntegrationTests
         delete.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
         using var deleted = await client.SendAsync(delete);
         deleted.EnsureSuccessStatusCode();
+
+        using var deleteManual = new HttpRequestMessage(
+            HttpMethod.Delete,
+            $"{OpenLoopsApi.RoutePrefix}/tasks/{confirmedManualTask.Id:D}" +
+            $"?version={confirmedManualTask.Version}&idempotencyKey=api-delete-manual-skill-0001");
+        deleteManual.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var deletedManual = await client.SendAsync(deleteManual);
+        deletedManual.EnsureSuccessStatusCode();
     }
 
     [TestMethod]
