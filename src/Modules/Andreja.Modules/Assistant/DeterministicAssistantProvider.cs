@@ -19,6 +19,7 @@ public sealed class DeterministicAssistantProvider(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        AssistantExecutionContextContract.RequireBoundContext(request);
 
         if (request.SessionId == Guid.Empty)
         {

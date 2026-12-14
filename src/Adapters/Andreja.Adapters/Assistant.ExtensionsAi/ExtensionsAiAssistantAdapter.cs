@@ -44,7 +44,7 @@ public sealed partial class ExtensionsAiAssistantAdapter(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
-        ArgumentNullException.ThrowIfNull(request);
+        AssistantExecutionContextContract.RequireBoundContext(request);
         if (request.SessionId == Guid.Empty)
         {
             throw new ArgumentException("A session ID is required.", nameof(request));

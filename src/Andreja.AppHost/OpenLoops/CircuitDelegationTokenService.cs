@@ -1,20 +1,41 @@
 using Microsoft.AspNetCore.DataProtection;
-using System.Collections.Concurrent;
 using System.Security.Claims;
 using System.Text.Json;
 
 namespace Andreja.AppHost.OpenLoops;
 
-public sealed class CircuitDelegationTokenService(
-    IDataProtectionProvider dataProtectionProvider,
-    TimeProvider timeProvider) : ICircuitDelegationTokenService
+public sealed class CircuitDelegationTokenService : ICircuitDelegationTokenService
 {
     private const int CurrentVersion = 1;
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
-    private readonly IDataProtector protector = dataProtectionProvider.CreateProtector(
-        "Andreja.AppHost.CircuitDelegation",
-        "v1");
-    private readonly ConcurrentDictionary<Guid, DateTimeOffset> consumedNonces = [];
+    private readonly IDataProtector protector;
+    private readonly TimeProvider timeProvider;
+    private readonly ICircuitDelegationReplayStore replayStore;
+
+    public CircuitDelegationTokenService(
+        IDataProtectionProvider dataProtectionProvider,
+        TimeProvider timeProvider)
+        : this(
+            dataProtectionProvider,
+            timeProvider,
+            new InMemoryCircuitDelegationReplayStore())
+    {
+    }
+
+    public CircuitDelegationTokenService(
+        IDataProtectionProvider dataProtectionProvider,
+        TimeProvider timeProvider,
+        ICircuitDelegationReplayStore replayStore)
+    {
+        ArgumentNullException.ThrowIfNull(dataProtectionProvider);
+        ArgumentNullException.ThrowIfNull(timeProvider);
+        ArgumentNullException.ThrowIfNull(replayStore);
+        protector = dataProtectionProvider.CreateProtector(
+            "Andreja.AppHost.CircuitDelegation",
+            "v1");
+        this.timeProvider = timeProvider;
+        this.replayStore = replayStore;
+    }
 
     public string Issue(ClaimsPrincipal principal, string audience)
     {
@@ -68,7 +89,6 @@ public sealed class CircuitDelegationTokenService(
         }
 
         var now = timeProvider.GetUtcNow();
-        RemoveExpiredNonces(now);
         if (payload is null
             || payload.Version != CurrentVersion
             || !string.Equals(payload.Audience, audience, StringComparison.Ordinal)
@@ -86,10 +106,23 @@ public sealed class CircuitDelegationTokenService(
             return Failed("delegation-token-expired");
         }
 
-        if (payload.ExpiresAt - payload.IssuedAt > CircuitDelegation.TokenLifetime
-            || !consumedNonces.TryAdd(payload.Nonce, payload.ExpiresAt))
+        if (payload.ExpiresAt <= payload.IssuedAt
+            || payload.ExpiresAt - payload.IssuedAt > CircuitDelegation.TokenLifetime)
         {
             return Failed("delegation-token-replayed");
+        }
+
+        var claim = replayStore.TryClaim(
+            payload.Nonce,
+            payload.IssuedAt,
+            payload.ExpiresAt,
+            now);
+        if (claim != CircuitDelegationReplayClaimResult.Acquired)
+        {
+            return Failed(
+                claim == CircuitDelegationReplayClaimResult.Replayed
+                    ? "delegation-token-replayed"
+                    : "delegation-state-unavailable");
         }
 
         var identity = new ClaimsIdentity(
@@ -119,14 +152,6 @@ public sealed class CircuitDelegationTokenService(
             ? values[0]
             : throw new InvalidOperationException(
                 $"The circuit principal requires exactly one '{type}' claim.");
-    }
-
-    private void RemoveExpiredNonces(DateTimeOffset now)
-    {
-        foreach (var consumed in consumedNonces.Where(entry => entry.Value <= now))
-        {
-            consumedNonces.TryRemove(consumed.Key, out _);
-        }
     }
 
     private static CircuitDelegationValidation Failed(string code) =>

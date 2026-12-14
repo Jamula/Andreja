@@ -59,6 +59,52 @@ public sealed class CircuitDelegationTests
     }
 
     [TestMethod]
+    public void SharedReplayStoreRejectsClaimsAcrossServiceInstances()
+    {
+        var dataProtection = new EphemeralDataProtectionProvider();
+        var time = new MutableTimeProvider(Now);
+        var replayStore = new InMemoryCircuitDelegationReplayStore();
+        var issuer = new CircuitDelegationTokenService(
+            dataProtection,
+            time,
+            replayStore);
+        var validator = new CircuitDelegationTokenService(
+            dataProtection,
+            time,
+            replayStore);
+        var token = issuer.Issue(Principal(), CircuitDelegation.OpenLoopsAudience);
+
+        var first = validator.ValidateAndConsume(
+            token,
+            CircuitDelegation.OpenLoopsAudience);
+        var replay = issuer.ValidateAndConsume(
+            token,
+            CircuitDelegation.OpenLoopsAudience);
+
+        Assert.IsTrue(first.Succeeded);
+        Assert.IsFalse(replay.Succeeded);
+        Assert.AreEqual("delegation-token-replayed", replay.FailureCode);
+    }
+
+    [TestMethod]
+    public void UnavailableReplayStateFailsClosed()
+    {
+        var service = new CircuitDelegationTokenService(
+            new EphemeralDataProtectionProvider(),
+            new MutableTimeProvider(Now),
+            new UnavailableReplayStore());
+        var token = service.Issue(Principal(), CircuitDelegation.OpenLoopsAudience);
+
+        var result = service.ValidateAndConsume(
+            token,
+            CircuitDelegation.OpenLoopsAudience);
+
+        Assert.IsFalse(result.Succeeded);
+        Assert.IsNull(result.Principal);
+        Assert.AreEqual("delegation-state-unavailable", result.FailureCode);
+    }
+
+    [TestMethod]
     public void MissingOrConflictingTenantAndPrincipalClaimsCannotBeDelegated()
     {
         var service = CreateService(out _);
@@ -110,5 +156,15 @@ public sealed class CircuitDelegationTests
         public override DateTimeOffset GetUtcNow() => now;
 
         public void Advance(TimeSpan duration) => now += duration;
+    }
+
+    private sealed class UnavailableReplayStore : ICircuitDelegationReplayStore
+    {
+        public CircuitDelegationReplayClaimResult TryClaim(
+            Guid nonce,
+            DateTimeOffset issuedAt,
+            DateTimeOffset expiresAt,
+            DateTimeOffset now) =>
+            CircuitDelegationReplayClaimResult.Unavailable;
     }
 }
