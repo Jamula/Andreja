@@ -32,6 +32,7 @@ public sealed class OpenAiCompatibleTransport(
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentNullException.ThrowIfNull(session);
         ArgumentNullException.ThrowIfNull(request);
+        AssistantExecutionContextContract.RequireBoundContext(session);
         cancellationToken.ThrowIfCancellationRequested();
 
         var stopwatch = Stopwatch.StartNew();

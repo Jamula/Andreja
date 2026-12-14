@@ -632,6 +632,23 @@ public sealed class OpenAiCompatibleConformanceTests
     }
 
     [TestMethod]
+    public void OpenLoopsRegistrationHonorsPreRegisteredReplayStore()
+    {
+        var expected = new InMemoryCircuitDelegationReplayStore();
+        var services = new ServiceCollection();
+        services.AddLogging();
+        services.AddSingleton<ICircuitDelegationReplayStore>(expected);
+        services.AddAndrejaOpenLoops(
+            new ConfigurationBuilder().Build(),
+            new TestEnvironment { EnvironmentName = Environments.Development });
+        using var serviceProvider = services.BuildServiceProvider();
+
+        Assert.AreSame(
+            expected,
+            serviceProvider.GetRequiredService<ICircuitDelegationReplayStore>());
+    }
+
+    [TestMethod]
     [DataRow("Endpoint", "")]
     [DataRow("Endpoint", "not a uri")]
     [DataRow("Endpoint", "https://user@provider.example/v1")]

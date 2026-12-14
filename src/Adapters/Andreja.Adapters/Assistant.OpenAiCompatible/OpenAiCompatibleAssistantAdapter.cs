@@ -43,6 +43,7 @@ public sealed class OpenAiCompatibleAssistantAdapter(
         CancellationToken cancellationToken)
     {
         cancellationToken.ThrowIfCancellationRequested();
+        AssistantExecutionContextContract.RequireBoundContext(request);
         if (request.SessionId == Guid.Empty)
         {
             throw new ArgumentException("A session ID is required.", nameof(request));
