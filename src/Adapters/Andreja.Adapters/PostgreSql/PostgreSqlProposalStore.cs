@@ -628,7 +628,7 @@ public sealed class PostgreSqlProposalStore
 
         if (!string.Equals(receipt.Intent, intent, StringComparison.Ordinal))
         {
-            return new(ProposalTransitionOutcome.Conflict, proposal?.ToDomain());
+            return new(ProposalTransitionOutcome.Conflict, null);
         }
 
         return new(
@@ -671,7 +671,7 @@ public sealed class PostgreSqlProposalStore
 
         if (!string.Equals(receipt.Intent, intent, StringComparison.Ordinal))
         {
-            return new(ProposalTransitionOutcome.Conflict, task, proposal?.ToDomain());
+            return new(ProposalTransitionOutcome.Conflict, null, null);
         }
 
         return new(
@@ -690,7 +690,8 @@ public sealed class PostgreSqlProposalStore
             .AsNoTracking()
             .SingleOrDefaultAsync(
                 candidate =>
-                    candidate.ActorId == context.PrincipalId
+                    candidate.TenantId == context.TenantId
+                    && candidate.ActorId == context.PrincipalId
                     && candidate.IdempotencyKey == idempotencyKey,
                 cancellationToken);
 

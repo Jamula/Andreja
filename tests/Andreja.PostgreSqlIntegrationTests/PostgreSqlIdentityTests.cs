@@ -1303,6 +1303,8 @@ public sealed class PostgreSqlIdentityTests
         Assert.AreEqual(
             ProposalTransitionOutcome.Conflict,
             conflictingKeyReuse.Outcome);
+        Assert.IsNull(conflictingKeyReuse.Task);
+        Assert.IsNull(conflictingKeyReuse.Proposal);
     }
 
     [TestMethod]
@@ -1354,7 +1356,11 @@ public sealed class PostgreSqlIdentityTests
         var identity = await SeedTenantAsync("PROPOSAL-DELETE-ATOMIC");
         var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
 
-        async Task<(Proposal Proposal, OpenLoopTask Task, string ConfirmationKey)>
+        async Task<(
+            Proposal Proposal,
+            OpenLoopTask Task,
+            string ConfirmationKey,
+            Guid LegacyProposalId)>
             CreateConfirmedAsync(string label)
         {
             await using var services = CreateProposalServiceProvider();
@@ -1374,10 +1380,34 @@ public sealed class PostgreSqlIdentityTests
                 proposal.ProposalId,
                 proposal.Version,
                 confirmationKey);
-            return (
-                proposal,
-                Assert.IsInstanceOfType<OpenLoopTask>(confirmed.Task),
-                confirmationKey);
+            var task = Assert.IsInstanceOfType<OpenLoopTask>(confirmed.Task);
+            var legacyId = Guid.CreateVersion7();
+            var legacyCanonical = """{"title":"Migrated proposal"}""";
+            var legacy = ProposalRecord.FromDomain(
+                new Proposal(
+                    legacyId,
+                    1,
+                    context.TenantId.Value,
+                    context.PrincipalId.Value,
+                    OpenLoopsPolicy.Purpose,
+                    new("assistant", $"assistant:legacy:{label}", context.PrincipalId.Value),
+                    new(
+                        "create-task",
+                        $"open-loop-task:{label}",
+                        legacyCanonical,
+                        Convert.ToHexString(
+                            SHA256.HashData(Encoding.UTF8.GetBytes(legacyCanonical)))),
+                    new("{}", legacyCanonical),
+                    DateTimeOffset.UtcNow,
+                    DateTimeOffset.UtcNow.AddMinutes(10),
+                    ProposalState.Pending),
+                context.AppUserId);
+            legacy.Confirm(task.Id);
+            var database =
+                scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+            database.Proposals.Add(legacy);
+            await database.SaveChangesAsync();
+            return (proposal, task, confirmationKey, legacyId);
         }
 
         var beforeCommit = await CreateConfirmedAsync("before-commit");
@@ -1409,10 +1439,17 @@ public sealed class PostgreSqlIdentityTests
             var persisted = await verificationApplication.GetProposalAsync(
                 context,
                 target.Proposal.ProposalId);
+            var persistedLegacy = await verification.ServiceProvider
+                .GetRequiredService<AndrejaIdentityDbContext>()
+                .Proposals
+                .SingleAsync(candidate => candidate.Id == target.LegacyProposalId);
             if (checkpoint == OpenLoopsTaskDeletionCheckpoint.BeforeCommit)
             {
                 Assert.IsNotNull(persisted);
                 Assert.IsFalse(ProposalRedaction.IsRedacted(persisted));
+                Assert.AreEqual(target.Task.Id, persistedLegacy.ActiveTaskId);
+                Assert.IsFalse(
+                    ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
                 Assert.Contains(
                     target.Task.Id,
                     (await verificationApplication.ListAsync(context))
@@ -1421,6 +1458,9 @@ public sealed class PostgreSqlIdentityTests
             else
             {
                 Assert.IsNull(persisted);
+                Assert.IsNull(persistedLegacy.ActiveTaskId);
+                Assert.IsFalse(
+                    ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
                 Assert.DoesNotContain(
                     target.Task.Id,
                     (await verificationApplication.ListAsync(context))

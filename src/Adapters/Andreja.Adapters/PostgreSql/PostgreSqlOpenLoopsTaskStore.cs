@@ -440,18 +440,19 @@ public sealed class PostgreSqlOpenLoopsTaskStore : IOpenLoopsTaskStore
                 await DetachTaskReceiptsAsync(task.Id, cancellationToken)
                     .ConfigureAwait(false);
                 var proposals = await database.Proposals
-                    .Where(proposal =>
-                        proposal.ActiveTaskId == task.Id
-                        && proposal.TenantId == context.TenantId
-                        && proposal.ActorId == context.PrincipalId
-                        && proposal.Operation == "open-loops.create-task"
-                        && proposal.State == ProposalState.Confirmed)
+                    .Where(proposal => proposal.ActiveTaskId == task.Id)
                     .ToArrayAsync(cancellationToken)
                     .ConfigureAwait(false);
                 foreach (var proposal in proposals)
                 {
                     proposal.DetachTask();
-                    proposal.RedactTaskContent();
+                    if (proposal.TenantId == context.TenantId
+                        && proposal.ActorId == context.PrincipalId
+                        && proposal.Operation == "open-loops.create-task"
+                        && proposal.State == ProposalState.Confirmed)
+                    {
+                        proposal.RedactTaskContent();
+                    }
                     proposal.RedactTaskContent();
                 }
 

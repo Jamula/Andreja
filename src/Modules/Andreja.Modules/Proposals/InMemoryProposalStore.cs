@@ -81,7 +81,7 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
                     return ValueTask.FromResult(
                         new ProposalTransitionResult(
                             ProposalTransitionOutcome.Conflict,
-                            receipt.Result.Proposal));
+                            null));
                 }
 
                 return ValueTask.FromResult(

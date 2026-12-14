@@ -237,6 +237,7 @@ public sealed class ManualFirstPartySkillTests
             confirmationKey,
             CancellationToken.None);
         Assert.AreEqual(ProposalTransitionOutcome.Conflict, reusedKey.Outcome);
+        Assert.IsNull(reusedKey.Proposal);
     }
 
     [TestMethod]
