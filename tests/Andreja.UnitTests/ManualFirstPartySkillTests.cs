@@ -7,6 +7,8 @@ using Andreja.Platform.Contracts.Execution;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Andreja.UnitTests;
@@ -119,6 +121,95 @@ public sealed class ManualFirstPartySkillTests
             "manual-reminder",
             "2026-12-14T12:00:00+00:00",
             "reminder");
+    }
+
+    [TestMethod]
+    public async Task ManualTaskDeletionPurgesOnlyTargetProposalAndKeepsReplayTombstone()
+    {
+        var fixture = CreateFixture();
+        var targetResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.CalendarCommitmentsManifest,
+                Arguments(
+                    "Delete sensitive review",
+                    "manual-delete-target",
+                    "2026-12-15T16:00:00+00:00")),
+            SkillContext(),
+            CancellationToken.None);
+        if (targetResult.Proposal is not { } targetProposal)
+        {
+            Assert.Fail("Expected a target proposal.");
+            return;
+        }
+
+        const string confirmationKey = "manual-delete-confirm-0001";
+        var confirmation = await fixture.Application.ConfirmAsync(
+            fixture.Context,
+            targetProposal.ProposalId,
+            targetProposal.Version,
+            confirmationKey,
+            CancellationToken.None);
+        var targetTask = Assert.IsInstanceOfType<OpenLoopTask>(confirmation.Task);
+        var otherOperation = await CreateConfirmedProposalAsync(
+            fixture,
+            fixture.Context.PrincipalId.Value,
+            "mcp.call-tool",
+            targetProposal.Operation.ResourceReference,
+            "purge-other-operation");
+        var otherTask = await CreateConfirmedProposalAsync(
+            fixture,
+            fixture.Context.PrincipalId.Value,
+            "open-loops.create-task",
+            $"tasks/{Guid.CreateVersion7():D}",
+            "purge-other-task");
+        var otherPrincipal = await CreateConfirmedProposalAsync(
+            fixture,
+            Guid.CreateVersion7(),
+            "open-loops.create-task",
+            targetProposal.Operation.ResourceReference,
+            "purge-other-principal");
+
+        var deletion = await fixture.Application.DeleteAsync(
+            fixture.Context,
+            targetTask.Id,
+            targetTask.Version,
+            "manual-delete-0001",
+            CancellationToken.None);
+
+        Assert.AreEqual(TaskMutationOutcome.Applied, deletion.Outcome);
+        Assert.IsNull(await fixture.Application.GetProposalAsync(
+            fixture.Context,
+            targetProposal.ProposalId,
+            CancellationToken.None));
+        foreach (var unrelated in new[] { otherOperation, otherTask, otherPrincipal })
+        {
+            Assert.IsNotNull(await fixture.ProposalStore.GetAsync(
+                fixture.Context.TenantId.Value,
+                unrelated.ProposalId,
+                CancellationToken.None));
+        }
+
+        var replay = await fixture.Application.ConfirmAsync(
+            fixture.Context,
+            targetProposal.ProposalId,
+            targetProposal.Version,
+            confirmationKey,
+            CancellationToken.None);
+        Assert.AreEqual(ProposalTransitionOutcome.IdempotentReplay, replay.Outcome);
+        Assert.IsNull(replay.Task);
+        if (replay.Proposal is not { } replayProposal)
+        {
+            Assert.Fail("Expected a redacted proposal tombstone.");
+            return;
+        }
+        Assert.IsTrue(ProposalRedaction.IsRedacted(replayProposal));
+        var reusedKey = await fixture.Application.ConfirmAsync(
+            fixture.Context,
+            Guid.CreateVersion7(),
+            1,
+            confirmationKey,
+            CancellationToken.None);
+        Assert.AreEqual(ProposalTransitionOutcome.Conflict, reusedKey.Outcome);
     }
 
     [TestMethod]
@@ -551,6 +642,53 @@ public sealed class ManualFirstPartySkillTests
                 },
             },
         };
+    }
+
+    private static async Task<Proposal> CreateConfirmedProposalAsync(
+        TestFixture fixture,
+        Guid actorId,
+        string operation,
+        string resourceReference,
+        string idempotencyKey)
+    {
+        var canonical = "{}";
+        var proposal = new Proposal(
+            Guid.CreateVersion7(),
+            1,
+            fixture.Context.TenantId.Value,
+            actorId,
+            OpenLoopsPolicy.Purpose,
+            new("test", resourceReference, actorId),
+            new(
+                operation,
+                resourceReference,
+                canonical,
+                Convert.ToHexString(
+                    SHA256.HashData(Encoding.UTF8.GetBytes(canonical)))),
+            new("{}", canonical),
+            Now,
+            Now.AddMinutes(10),
+            ProposalState.Pending);
+        Assert.IsTrue(await fixture.ProposalStore.TryCreateAsync(
+            proposal,
+            CancellationToken.None));
+        var transition = await fixture.ProposalStore.TryTransitionAsync(
+            new(
+                proposal.ProposalId,
+                proposal.Version,
+                proposal.TenantId,
+                proposal.ActorId,
+                ProposalAction.Confirm,
+                idempotencyKey,
+                Now),
+            CancellationToken.None);
+        if (transition.Proposal is not { } confirmed)
+        {
+            Assert.Fail("Expected a confirmed fixture proposal.");
+            throw new InvalidOperationException("Unreachable.");
+        }
+
+        return confirmed;
     }
 
     private sealed record TestFixture(

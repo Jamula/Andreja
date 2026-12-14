@@ -14,6 +14,7 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
@@ -1268,6 +1269,29 @@ public sealed class PostgreSqlIdentityTests
             "precision-delete");
         Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
         Assert.IsNull(await restarted.GetProposalAsync(context, proposal.ProposalId));
+        var deletionReplay = await restarted.ConfirmAsync(
+            context,
+            proposal.ProposalId,
+            proposal.Version,
+            "precision-confirmation");
+        Assert.AreEqual(
+            ProposalTransitionOutcome.IdempotentReplay,
+            deletionReplay.Outcome);
+        Assert.IsNull(deletionReplay.Task);
+        if (deletionReplay.Proposal is not { } deletionTombstone)
+        {
+            Assert.Fail("Expected a redacted proposal tombstone.");
+            return;
+        }
+        Assert.IsTrue(ProposalRedaction.IsRedacted(deletionTombstone));
+        var conflictingKeyReuse = await restarted.ConfirmAsync(
+            context,
+            Guid.CreateVersion7(),
+            1,
+            "precision-confirmation");
+        Assert.AreEqual(
+            ProposalTransitionOutcome.Conflict,
+            conflictingKeyReuse.Outcome);
     }
 
     [TestMethod]
@@ -1311,6 +1335,100 @@ public sealed class PostgreSqlIdentityTests
         var store = normalScope.ServiceProvider.GetRequiredService<IProposalStore>();
 
         Assert.IsFalse(await store.TryCreateAsync(proposal, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task TaskDeletionAndProposalRedactionCommitAtomically()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-DELETE-ATOMIC");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+
+        async Task<(Proposal Proposal, OpenLoopTask Task, string ConfirmationKey)>
+            CreateConfirmedAsync(string label)
+        {
+            await using var services = CreateProposalServiceProvider();
+            await using var scope = services.CreateAsyncScope();
+            scope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var proposal = await application.ProposeAsync(
+                context,
+                new(label, "Sensitive notes.", null),
+                $"assistant:{label}");
+            var confirmationKey = $"confirm-{label}";
+            var confirmed = await application.ConfirmAsync(
+                context,
+                proposal.ProposalId,
+                proposal.Version,
+                confirmationKey);
+            return (
+                proposal,
+                Assert.IsInstanceOfType<OpenLoopTask>(confirmed.Task),
+                confirmationKey);
+        }
+
+        var beforeCommit = await CreateConfirmedAsync("before-commit");
+        var afterCommit = await CreateConfirmedAsync("after-commit");
+        foreach (var (target, checkpoint) in new[]
+                 {
+                     (beforeCommit, OpenLoopsTaskDeletionCheckpoint.BeforeCommit),
+                     (afterCommit, OpenLoopsTaskDeletionCheckpoint.AfterCommit),
+                 })
+        {
+            await using var failingServices = CreateProposalServiceProvider(
+                deletionFaultInjector: new ThrowAtDeletionCheckpoint(checkpoint));
+            await using var failingScope = failingServices.CreateAsyncScope();
+            failingScope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            await Assert.ThrowsExactlyAsync<SimulatedProcessCrashException>(() =>
+                failingScope.ServiceProvider
+                    .GetRequiredService<OpenLoopsTaskApplication>()
+                    .DeleteAsync(
+                        context,
+                        target.Task.Id,
+                        target.Task.Version,
+                        $"delete-{target.Task.Id:D}"));
+
+            await using var verification = CreateScope(context);
+            var verificationApplication =
+                verification.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var persisted = await verificationApplication.GetProposalAsync(
+                context,
+                target.Proposal.ProposalId);
+            if (checkpoint == OpenLoopsTaskDeletionCheckpoint.BeforeCommit)
+            {
+                Assert.IsNotNull(persisted);
+                Assert.IsFalse(ProposalRedaction.IsRedacted(persisted));
+                Assert.Contains(
+                    target.Task.Id,
+                    (await verificationApplication.ListAsync(context))
+                    .Select(task => task.Id));
+            }
+            else
+            {
+                Assert.IsNull(persisted);
+                Assert.DoesNotContain(
+                    target.Task.Id,
+                    (await verificationApplication.ListAsync(context))
+                    .Select(task => task.Id));
+                var replay = await verificationApplication.ConfirmAsync(
+                    context,
+                    target.Proposal.ProposalId,
+                    target.Proposal.Version,
+                    target.ConfirmationKey);
+                Assert.AreEqual(
+                    ProposalTransitionOutcome.IdempotentReplay,
+                    replay.Outcome);
+                Assert.IsNull(replay.Task);
+                Assert.IsTrue(ProposalRedaction.IsRedacted(
+                    replay.Proposal
+                    ?? throw new InvalidOperationException(
+                        "Expected a redacted proposal tombstone.")));
+            }
+        }
     }
 
     [TestMethod]
@@ -2153,7 +2271,8 @@ public sealed class PostgreSqlIdentityTests
     private ServiceProvider CreateProposalServiceProvider(
         IProposalConfirmationFaultInjector? faultInjector = null,
         TimeProvider? timeProvider = null,
-        IProposalCreationFaultInjector? creationFaultInjector = null)
+        IProposalCreationFaultInjector? creationFaultInjector = null,
+        IOpenLoopsTaskDeletionFaultInjector? deletionFaultInjector = null)
     {
         var collection = new ServiceCollection();
         collection.AddLogging();
@@ -2170,6 +2289,13 @@ public sealed class PostgreSqlIdentityTests
                 provider.GetRequiredService<ITenantPrincipalContextAccessor>(),
                 faultInjector,
                 creationFaultInjector));
+        }
+        if (deletionFaultInjector is not null)
+        {
+            collection.Replace(ServiceDescriptor.Scoped<IOpenLoopsTaskStore>(provider => new PostgreSqlOpenLoopsTaskStore(
+                provider.GetRequiredService<AndrejaIdentityDbContext>(),
+                provider.GetRequiredService<ITenantPrincipalContextAccessor>(),
+                deletionFaultInjector)));
         }
 
         return collection.BuildServiceProvider(
@@ -2222,6 +2348,24 @@ public sealed class PostgreSqlIdentityTests
     }
 
     private sealed class SimulatedDbException : DbException;
+
+    private sealed class ThrowAtDeletionCheckpoint(
+        OpenLoopsTaskDeletionCheckpoint target)
+        : IOpenLoopsTaskDeletionFaultInjector
+    {
+        public ValueTask OnCheckpointAsync(
+            OpenLoopsTaskDeletionCheckpoint checkpoint,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkpoint == target)
+            {
+                throw new SimulatedProcessCrashException();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
 
     private sealed class SimulatedProcessCrashException : Exception;
 

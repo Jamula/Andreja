@@ -1,13 +1,33 @@
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Platform.Contracts.Proposals;
 using Microsoft.EntityFrameworkCore;
 
 namespace Andreja.Adapters.PostgreSql;
 
-public sealed class PostgreSqlOpenLoopsTaskStore(
-    AndrejaIdentityDbContext database,
-    ITenantPrincipalContextAccessor contextAccessor) : IOpenLoopsTaskStore
+public sealed class PostgreSqlOpenLoopsTaskStore : IOpenLoopsTaskStore
 {
+    private readonly AndrejaIdentityDbContext database;
+    private readonly ITenantPrincipalContextAccessor contextAccessor;
+    private readonly IOpenLoopsTaskDeletionFaultInjector? deletionFaultInjector;
+
+    public PostgreSqlOpenLoopsTaskStore(
+        AndrejaIdentityDbContext database,
+        ITenantPrincipalContextAccessor contextAccessor)
+        : this(database, contextAccessor, null)
+    {
+    }
+
+    internal PostgreSqlOpenLoopsTaskStore(
+        AndrejaIdentityDbContext database,
+        ITenantPrincipalContextAccessor contextAccessor,
+        IOpenLoopsTaskDeletionFaultInjector? deletionFaultInjector)
+    {
+        this.database = database;
+        this.contextAccessor = contextAccessor;
+        this.deletionFaultInjector = deletionFaultInjector;
+    }
+
     public async Task<IReadOnlyList<OpenLoopTask>> ListAsync(
         TenantPrincipalContext context,
         CancellationToken cancellationToken = default)
@@ -420,12 +440,19 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
                 await DetachTaskReceiptsAsync(task.Id, cancellationToken)
                     .ConfigureAwait(false);
                 var proposals = await database.Proposals
-                    .Where(proposal => proposal.ActiveTaskId == task.Id)
+                    .Where(proposal =>
+                        proposal.ActiveTaskId == task.Id
+                        && proposal.TenantId == context.TenantId
+                        && proposal.ActorId == context.PrincipalId
+                        && proposal.Operation == "open-loops.create-task"
+                        && proposal.State == ProposalState.Confirmed)
                     .ToArrayAsync(cancellationToken)
                     .ConfigureAwait(false);
                 foreach (var proposal in proposals)
                 {
                     proposal.DetachTask();
+                    proposal.RedactTaskContent();
+                    proposal.RedactTaskContent();
                 }
 
                 var proposalReceipts = await database.ProposalReceipts
@@ -442,8 +469,22 @@ public sealed class PostgreSqlOpenLoopsTaskStore(
 
             try
             {
+                if (delete && deletionFaultInjector is not null)
+                {
+                    await deletionFaultInjector.OnCheckpointAsync(
+                        OpenLoopsTaskDeletionCheckpoint.BeforeCommit,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
                 await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
                 await transaction.CommitAsync(cancellationToken).ConfigureAwait(false);
+                if (delete && deletionFaultInjector is not null)
+                {
+                    await deletionFaultInjector.OnCheckpointAsync(
+                        OpenLoopsTaskDeletionCheckpoint.AfterCommit,
+                        cancellationToken).ConfigureAwait(false);
+                }
+
                 return new(TaskMutationOutcome.Applied, task);
             }
             catch (DbUpdateConcurrencyException)

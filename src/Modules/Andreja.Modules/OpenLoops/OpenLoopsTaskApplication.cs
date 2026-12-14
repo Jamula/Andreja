@@ -282,6 +282,13 @@ public sealed class OpenLoopsTaskApplication(
             return new(transition.Outcome, null, transition.Proposal);
         }
 
+        if (transition.Outcome == ProposalTransitionOutcome.IdempotentReplay
+            && ProposalRedaction.IsRedacted(transition.Proposal))
+        {
+            RecordConfirmationTelemetry(transition.Outcome);
+            return new(transition.Outcome, null, transition.Proposal);
+        }
+
         var task = MaterializeTask(context, transition.Proposal);
         var mutation = await taskStore.CreateAsync(
             context,
@@ -578,7 +585,7 @@ public sealed class OpenLoopsTaskApplication(
                 context.TenantId.Value,
                 context.PrincipalId.Value,
                 $"tasks/{taskId:D}",
-                cancellationToken).ConfigureAwait(false);
+                CancellationToken.None).ConfigureAwait(false);
         }
 
         return result;

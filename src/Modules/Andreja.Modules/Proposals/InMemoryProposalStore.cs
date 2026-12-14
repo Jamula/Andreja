@@ -8,7 +8,7 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
 {
     private readonly object gate = new();
     private readonly Dictionary<Guid, Proposal> proposals = [];
-    private readonly Dictionary<(Guid ProposalId, string Key), TransitionReceipt> receipts = [];
+    private readonly Dictionary<(Guid TenantId, Guid ActorId, string Key), TransitionReceipt> receipts = [];
     private readonly HashSet<Guid> auditEntryIds = [];
     private readonly List<ProposalAuditEntry> auditEntries = [];
 
@@ -45,7 +45,12 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         lock (gate)
         {
             proposals.TryGetValue(proposalId, out var proposal);
-            return ValueTask.FromResult(proposal?.TenantId == tenantId ? proposal : null);
+            return ValueTask.FromResult(
+                proposal?.TenantId == tenantId
+                && proposal is not null
+                && !ProposalRedaction.IsRedacted(proposal)
+                    ? proposal
+                    : null);
         }
     }
 
@@ -64,7 +69,10 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
                     null));
             }
 
-            var receiptKey = (request.ProposalId, request.IdempotencyKey);
+            var receiptKey = (
+                request.TenantId,
+                request.ActorId,
+                request.IdempotencyKey);
             if (receipts.TryGetValue(receiptKey, out var receipt))
             {
                 var exactRetry = IsSameIntent(receipt.Request, request);
@@ -151,27 +159,46 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         ArgumentException.ThrowIfNullOrWhiteSpace(resourceReference);
         lock (gate)
         {
-            var proposalIds = proposals.Values
+            var matchingProposals = proposals.Values
                 .Where(proposal =>
                     proposal.TenantId == tenantId
                     && proposal.ActorId == actorId
+                    && proposal.State == ProposalState.Confirmed
+                    && string.Equals(
+                        proposal.Operation.Operation,
+                        "open-loops.create-task",
+                        StringComparison.Ordinal)
                     && string.Equals(
                         proposal.Operation.ResourceReference,
                         resourceReference,
                         StringComparison.Ordinal))
+                .ToArray();
+            var proposalIds = matchingProposals
                 .Select(proposal => proposal.ProposalId)
                 .ToHashSet();
-            foreach (var proposalId in proposalIds)
+            var redacted = matchingProposals.ToDictionary(
+                proposal => proposal.ProposalId,
+                ProposalRedaction.Apply);
+            foreach (var proposal in redacted)
             {
-                proposals.Remove(proposalId);
+                proposals[proposal.Key] = proposal.Value;
             }
 
-            var receiptKeys = receipts.Keys
-                .Where(key => proposalIds.Contains(key.ProposalId))
+            var matchingReceipts = receipts
+                .Where(pair => proposalIds.Contains(pair.Value.Result.Proposal?.ProposalId
+                    ?? pair.Value.Request.ProposalId))
                 .ToArray();
-            foreach (var receiptKey in receiptKeys)
+            foreach (var receipt in matchingReceipts)
             {
-                receipts.Remove(receiptKey);
+                var result = receipt.Value.Result;
+                if (result.Proposal is not null
+                    && redacted.TryGetValue(result.Proposal.ProposalId, out var replacement))
+                {
+                    receipts[receipt.Key] = receipt.Value with
+                    {
+                        Result = result with { Proposal = replacement },
+                    };
+                }
             }
         }
 
@@ -222,7 +249,8 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         ProposalTransitionRequest request,
         ProposalTransitionResult result)
     {
-        receipts[(request.ProposalId, request.IdempotencyKey)] = new(request, result);
+        receipts[(request.TenantId, request.ActorId, request.IdempotencyKey)] =
+            new(request, result);
         return result;
     }
 

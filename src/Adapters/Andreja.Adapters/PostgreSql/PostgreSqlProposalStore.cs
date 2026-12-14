@@ -164,6 +164,8 @@ public sealed class PostgreSqlProposalStore
                 .Where(proposal =>
                     proposal.TenantId == context.TenantId
                     && proposal.ActorId == context.PrincipalId
+                    && proposal.State == ProposalState.Confirmed
+                    && proposal.Operation == "open-loops.create-task"
                     && proposal.ResourceReference == resourceReference)
                 .ToArrayAsync(cancellationToken)
                 .ConfigureAwait(false);
@@ -172,18 +174,12 @@ public sealed class PostgreSqlProposalStore
                 return;
             }
 
-            var proposalIds = proposals.Select(proposal => proposal.Id).ToArray();
-            var receipts = await database.ProposalReceipts
-                .Where(receipt => proposalIds.Contains(receipt.ProposalId))
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var audits = await database.ProposalAudits
-                .Where(audit => proposalIds.Contains(audit.ProposalId))
-                .ToArrayAsync(cancellationToken)
-                .ConfigureAwait(false);
-            database.ProposalReceipts.RemoveRange(receipts);
-            database.ProposalAudits.RemoveRange(audits);
-            database.Proposals.RemoveRange(proposals);
+            foreach (var proposal in proposals)
+            {
+                proposal.DetachTask();
+                proposal.RedactTaskContent();
+            }
+
             await database.SaveChangesAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (OperationCanceledException)
@@ -284,7 +280,10 @@ public sealed class PostgreSqlProposalStore
         }
 
         var domain = proposal.ToDomain();
-        return CanAccessOperation(current, domain) ? domain : null;
+        return !ProposalRedaction.IsRedacted(domain)
+               && CanAccessOperation(current, domain)
+            ? domain
+            : null;
     }
 
     public async ValueTask<ProposalTransitionResult> TryTransitionAsync(
