@@ -165,6 +165,47 @@ public sealed class ManualFirstPartySkillTests
                 "Expected a cancelled proposal tombstone.")));
         Assert.IsNull(staleConfirmation.Task);
 
+        var raceResult = await fixture.Host.InvokeAsync(
+            Invocation(
+                ManualFirstPartySkills.FinanceAdministrationManifest,
+                Arguments(
+                    "Concurrent delete and confirm",
+                    "manual-concurrent",
+                    null)),
+            SkillContext(),
+            CancellationToken.None);
+        if (raceResult.Proposal is not { } raceProposal)
+        {
+            Assert.Fail("Expected a proposal for the concurrent race.");
+            return;
+        }
+        var deleteRace = Task.Run(async () =>
+            await fixture.Application.DeleteManualProposalAsync(
+                fixture.Context,
+                raceProposal.ProposalId,
+                CancellationToken.None));
+        var confirmRace = Task.Run(async () =>
+            await fixture.Application.ConfirmAsync(
+                fixture.Context,
+                raceProposal.ProposalId,
+                raceProposal.Version,
+                "confirm-concurrent-manual",
+                CancellationToken.None));
+        await Task.WhenAll(deleteRace, confirmRace);
+        if (deleteRace.Result)
+        {
+            Assert.AreNotEqual(
+                ProposalTransitionOutcome.Applied,
+                confirmRace.Result.Outcome);
+            Assert.IsNull(confirmRace.Result.Task);
+        }
+        else
+        {
+            Assert.AreEqual(
+                ProposalTransitionOutcome.Applied,
+                confirmRace.Result.Outcome);
+        }
+
         var targetResult = await fixture.Host.InvokeAsync(
             Invocation(
                 ManualFirstPartySkills.CalendarCommitmentsManifest,
