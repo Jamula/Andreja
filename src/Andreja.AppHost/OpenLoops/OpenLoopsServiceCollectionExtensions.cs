@@ -60,7 +60,7 @@ public static class OpenLoopsServiceCollectionExtensions
 
         services.AddCascadingAuthenticationState();
         services.AddSingleton<TimeProvider>(TimeProvider.System);
-        services.AddSingleton<
+        services.TryAddSingleton<
             ICircuitDelegationReplayStore,
             InMemoryCircuitDelegationReplayStore>();
         services.AddSingleton<

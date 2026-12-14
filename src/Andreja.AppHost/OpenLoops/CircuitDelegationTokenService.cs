@@ -112,11 +112,21 @@ public sealed class CircuitDelegationTokenService : ICircuitDelegationTokenServi
             return Failed("delegation-token-replayed");
         }
 
-        var claim = replayStore.TryClaim(
-            payload.Nonce,
-            payload.IssuedAt,
-            payload.ExpiresAt,
-            now);
+        CircuitDelegationReplayClaimResult claim;
+        try
+        {
+            claim = replayStore.TryClaim(
+                payload.Nonce,
+                payload.IssuedAt,
+                payload.ExpiresAt,
+                now);
+        }
+        catch (Exception exception) when (
+            exception is TimeoutException or IOException)
+        {
+            return Failed("delegation-state-unavailable");
+        }
+
         if (claim != CircuitDelegationReplayClaimResult.Acquired)
         {
             return Failed(

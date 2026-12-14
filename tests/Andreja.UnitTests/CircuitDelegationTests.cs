@@ -89,19 +89,67 @@ public sealed class CircuitDelegationTests
     [TestMethod]
     public void UnavailableReplayStateFailsClosed()
     {
-        var service = new CircuitDelegationTokenService(
-            new EphemeralDataProtectionProvider(),
-            new MutableTimeProvider(Now),
-            new UnavailableReplayStore());
-        var token = service.Issue(Principal(), CircuitDelegation.OpenLoopsAudience);
+        ICircuitDelegationReplayStore[] stores =
+        [
+            new UnavailableReplayStore(),
+            new TimedOutReplayStore(),
+        ];
+        foreach (var store in stores)
+        {
+            var service = new CircuitDelegationTokenService(
+                new EphemeralDataProtectionProvider(),
+                new MutableTimeProvider(Now),
+                store);
+            var token = service.Issue(Principal(), CircuitDelegation.OpenLoopsAudience);
 
-        var result = service.ValidateAndConsume(
-            token,
+            var result = service.ValidateAndConsume(
+                token,
+                CircuitDelegation.OpenLoopsAudience);
+
+            Assert.IsFalse(result.Succeeded);
+            Assert.IsNull(result.Principal);
+            Assert.AreEqual("delegation-state-unavailable", result.FailureCode);
+        }
+    }
+
+    [TestMethod]
+    public void BackwardClockAfterExpiryCannotReclaimConsumedNonce()
+    {
+        var dataProtection = new EphemeralDataProtectionProvider();
+        var replayStore = new InMemoryCircuitDelegationReplayStore();
+        var originalTime = new MutableTimeProvider(Now);
+        var advancedTime = new MutableTimeProvider(Now);
+        var originalValidator = new CircuitDelegationTokenService(
+            dataProtection,
+            originalTime,
+            replayStore);
+        var advancedValidator = new CircuitDelegationTokenService(
+            dataProtection,
+            advancedTime,
+            replayStore);
+        var original = originalValidator.Issue(
+            Principal(),
+            CircuitDelegation.OpenLoopsAudience);
+        Assert.IsTrue(advancedValidator.ValidateAndConsume(
+            original,
+            CircuitDelegation.OpenLoopsAudience).Succeeded);
+
+        advancedTime.Advance(CircuitDelegation.TokenLifetime.Add(TimeSpan.FromSeconds(1)));
+        var replacement = advancedValidator.Issue(
+            Principal(),
+            CircuitDelegation.OpenLoopsAudience);
+        Assert.IsTrue(advancedValidator.ValidateAndConsume(
+            replacement,
+            CircuitDelegation.OpenLoopsAudience).Succeeded);
+
+        var replayWithOlderClock = originalValidator.ValidateAndConsume(
+            original,
             CircuitDelegation.OpenLoopsAudience);
 
-        Assert.IsFalse(result.Succeeded);
-        Assert.IsNull(result.Principal);
-        Assert.AreEqual("delegation-state-unavailable", result.FailureCode);
+        Assert.IsFalse(replayWithOlderClock.Succeeded);
+        Assert.AreEqual(
+            "delegation-state-unavailable",
+            replayWithOlderClock.FailureCode);
     }
 
     [TestMethod]
@@ -166,5 +214,15 @@ public sealed class CircuitDelegationTests
             DateTimeOffset expiresAt,
             DateTimeOffset now) =>
             CircuitDelegationReplayClaimResult.Unavailable;
+    }
+
+    private sealed class TimedOutReplayStore : ICircuitDelegationReplayStore
+    {
+        public CircuitDelegationReplayClaimResult TryClaim(
+            Guid nonce,
+            DateTimeOffset issuedAt,
+            DateTimeOffset expiresAt,
+            DateTimeOffset now) =>
+            throw new TimeoutException("Synthetic replay backend timeout.");
     }
 }

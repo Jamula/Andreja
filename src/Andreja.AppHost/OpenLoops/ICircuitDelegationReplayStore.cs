@@ -9,7 +9,12 @@ public enum CircuitDelegationReplayClaimResult
 
 public interface ICircuitDelegationReplayStore
 {
-    // The claim must be atomic across every token-service instance sharing the store.
+    /// <summary>
+    /// Atomically claims a nonce for every token-service instance sharing the store.
+    /// Implementations must translate operational backend failures to
+    /// <see cref="CircuitDelegationReplayClaimResult.Unavailable"/>; programming
+    /// errors may propagate.
+    /// </summary>
     CircuitDelegationReplayClaimResult TryClaim(
         Guid nonce,
         DateTimeOffset issuedAt,
