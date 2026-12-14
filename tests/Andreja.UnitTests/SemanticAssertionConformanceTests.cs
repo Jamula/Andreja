@@ -464,6 +464,38 @@ public sealed class SemanticAssertionConformanceTests
             SubjectId,
             future.Predicate,
             validFrom));
+        var futureDerived = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "future-derived",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.5m, "bounded-rule", "1", "Derived from future input."),
+            derivedFrom: [future.AssertionId]);
+        var futureGrandchild = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "future-grandchild",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.5m, "bounded-rule", "1", "Transitively derived."),
+            derivedFrom: [futureDerived.AssertionId]);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            futureLedger.Append(Context(), futureDerived).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            futureLedger.Append(Context(), futureGrandchild).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            futureLedger.Evaluate(Use(
+                futureGrandchild,
+                SemanticUseKind.OwnerRead,
+                RecordedAt)).Outcome);
+        Assert.IsEmpty(futureLedger.Export(
+            Context(),
+            "tenant-local-1",
+            RecordedAt).Assertions);
 
         var validityLedger = CreateLedger();
         var validity = CreateAssertion(validTo: RecordedAt.AddMinutes(10));
@@ -559,20 +591,12 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(
             SemanticEvaluationOutcome.Allowed,
             crossPurposeLedger.Append(Context(profilePurpose), profileInput).Outcome);
+        var crossPurposeResult =
+            crossPurposeLedger.Append(Context(brandPurpose), brandDerived);
         Assert.AreEqual(
-            SemanticEvaluationOutcome.Allowed,
-            crossPurposeLedger.Append(Context(brandPurpose), brandDerived).Outcome);
-        Assert.IsEmpty(crossPurposeLedger.Export(
-            Context(brandPurpose),
-            "tenant-local-1",
-            RecordedAt.AddMinutes(10)).Assertions);
-        Assert.AreEqual(
-            SemanticEvaluationOutcome.NotFound,
-            crossPurposeLedger.Evaluate(Use(
-                brandDerived,
-                SemanticUseKind.OwnerRead,
-                RecordedAt.AddMinutes(10),
-                context: Context(brandPurpose))).Outcome);
+            SemanticEvaluationOutcome.Invalid,
+            crossPurposeResult.Outcome);
+        Assert.AreEqual("invalid-derivation", crossPurposeResult.Reason);
     }
 
     [TestMethod]

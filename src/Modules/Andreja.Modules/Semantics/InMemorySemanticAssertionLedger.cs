@@ -192,8 +192,7 @@ public sealed class InMemorySemanticAssertionLedger
         {
             ExpireDueAssertions(context, occurredAt);
             return assertions.Values.Any(assertion =>
-                states[assertion.AssertionId] == AssertionLifecycleState.Active
-                && TemporalFailure(assertion, occurredAt) is null
+                IsCurrentAt(assertion, occurredAt)
                 && ValidateScope(context, assertion) is null
                 && assertion.Handling.AllowedPurposes.Contains(
                     context.Purpose,
@@ -539,12 +538,11 @@ public sealed class InMemorySemanticAssertionLedger
 
             var temporalFailure = TemporalFailure(assertion, request.OccurredAt);
             ExpireDueAssertions(request.Context, request.OccurredAt);
-            if (temporalFailure is not null
-                || states[request.AssertionId] != AssertionLifecycleState.Active)
+            if (!IsCurrentAt(assertion, request.OccurredAt))
             {
                 return Denied(
                     SemanticEvaluationOutcome.NotFound,
-                    temporalFailure ?? "assertion-not-active");
+                    temporalFailure ?? "assertion-input-not-current");
             }
 
             if (request.ExpectedVersion != assertion.Version)
@@ -645,8 +643,7 @@ public sealed class InMemorySemanticAssertionLedger
         {
             ExpireDueAssertions(context, exportedAt);
             var exportedAssertions = assertions.Values
-                .Where(assertion => states[assertion.AssertionId] == AssertionLifecycleState.Active)
-                .Where(assertion => TemporalFailure(assertion, exportedAt) is null)
+                .Where(assertion => IsCurrentAt(assertion, exportedAt))
                 .Where(assertion => ValidateScope(context, assertion) is null)
                 .Where(assertion => assertion.Handling.AllowedPurposes.Contains(
                     context.Purpose,
@@ -734,8 +731,7 @@ public sealed class InMemorySemanticAssertionLedger
                     assertion.Predicate,
                     predicate,
                     StringComparison.Ordinal))
-                .Where(assertion => states[assertion.AssertionId] == AssertionLifecycleState.Active)
-                .Where(assertion => TemporalFailure(assertion, occurredAt) is null)
+                .Where(assertion => IsCurrentAt(assertion, occurredAt))
                 .Where(assertion => ValidateScope(context, assertion) is null)
                 .Where(assertion => assertion.Handling.AllowedPurposes.Contains(
                     context.Purpose,
@@ -1035,7 +1031,11 @@ public sealed class InMemorySemanticAssertionLedger
         && states[inputId] == AssertionLifecycleState.Active
         && input.TenantId == assertion.TenantId
         && input.AppUserId == assertion.AppUserId
-        && input.PrincipalId == assertion.PrincipalId;
+        && input.PrincipalId == assertion.PrincipalId
+        && assertion.Handling.AllowedPurposes.All(
+            purpose => input.Handling.AllowedPurposes.Contains(
+                purpose,
+                StringComparer.Ordinal));
 
     private bool DependsOn(
         ProfileAssertionId assertionId,
@@ -1049,6 +1049,46 @@ public sealed class InMemorySemanticAssertionLedger
         return assertions.TryGetValue(assertionId, out var assertion)
             && assertion.DerivedFromAssertionIds.Any(
                 inputId => DependsOn(inputId, targetId));
+    }
+
+    private bool IsCurrentAt(
+        ProfileAssertion assertion,
+        DateTimeOffset occurredAt)
+    {
+        if (!states.TryGetValue(assertion.AssertionId, out var state)
+            || state != AssertionLifecycleState.Active
+            || TemporalFailure(assertion, occurredAt) is not null)
+        {
+            return false;
+        }
+
+        return AreInputsCurrentAt(
+            assertion,
+            occurredAt,
+            [assertion.AssertionId]);
+    }
+
+    private bool AreInputsCurrentAt(
+        ProfileAssertion assertion,
+        DateTimeOffset occurredAt,
+        HashSet<ProfileAssertionId> path)
+    {
+        foreach (var inputId in assertion.DerivedFromAssertionIds)
+        {
+            if (!path.Add(inputId)
+                || !assertions.TryGetValue(inputId, out var input)
+                || !states.TryGetValue(inputId, out var inputState)
+                || inputState != AssertionLifecycleState.Active
+                || TemporalFailure(input, occurredAt) is not null
+                || !AreInputsCurrentAt(input, occurredAt, path))
+            {
+                return false;
+            }
+
+            path.Remove(inputId);
+        }
+
+        return true;
     }
 
     private static bool IsExtensionValid(
