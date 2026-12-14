@@ -4,6 +4,7 @@ using Andreja.Adapters.Assistant.OpenAiCompatible;
 using Andreja.Adapters.OpenLoops;
 using Andreja.Adapters.PostgreSql;
 using Andreja.AppHost.Hosting;
+using Andreja.Modules.Assistant;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Proposals;
@@ -140,6 +141,9 @@ public static class OpenLoopsServiceCollectionExtensions
         }
 
         services.TryAddSingleton<IControlPlaneTelemetry>(NullControlPlaneTelemetry.Instance);
+        services.TryAddSingleton<InMemoryAssistantSessionAuditSink>();
+        services.TryAddSingleton<IAssistantSessionAuditSink>(
+            provider => provider.GetRequiredService<InMemoryAssistantSessionAuditSink>());
         services.TryAddSingleton<ILocalOpenLoopsImportParser, LocalOpenLoopsImportParser>();
         services.TryAddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         services.AddScoped<OpenLoopsTaskApplication>();
@@ -169,9 +173,11 @@ public static class OpenLoopsServiceCollectionExtensions
                     CreateOpenAiHandler(
                         CreateProfile(GetValidatedOpenAiOptions(provider))));
             services.AddSingleton<IAssistantProvider>(provider =>
-                new OpenAiCompatibleAssistantAdapter(
-                    CreateProfile(GetValidatedOpenAiOptions(provider)),
-                    provider.GetRequiredService<OpenAiCompatibleTransport>()));
+                CreateRuntimeProvider(
+                    provider,
+                    new OpenAiCompatibleAssistantAdapter(
+                        CreateProfile(GetValidatedOpenAiOptions(provider)),
+                        provider.GetRequiredService<OpenAiCompatibleTransport>())));
         }
         else if (openLoops.AssistantProvider == "microsoft-extensions-ai")
         {
@@ -207,16 +213,20 @@ public static class OpenLoopsServiceCollectionExtensions
                 var extensionsAi = provider.GetRequiredService<IOptions<OpenLoopsOptions>>()
                     .Value
                     .ExtensionsAi;
-                return new ExtensionsAiAssistantAdapter(
-                    CreateExtensionsAiProfile(extensionsAi),
-                    provider.GetRequiredService<IChatClient>(),
-                    extensionsAi.ApprovedExternalTotalUnits);
+                return CreateRuntimeProvider(
+                    provider,
+                    new ExtensionsAiAssistantAdapter(
+                        CreateExtensionsAiProfile(extensionsAi),
+                        provider.GetRequiredService<IChatClient>(),
+                        extensionsAi.ApprovedExternalTotalUnits));
             });
         }
         else
         {
-            services.AddSingleton<IAssistantProvider>(
-                OpenLoopsSkill.CreateDeterministicProvider());
+            services.AddSingleton<IAssistantProvider>(provider =>
+                CreateRuntimeProvider(
+                    provider,
+                    OpenLoopsSkill.CreateDeterministicProvider()));
         }
 
         services.AddScoped<OpenLoopsAssistantService>();
@@ -262,6 +272,14 @@ public static class OpenLoopsServiceCollectionExtensions
                 options.RetentionDisclosure,
                 options.MaximumInputUnits,
                 options.MaximumOutputUnits));
+
+    private static AssistantRuntimeProvider CreateRuntimeProvider(
+        IServiceProvider provider,
+        IAssistantProvider assistantProvider) =>
+        new(
+            assistantProvider,
+            provider.GetRequiredService<IAssistantSessionAuditSink>(),
+            provider.GetRequiredService<TimeProvider>());
 
     internal static OpenAiCompatibleTransportPolicy CreateTransportPolicy(
         OpenAiCompatibleProviderOptions options) =>

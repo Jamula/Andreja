@@ -1,7 +1,7 @@
 {
   "schema_version": 1,
   "inventory_kind": "current",
-  "updated_on": "2026-12-13",
+  "updated_on": "2026-12-14",
   "historical_baseline_path": "docs/research/test-suite-baseline-112.json",
   "sdk_version": "11.0.100",
   "target_framework": "net11.0",
@@ -48,18 +48,18 @@
     "Andreja.UnitTests": {
       "path": "tests/Andreja.UnitTests/Andreja.UnitTests.csproj",
       "Debug": {
-        "discovered": 399,
-        "trx_total": 399,
-        "executed": 399,
-        "passed": 399,
+        "discovered": 421,
+        "trx_total": 421,
+        "executed": 421,
+        "passed": 421,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 388,
-        "trx_total": 388,
-        "executed": 388,
-        "passed": 388,
+        "discovered": 410,
+        "trx_total": 410,
+        "executed": 410,
+        "passed": 410,
         "failed": 0,
         "skipped": 0
       }

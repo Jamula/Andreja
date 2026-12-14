@@ -213,6 +213,22 @@ public sealed class OpenLoopsApiIntegrationTests
         var proposed = await proposedResponse.Content.ReadFromJsonAsync<AssistantTaskResponse>();
         var proposal = Assert.IsInstanceOfType<TaskProposalDto>(proposed?.Proposal);
 
+        using var drainAudit = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"{OpenLoopsApi.RoutePrefix}/assistant/audit/drain")
+        {
+            Content = JsonContent.Create(new AssistantAuditDrainRequest
+            {
+                MaximumEntries = 100,
+            }),
+        };
+        drainAudit.Headers.Add(OpenLoopsApi.AntiforgeryHeader, token.Token);
+        using var drainedResponse = await client.SendAsync(drainAudit);
+        drainedResponse.EnsureSuccessStatusCode();
+        var drainedAudit = await drainedResponse.Content
+            .ReadFromJsonAsync<AssistantAuditEntryDto[]>();
+        Assert.IsNotEmpty(drainedAudit!);
+
         Assert.IsEmpty(await client.GetFromJsonAsync<TaskDto[]>(
             $"{OpenLoopsApi.RoutePrefix}/tasks") ?? []);
 
