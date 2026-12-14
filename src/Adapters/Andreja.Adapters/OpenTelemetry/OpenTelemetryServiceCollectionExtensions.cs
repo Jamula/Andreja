@@ -146,7 +146,7 @@ public static class OpenTelemetryServiceCollectionExtensions
                     exporter.Endpoint = endpoint;
                     exporter.Protocol = OtlpExportProtocol.Grpc;
                 }))
-            .WithMetrics(metrics => metrics
+            .WithMetrics(metrics => ConfigureContentSafeMetrics(metrics)
                 .AddAspNetCoreInstrumentation()
                 .AddHttpClientInstrumentation()
                 .AddRuntimeInstrumentation()
@@ -164,6 +164,13 @@ public static class OpenTelemetryServiceCollectionExtensions
                 }));
 
         return services;
+    }
+
+    public static MeterProviderBuilder ConfigureContentSafeMetrics(
+        MeterProviderBuilder metrics)
+    {
+        ArgumentNullException.ThrowIfNull(metrics);
+        return metrics.SetExemplarFilter(ExemplarFilterType.AlwaysOff);
     }
 
     public static MetricStreamConfiguration? ConfigureMetricView(Instrument instrument)

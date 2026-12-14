@@ -7,6 +7,7 @@ using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Proposals;
 using Andreja.Modules.Skills;
 using Andreja.Platform.Contracts.Channels;
+using Andreja.Platform.Contracts.Metering;
 using Andreja.Platform.Contracts.Portability;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
@@ -42,6 +43,8 @@ public sealed class OperationsContractTests
         activity.SetTag("http.request.method", "GET");
         activity.SetTag("task", "CANARY-TASK-CONTENT");
         activity.SetTag("user.id", "CANARY-USER");
+        activity.SetTag("tenant.id", "CANARY-TENANT");
+        activity.SetTag("principal_id", "CANARY-PRINCIPAL");
         activity.SetTag("custom.attribute", "CANARY-UNKNOWN");
 
         new ContentSuppressingActivityProcessor().OnEnd(activity);
@@ -49,7 +52,11 @@ public sealed class OperationsContractTests
         Assert.AreEqual("GET", activity.GetTagItem("http.request.method"));
         Assert.IsNull(activity.GetTagItem("task"));
         Assert.IsNull(activity.GetTagItem("user.id"));
+        Assert.IsNull(activity.GetTagItem("tenant.id"));
+        Assert.IsNull(activity.GetTagItem("principal_id"));
         Assert.IsNull(activity.GetTagItem("custom.attribute"));
+        Assert.IsTrue(ContentSuppressingActivityProcessor.IsProhibitedAttributeKey("tenant.id"));
+        Assert.IsTrue(ContentSuppressingActivityProcessor.IsProhibitedAttributeKey("principal_id"));
     }
 
     [TestMethod]
@@ -541,6 +548,53 @@ public sealed class OperationsContractTests
         var serialized = JsonSerializer.Serialize(exportedTags);
         Assert.DoesNotContain("canary", serialized, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("andreja_secret_db", serialized, StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public void TenantUsageMetricDisablesExemplarsDespiteEnvironmentOverride()
+    {
+        const string exemplarFilterVariable = "OTEL_METRICS_EXEMPLAR_FILTER";
+        var previousValue = Environment.GetEnvironmentVariable(exemplarFilterVariable);
+        try
+        {
+            Environment.SetEnvironmentVariable(exemplarFilterVariable, "trace_based");
+            using var metricExporter = new CapturingMetricExporter();
+            using var metricReader = new BaseExportingMetricReader(metricExporter);
+            using var meterProvider =
+                OpenTelemetryServiceCollectionExtensions.ConfigureContentSafeMetrics(
+                    Sdk.CreateMeterProviderBuilder()
+                        .AddMeter(AndrejaTelemetry.MeterName)
+                        .AddReader(metricReader))
+                    .Build();
+            using var activityListener = new ActivityListener
+            {
+                ShouldListenTo = source =>
+                    source.Name == "Andreja.Metering.Exemplar.Test",
+                Sample = (ref ActivityCreationOptions<ActivityContext> _) =>
+                    ActivitySamplingResult.AllDataAndRecorded,
+            };
+            ActivitySource.AddActivityListener(activityListener);
+            using var activitySource =
+                new ActivitySource("Andreja.Metering.Exemplar.Test");
+            using var activity = activitySource.StartActivity("synthetic-metering");
+
+            new OpenTelemetryTenantUsageMetricSink().RecordUnits(
+                TenantMeteringDimension.ModelInputTokens,
+                1);
+            Assert.IsTrue(meterProvider.ForceFlush());
+
+            var metric = Assert.ContainsSingle(metricExporter.Exported.Where(item =>
+                item.Name == "andreja_product_metered_units_total"));
+            foreach (var point in metric.GetMetricPoints())
+            {
+                Assert.IsFalse(point.TryGetExemplars(out _));
+            }
+        }
+        finally
+        {
+            Environment.SetEnvironmentVariable(exemplarFilterVariable, previousValue);
+        }
     }
 
     [TestMethod]
