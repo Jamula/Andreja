@@ -48,18 +48,18 @@
     "Andreja.UnitTests": {
       "path": "tests/Andreja.UnitTests/Andreja.UnitTests.csproj",
       "Debug": {
-        "discovered": 350,
-        "trx_total": 350,
-        "executed": 350,
-        "passed": 350,
+        "discovered": 359,
+        "trx_total": 359,
+        "executed": 359,
+        "passed": 359,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 339,
-        "trx_total": 339,
-        "executed": 339,
-        "passed": 339,
+        "discovered": 348,
+        "trx_total": 348,
+        "executed": 348,
+        "passed": 348,
         "failed": 0,
         "skipped": 0
       }
@@ -67,18 +67,18 @@
     "Andreja.ArchitectureTests": {
       "path": "tests/Andreja.ArchitectureTests/Andreja.ArchitectureTests.csproj",
       "Debug": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 23,
+        "trx_total": 23,
+        "executed": 23,
+        "passed": 23,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 22,
-        "trx_total": 22,
-        "executed": 22,
-        "passed": 22,
+        "discovered": 23,
+        "trx_total": 23,
+        "executed": 23,
+        "passed": 23,
         "failed": 0,
         "skipped": 0
       }

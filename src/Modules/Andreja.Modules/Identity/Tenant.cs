@@ -34,6 +34,36 @@ public sealed class Tenant
 
     public TenantStatus Status { get; private set; }
 
+    public void Suspend()
+    {
+        if (Status != TenantStatus.Active)
+        {
+            throw new InvalidOperationException("Only an active tenant can be suspended.");
+        }
+
+        Status = TenantStatus.Suspended;
+    }
+
+    public void Resume()
+    {
+        if (Status != TenantStatus.Suspended)
+        {
+            throw new InvalidOperationException("Only a suspended tenant can be resumed.");
+        }
+
+        Status = TenantStatus.Active;
+    }
+
+    public void BeginDeletion()
+    {
+        if (Status != TenantStatus.Suspended)
+        {
+            throw new InvalidOperationException("A tenant must be suspended before deletion begins.");
+        }
+
+        Status = TenantStatus.Deleting;
+    }
+
     private static TenantId RequireId(TenantId value, string parameterName) =>
         value.Value == Guid.Empty ? throw new ArgumentException("An ID is required.", parameterName) : value;
 

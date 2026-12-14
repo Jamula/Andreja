@@ -41,4 +41,34 @@ public sealed class Membership
     public MembershipRole Role { get; private set; }
 
     public MembershipStatus Status { get; private set; }
+
+    public void Suspend()
+    {
+        if (Status != MembershipStatus.Active)
+        {
+            throw new InvalidOperationException("Only an active membership can be suspended.");
+        }
+
+        Status = MembershipStatus.Suspended;
+    }
+
+    public void Reactivate()
+    {
+        if (Status != MembershipStatus.Suspended)
+        {
+            throw new InvalidOperationException("Only a suspended membership can be reactivated.");
+        }
+
+        Status = MembershipStatus.Active;
+    }
+
+    public void Deprovision()
+    {
+        if (Status is not (MembershipStatus.Active or MembershipStatus.Suspended))
+        {
+            throw new InvalidOperationException("The membership cannot be deprovisioned in its current state.");
+        }
+
+        Status = MembershipStatus.Revoked;
+    }
 }

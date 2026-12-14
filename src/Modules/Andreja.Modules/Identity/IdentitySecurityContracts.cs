@@ -101,13 +101,25 @@ public sealed record ExternalIdentityLinkRequest(
     Uri Issuer,
     string Subject,
     string ProviderProof,
+    string LinkChallenge,
     DateTimeOffset AuthenticatedAt);
+
+public sealed record VerifiedExternalIdentity(
+    Uri Issuer,
+    string Subject,
+    string LinkChallenge,
+    DateTimeOffset VerifiedAt);
 
 public interface IExternalIdentityLinkService
 {
     Task<ExternalIdentityId> LinkAsync(
         AppUserId userId,
         ExternalIdentityLinkRequest request,
+        CancellationToken cancellationToken = default);
+
+    Task RevokeAsync(
+        AppUserId userId,
+        ExternalIdentityId externalIdentityId,
         CancellationToken cancellationToken = default);
 }
 
@@ -170,8 +182,16 @@ public static class IdentityCredentialPolicy
         TimeSpan recentAuthenticationWindow)
     {
         ArgumentNullException.ThrowIfNull(request);
+        if (recentAuthenticationWindow <= TimeSpan.Zero)
+        {
+            throw new ArgumentOutOfRangeException(
+                nameof(recentAuthenticationWindow),
+                "The recent authentication window must be positive.");
+        }
+
         ArgumentException.ThrowIfNullOrWhiteSpace(request.Subject);
         ArgumentException.ThrowIfNullOrWhiteSpace(request.ProviderProof);
+        ArgumentException.ThrowIfNullOrWhiteSpace(request.LinkChallenge);
 
         if (request.Issuer.Scheme != Uri.UriSchemeHttps)
         {
@@ -182,6 +202,62 @@ public static class IdentityCredentialPolicy
             || now - request.AuthenticatedAt > recentAuthenticationWindow)
         {
             throw new InvalidOperationException("Recent authentication is required before identity linking.");
+        }
+    }
+
+    public static void EnsureCanLinkExternalIdentity(
+        ExternalIdentityLinkRequest request,
+        VerifiedExternalIdentity verifiedIdentity,
+        bool identityAlreadyLinked,
+        bool linkChallengeAlreadyUsed,
+        DateTimeOffset now,
+        TimeSpan recentAuthenticationWindow)
+    {
+        EnsureCanLinkExternalIdentity(request, now, recentAuthenticationWindow);
+        ArgumentNullException.ThrowIfNull(verifiedIdentity);
+        ArgumentException.ThrowIfNullOrWhiteSpace(verifiedIdentity.Subject);
+        ArgumentException.ThrowIfNullOrWhiteSpace(verifiedIdentity.LinkChallenge);
+
+        var issuerMatches = string.Equals(
+            ExternalIdentity.NormalizeIssuer(request.Issuer.AbsoluteUri),
+            ExternalIdentity.NormalizeIssuer(verifiedIdentity.Issuer.AbsoluteUri),
+            StringComparison.Ordinal);
+        var subjectMatches = string.Equals(
+            request.Subject.Trim(),
+            verifiedIdentity.Subject.Trim(),
+            StringComparison.Ordinal);
+        var challengeMatches = string.Equals(
+            request.LinkChallenge,
+            verifiedIdentity.LinkChallenge,
+            StringComparison.Ordinal);
+        var verificationIsCurrent =
+            verifiedIdentity.VerifiedAt <= now
+            && now - verifiedIdentity.VerifiedAt <= recentAuthenticationWindow;
+
+        if (!issuerMatches
+            || !subjectMatches
+            || !challengeMatches
+            || !verificationIsCurrent
+            || identityAlreadyLinked
+            || linkChallengeAlreadyUsed)
+        {
+            throw new InvalidOperationException(
+                "External identity linking requirements were not satisfied.");
+        }
+    }
+
+    public static void EnsureCanRevokeExternalIdentity(AuthenticationPathState paths)
+    {
+        if (paths.ExternalIdentityCount < 1)
+        {
+            throw new InvalidOperationException("No linked external identity can be revoked.");
+        }
+
+        var remainingPaths =
+            paths.PasskeyCount + paths.ExternalIdentityCount - 1 + paths.UnusedRecoveryCodeCount;
+        if (remainingPaths < 1)
+        {
+            throw new InvalidOperationException("The last usable sign-in or recovery path cannot be removed.");
         }
     }
 
