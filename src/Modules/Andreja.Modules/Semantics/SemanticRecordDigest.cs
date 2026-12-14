@@ -65,6 +65,10 @@ public static class SemanticRecordDigest
         Add(hash, assertion.Lineage.CorrectsAssertionId.GetValueOrDefault().Value);
         Add(hash, assertion.Lineage.SupersedesAssertionId.GetValueOrDefault().Value);
         Add(hash, assertion.Lineage.RetractsAssertionId.GetValueOrDefault().Value);
+        if (assertion.Lineage.AcceptsAssertionId is { } acceptsAssertionId)
+        {
+            Add(hash, acceptsAssertionId.Value);
+        }
         foreach (var extension in assertion.Extensions.OrderBy(item => item.Key, StringComparer.Ordinal))
         {
             Add(hash, extension.Key);

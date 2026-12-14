@@ -408,6 +408,346 @@ public sealed class SemanticAssertionConformanceTests
     }
 
     [TestMethod]
+    public void TemporalBoundariesExcludeFutureExpiredAndRetentionExpiredAssertions()
+    {
+        var futureLedger = CreateLedger();
+        var future = CreateAssertion(
+            validFrom: RecordedAt.AddMinutes(5),
+            validTo: RecordedAt.AddMinutes(15));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            futureLedger.Append(Context(), future).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            futureLedger.Evaluate(Use(
+                future,
+                SemanticUseKind.OwnerRead,
+                RecordedAt)).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            futureLedger.Evaluate(Use(
+                future,
+                SemanticUseKind.OwnerRead,
+                future.ValidFrom!.Value)).Outcome);
+
+        var validityLedger = CreateLedger();
+        var validity = CreateAssertion(validTo: RecordedAt.AddMinutes(10));
+        var dependant = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "derived",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.5m, "bounded-rule", "1", "Derived from cited input."),
+            derivedFrom: [validity.AssertionId]);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            validityLedger.Append(Context(), validity).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            validityLedger.Append(Context(), dependant).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            validityLedger.Evaluate(Use(
+                validity,
+                SemanticUseKind.OwnerRead,
+                validity.ValidTo!.Value)).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            validityLedger.Evaluate(Use(
+                dependant,
+                SemanticUseKind.OwnerRead,
+                validity.ValidTo.Value)).Outcome);
+        Assert.IsEmpty(validityLedger.Export(
+            Context(),
+            "tenant-local-1",
+            validity.ValidTo.Value).Assertions);
+
+        var retentionLedger = CreateLedger();
+        var retention = CreateAssertion(
+            handling: CreateHandling(retainUntil: RecordedAt.AddMinutes(10)));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            retentionLedger.Append(Context(), retention).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            retentionLedger.Evaluate(Use(
+                retention,
+                SemanticUseKind.OwnerRead,
+                retention.Handling.Retention.RetainUntil!.Value)).Outcome);
+        Assert.IsTrue(retentionLedger.Audit.Any(entry =>
+            entry.AssertionId == retention.AssertionId
+            && entry.Action == AssertionLifecycleAction.Expired));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            retentionLedger.Delete(Change(
+                retention,
+                occurredAt: retention.Handling.Retention.RetainUntil.Value)).Outcome);
+        Assert.ContainsSingle(retentionLedger.Export(
+            Context(),
+            "tenant-local-1",
+            retention.Handling.Retention.RetainUntil.Value.AddMinutes(1)).Tombstones);
+    }
+
+    [TestMethod]
+    public void OwnerInspectionShowsMinimumSourceMetadataOnlyAtFullDisclosure()
+    {
+        var ledger = CreateLedger();
+        var assertion = CreateAssertion();
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), assertion).Outcome);
+
+        var full = ledger.InspectOwner(Use(
+            assertion,
+            SemanticUseKind.OwnerRead,
+            RecordedAt,
+            SemanticExposureLevel.Full));
+        var summary = ledger.InspectOwner(Use(
+            assertion,
+            SemanticUseKind.OwnerRead,
+            RecordedAt,
+            SemanticExposureLevel.Summary));
+        var wrongScope = ledger.InspectOwner(Use(
+            assertion,
+            SemanticUseKind.OwnerRead,
+            RecordedAt,
+            SemanticExposureLevel.Full,
+            Context() with { PrincipalId = SemanticPrincipalId.New() }));
+        var modelInspection = ledger.InspectOwner(Use(
+            assertion,
+            SemanticUseKind.Model,
+            RecordedAt,
+            SemanticExposureLevel.Full));
+
+        var source = Assert.ContainsSingle(full.Sources);
+        Assert.AreEqual(SourceId, source.SourceId);
+        Assert.AreEqual("receipt:local-minimized-reference", source.SourceReference);
+        Assert.AreEqual("user-entry", source.Method);
+        Assert.IsEmpty(summary.Sources);
+        Assert.AreEqual(SemanticEvaluationOutcome.Denied, wrongScope.Outcome);
+        Assert.IsEmpty(wrongScope.Sources);
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, modelInspection.Outcome);
+        Assert.IsEmpty(modelInspection.Sources);
+    }
+
+    [TestMethod]
+    public void InferenceAcceptanceCreatesDistinctOwnerAssertionAndDoesNotPromoteHypothesis()
+    {
+        var ledger = CreateLedger();
+        var hypothesis = CreateAssertion(
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.8m, "bounded-rule", "1", "Two cited inputs matched."));
+        var accepted = CreateAssertion(
+            ProfileAssertionId.New(),
+            lineage: new(null, null, null, hypothesis.AssertionId));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), hypothesis).Outcome);
+
+        var result = ledger.AcceptInference(Change(hypothesis), accepted);
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Allowed, result.Outcome);
+        Assert.AreNotEqual(hypothesis.AssertionId, result.Assertion!.AssertionId);
+        Assert.AreEqual(EpistemicStatus.UserStated, result.Assertion.EpistemicStatus);
+        Assert.AreEqual(
+            hypothesis.AssertionId,
+            result.Assertion.Lineage.AcceptsAssertionId);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            ledger.Evaluate(Use(
+                hypothesis,
+                SemanticUseKind.OwnerRead,
+                RecordedAt.AddMinutes(2))).Outcome);
+        Assert.IsTrue(ledger.Audit.Any(entry =>
+            entry.AssertionId == hypothesis.AssertionId
+            && entry.Action == AssertionLifecycleAction.InferenceAccepted));
+        Assert.Contains(
+            "\"and:accepts\"",
+            SemanticJsonLdSerializer.Serialize(
+                ledger.Export(
+                    Context(),
+                    "tenant-local-1",
+                    RecordedAt.AddMinutes(3))),
+            StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public void ExplicitExpiryRetractsAnAssertionAndItsDependants()
+    {
+        var ledger = CreateLedger();
+        var source = CreateAssertion();
+        var dependant = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "derived",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.7m, "bounded-rule", "1", "Derived from the source."),
+            derivedFrom: [source.AssertionId]);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), source).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), dependant).Outcome);
+
+        var result = ledger.Expire(Change(source));
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Allowed, result.Outcome);
+        Assert.AreEqual(
+            AssertionLifecycleAction.Expired,
+            ledger.Audit.Single(entry =>
+                entry.AssertionId == source.AssertionId
+                && entry.Action == AssertionLifecycleAction.Expired).Action);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            ledger.Evaluate(Use(
+                dependant,
+                SemanticUseKind.OwnerRead,
+                RecordedAt.AddMinutes(2))).Outcome);
+    }
+
+    [TestMethod]
+    public void RejectedInferenceInvalidatesDependantsAndCannotReachModelOrShare()
+    {
+        var ledger = CreateLedger();
+        var hypothesis = CreateAssertion(
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.8m, "bounded-rule", "1", "Two cited inputs matched."));
+        var dependant = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "derived",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.7m, "bounded-rule", "1", "Derived from the hypothesis."),
+            derivedFrom: [hypothesis.AssertionId]);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), hypothesis).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), dependant).Outcome);
+
+        var rejected = ledger.RejectInference(Change(hypothesis));
+        var model = ledger.Evaluate(Use(
+            dependant,
+            SemanticUseKind.Model,
+            RecordedAt.AddMinutes(2)));
+        var share = ledger.Evaluate(Use(
+            dependant,
+            SemanticUseKind.Share,
+            RecordedAt.AddMinutes(2)));
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Allowed, rejected.Outcome);
+        Assert.AreEqual(SemanticEvaluationOutcome.NotFound, model.Outcome);
+        Assert.AreEqual(SemanticEvaluationOutcome.NotFound, share.Outcome);
+        Assert.IsTrue(ledger.Audit.Any(entry =>
+            entry.AssertionId == hypothesis.AssertionId
+            && entry.Action == AssertionLifecycleAction.InferenceRejected));
+    }
+
+    [TestMethod]
+    public void InvalidInferenceReviewTransitionsLeaveOriginalAssertionsUsable()
+    {
+        var ledger = CreateLedger();
+        var hypothesis = CreateAssertion(
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.8m, "bounded-rule", "1", "A reviewable hypothesis."));
+        var acceptedWithoutLineage = CreateAssertion(ProfileAssertionId.New());
+        var userAssertion = CreateAssertion(ProfileAssertionId.New());
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), hypothesis).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), userAssertion).Outcome);
+
+        var invalidAcceptance = ledger.AcceptInference(
+            Change(hypothesis),
+            acceptedWithoutLineage);
+        var invalidRejection = ledger.RejectInference(
+            Change(userAssertion));
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, invalidAcceptance.Outcome);
+        Assert.AreEqual(
+            "invalid-inference-acceptance",
+            invalidAcceptance.Reason);
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, invalidRejection.Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Evaluate(Use(
+                hypothesis,
+                SemanticUseKind.OwnerRead,
+                RecordedAt.AddMinutes(2))).Outcome);
+    }
+
+    [TestMethod]
+    [DataRow(
+        SemanticProfileContract.PersonalProfilePurpose,
+        SemanticDataClass.Profile)]
+    [DataRow(
+        SemanticProfileContract.LifeContextPurpose,
+        SemanticDataClass.LifeContext)]
+    [DataRow(
+        SemanticProfileContract.LifeContextPurpose,
+        SemanticDataClass.Opportunity)]
+    [DataRow(
+        SemanticProfileContract.RelationshipsPurpose,
+        SemanticDataClass.Relationship)]
+    [DataRow(
+        SemanticProfileContract.BrandDraftPurpose,
+        SemanticDataClass.BrandDraft)]
+    public void SemanticSkillPurposesAreExplicitAndRemainScopeBound(
+        string purpose,
+        SemanticDataClass dataClass)
+    {
+        var ledger = CreateLedger(purpose);
+        var assertion = CreateAssertion(
+            handling: CreateHandling(purposes: [purpose]),
+            dataClass: dataClass);
+
+        var result = ledger.Append(Context(purpose), assertion);
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Allowed, result.Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Denied,
+            ledger.Evaluate(new(
+                Context(purpose) with { TenantId = SemanticTenantId.New() },
+                assertion.AssertionId,
+                assertion.Version,
+                SemanticUseKind.OwnerRead,
+                SemanticExposureLevel.Full,
+                RecordedAt)).Outcome);
+    }
+
+    [TestMethod]
+    [DataRow(AssertionReviewState.UserApproved)]
+    [DataRow(AssertionReviewState.UserRejected)]
+    public void AppendCannotPromoteOrPreRejectAnInference(
+        AssertionReviewState reviewState)
+    {
+        var ledger = CreateLedger();
+        var assertion = CreateAssertion(
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: reviewState,
+            confidence: new(0.5m, "bounded-rule", "1", "A cited hypothesis."));
+
+        var result = ledger.Append(Context(), assertion);
+
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, result.Outcome);
+        Assert.AreEqual("inference-must-remain-hypothesis", result.Reason);
+    }
+
+    [TestMethod]
     public void RetractionInvalidatesDependentHypothesesTransitively()
     {
         var ledger = CreateLedger();
@@ -633,15 +973,17 @@ public sealed class SemanticAssertionConformanceTests
         Assert.ThrowsExactly<InvalidOperationException>(() => ledger.AppendSource(Context(), source));
     }
 
-    private static InMemorySemanticAssertionLedger CreateLedger()
+    private static InMemorySemanticAssertionLedger CreateLedger(
+        string purpose = Purpose)
     {
         var ledger = new InMemorySemanticAssertionLedger();
-        ledger.AppendSource(Context(), CreateSource());
+        ledger.AppendSource(Context(purpose), CreateSource(purpose: purpose));
         return ledger;
     }
 
     private static ProvenanceSource CreateSource(
-        string sourceReference = "receipt:local-minimized-reference") =>
+        string sourceReference = "receipt:local-minimized-reference",
+        string purpose = Purpose) =>
         new(
             SemanticProfileContract.Version,
             SourceId,
@@ -654,7 +996,7 @@ public sealed class SemanticAssertionConformanceTests
             SourceDigest,
             RecordedAt.AddMinutes(-1),
             PrincipalId,
-            Purpose,
+            purpose,
             "user-entry",
             "1");
 
@@ -670,7 +1012,10 @@ public sealed class SemanticAssertionConformanceTests
         IEnumerable<ProfileAssertionId>? derivedFrom = null,
         string predicate = "and:preferredTime",
         string evidenceRole = "decisive",
-        string extensionValue = "bounded-extension-value")
+        string extensionValue = "bounded-extension-value",
+        DateTimeOffset? validFrom = null,
+        DateTimeOffset? validTo = null,
+        SemanticDataClass dataClass = SemanticDataClass.Preference)
     {
         using var extension = JsonDocument.Parse(JsonSerializer.Serialize(extensionValue));
         var assertion = new ProfileAssertion(
@@ -689,7 +1034,7 @@ public sealed class SemanticAssertionConformanceTests
                 "http://www.w3.org/2001/XMLSchema#string",
                 "en",
                 null),
-            SemanticDataClass.Preference,
+            dataClass,
             epistemicStatus,
             verificationState,
             reviewState,
@@ -699,8 +1044,8 @@ public sealed class SemanticAssertionConformanceTests
             handling ?? CreateHandling(),
             RecordedAt,
             null,
-            RecordedAt,
-            null,
+            validFrom ?? RecordedAt,
+            validTo,
             lineage ?? new(null, null, null),
             string.Empty,
             new Dictionary<string, JsonElement>(StringComparer.Ordinal)
@@ -716,7 +1061,8 @@ public sealed class SemanticAssertionConformanceTests
         SensitivityClass sensitivity = SensitivityClass.Personal,
         ExportDisposition exportDisposition = ExportDisposition.Include,
         DeleteDisposition deleteDisposition = DeleteDisposition.Tombstone,
-        IEnumerable<string>? purposes = null) =>
+        IEnumerable<string>? purposes = null,
+        DateTimeOffset? retainUntil = null) =>
         SemanticHandlingPolicy.PrivateByDefault(
             sensitivity,
             purposes ?? [Purpose],
@@ -724,10 +1070,10 @@ public sealed class SemanticAssertionConformanceTests
                 exportDisposition,
                 deleteDisposition,
                 AuditDisposition.ContentMinimized,
-                RecordedAt.AddYears(1)));
+                retainUntil ?? RecordedAt.AddYears(1)));
 
-    private static SemanticRequestContext Context() =>
-        new(TenantId, AppUserId, PrincipalId, Purpose);
+    private static SemanticRequestContext Context(string purpose = Purpose) =>
+        new(TenantId, AppUserId, PrincipalId, purpose);
 
     private static ProfileAssertion CreateCorrection(
         ProfileAssertion predecessor,
@@ -742,11 +1088,26 @@ public sealed class SemanticAssertionConformanceTests
 
     private static AssertionChangeRequest Change(
         ProfileAssertion assertion,
-        string reason = "user-request") =>
+        string reason = "user-request",
+        DateTimeOffset? occurredAt = null) =>
         new(
             Context(),
             assertion.AssertionId,
             assertion.Version,
-            RecordedAt.AddMinutes(1),
+            occurredAt ?? RecordedAt.AddMinutes(1),
             reason);
+
+    private static SemanticUseRequest Use(
+        ProfileAssertion assertion,
+        SemanticUseKind use,
+        DateTimeOffset occurredAt,
+        SemanticExposureLevel exposure = SemanticExposureLevel.Full,
+        SemanticRequestContext? context = null) =>
+        new(
+            context ?? Context(),
+            assertion.AssertionId,
+            assertion.Version,
+            use,
+            exposure,
+            occurredAt);
 }
