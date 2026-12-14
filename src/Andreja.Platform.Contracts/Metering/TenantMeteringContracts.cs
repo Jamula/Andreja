@@ -50,11 +50,12 @@ public sealed record InvoiceUsageLine(
 [JsonConverter(typeof(JsonStringEnumConverter<ProcessLocalMeterInvoiceComparisonOutcome>))]
 public enum ProcessLocalMeterInvoiceComparisonOutcome
 {
-    Matched,
-    ProcessLocalUnitsHigher,
-    InvoiceUnitsHigher,
-    MissingInvoiceLine,
-    InvoiceWithoutMeteredUsage,
+    Invalid = 0,
+    Matched = 1,
+    ProcessLocalUnitsHigher = 2,
+    InvoiceUnitsHigher = 3,
+    MissingInvoiceLine = 4,
+    InvoiceWithoutMeteredUsage = 5,
 }
 
 public sealed record ProcessLocalMeterInvoiceComparison(

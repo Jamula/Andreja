@@ -4,10 +4,8 @@ namespace Andreja.Modules.Metering;
 
 public sealed class ProcessLocalTenantMeter
 {
-    [ThreadStatic]
-    private static HashSet<ProcessLocalTenantMeter>? activeRecorders;
-
     private readonly object gate = new();
+    private readonly AsyncLocal<bool> recordInProgress = new();
     private readonly TimeProvider timeProvider;
     private readonly ITenantUsageMetricSink metricSink;
     private readonly Dictionary<(MeteringTenantId TenantId, TenantMeteringDimension Dimension), long>
@@ -27,8 +25,9 @@ public sealed class ProcessLocalTenantMeter
 
     /// <remarks>
     /// The local reading is committed before aggregate publication. If the sink throws,
-    /// publication is indeterminate but the local reading remains committed; callers
-    /// must not retry the same logical usage event.
+    /// <see cref="TenantUsagePublicationException"/> reports that publication is
+    /// indeterminate but the local reading remains committed; callers must not retry
+    /// the same logical usage event.
     /// </remarks>
     public void RecordUnits(
         MeteringTenantId tenantId,
@@ -47,12 +46,12 @@ public sealed class ProcessLocalTenantMeter
         {
             throw new ArgumentOutOfRangeException(nameof(units), units, "Units must be positive.");
         }
-        var recorders = activeRecorders ??= [];
-        if (!recorders.Add(this))
+        if (recordInProgress.Value)
         {
             throw new InvalidOperationException(
                 "Reentrant process-local metering is not supported.");
         }
+        recordInProgress.Value = true;
 
         try
         {
@@ -71,11 +70,18 @@ public sealed class ProcessLocalTenantMeter
                 lastObservedAtUtc = observedAtUtc;
             }
 
-            metricSink.RecordUnits(dimension, units);
+            try
+            {
+                metricSink.RecordUnits(dimension, units);
+            }
+            catch (Exception publicationFailure)
+            {
+                throw new TenantUsagePublicationException(publicationFailure);
+            }
         }
         finally
         {
-            recorders.Remove(this);
+            recordInProgress.Value = false;
         }
     }
 

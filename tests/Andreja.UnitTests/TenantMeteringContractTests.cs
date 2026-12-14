@@ -131,7 +131,7 @@ public sealed class TenantMeteringContractTests
         var meter = new ProcessLocalTenantMeter(time, sink);
         sink.Attach(meter);
 
-        Assert.ThrowsExactly<InvalidOperationException>(() =>
+        Assert.ThrowsExactly<TenantUsagePublicationException>(() =>
             meter.RecordUnits(
                 SyntheticTenantA,
                 TenantMeteringDimension.QueueOperations,
@@ -166,12 +166,13 @@ public sealed class TenantMeteringContractTests
         var sink = new PublishingThenThrowingTenantUsageMetricSink();
         var meter = new ProcessLocalTenantMeter(time, sink);
 
-        Assert.ThrowsExactly<InvalidOperationException>(() =>
+        var publicationFailure = Assert.ThrowsExactly<TenantUsagePublicationException>(() =>
             meter.RecordUnits(
                 SyntheticTenantB,
                 TenantMeteringDimension.StorageByteDays,
                 9));
 
+        Assert.IsInstanceOfType<InvalidOperationException>(publicationFailure.InnerException);
         Assert.AreEqual(9L, sink.PublishedUnits);
         Assert.AreEqual(9L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
     }
@@ -419,6 +420,27 @@ public sealed class TenantMeteringContractTests
         Assert.IsNotNull(missingDimensionInvoice);
         Assert.ThrowsExactly<ArgumentException>(() =>
             ProcessLocalMeterInvoiceReconciler.Compare(snapshot, [missingDimensionInvoice]));
+
+        var missingOutcomeComparison =
+            JsonSerializer.Deserialize<ProcessLocalMeterInvoiceComparison>(
+                $$"""
+                {
+                  "ContractVersion": "{{TenantMeteringContract.Version}}",
+                  "EvidenceClass": "{{TenantMeteringContract.ProcessLocalEvidenceClass}}",
+                  "Dimension": "QueueOperations",
+                  "WindowStartedAtUtc": "{{SyntheticWindowStart:O}}",
+                  "WindowEndedAtUtc": "{{capturedAt:O}}",
+                  "ProcessLocalUnits": 2,
+                  "InvoiceUnits": 3,
+                  "InvoiceAmount": 0.01,
+                  "CurrencyCode": "USD",
+                  "InvoiceLineReferences": ["synthetic-missing-outcome"]
+                }
+                """);
+        Assert.IsNotNull(missingOutcomeComparison);
+        Assert.AreEqual(
+            ProcessLocalMeterInvoiceComparisonOutcome.Invalid,
+            missingOutcomeComparison.Outcome);
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
