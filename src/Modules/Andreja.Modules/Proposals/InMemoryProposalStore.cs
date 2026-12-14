@@ -46,8 +46,8 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         {
             proposals.TryGetValue(proposalId, out var proposal);
             return ValueTask.FromResult(
-                proposal?.TenantId == tenantId
-                && proposal is not null
+                proposal is not null
+                && proposal.TenantId == tenantId
                 && !ProposalRedaction.IsRedacted(proposal)
                     ? proposal
                     : null);
