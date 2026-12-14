@@ -1,4 +1,8 @@
 using Andreja.Platform.Contracts.Assistant;
+using System.Collections.ObjectModel;
+using System.Runtime.ExceptionServices;
+using System.Text;
+using System.Text.Json;
 
 namespace Andreja.Modules.Assistant;
 
@@ -22,12 +26,17 @@ public sealed class AssistantRuntimeProvider(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
-        var session = await provider
-            .CreateSessionAsync(request, cancellationToken)
+        var auditReservation = await auditSink
+            .ReserveAsync(3, cancellationToken)
             .ConfigureAwait(false);
+        IAssistantSession? session = null;
+        var reservationTransferred = false;
         try
         {
-            await auditSink.AppendAsync(
+            session = await provider
+                .CreateSessionAsync(request, cancellationToken)
+                .ConfigureAwait(false);
+            await auditReservation.AppendAsync(
                 Audit(
                     request.SessionId,
                     request.Context,
@@ -35,12 +44,30 @@ public sealed class AssistantRuntimeProvider(
                     AssistantSessionLifecycleEvent.Created,
                     timeProvider: timeProvider),
                 cancellationToken).ConfigureAwait(false);
-            return new RuntimeSession(request, session, auditSink, timeProvider);
+            var runtimeSession = new RuntimeSession(
+                request,
+                session,
+                auditSink,
+                auditReservation,
+                timeProvider);
+            reservationTransferred = true;
+            return runtimeSession;
         }
         catch
         {
-            await session.DisposeAsync().ConfigureAwait(false);
+            if (session is not null)
+            {
+                await session.DisposeAsync().ConfigureAwait(false);
+            }
+
             throw;
+        }
+        finally
+        {
+            if (!reservationTransferred)
+            {
+                await auditReservation.DisposeAsync().ConfigureAwait(false);
+            }
         }
     }
 
@@ -48,76 +75,134 @@ public sealed class AssistantRuntimeProvider(
         AssistantSessionRequest sessionRequest,
         IAssistantSession session,
         IAssistantSessionAuditSink auditSink,
+        IAssistantSessionAuditReservation sessionAuditReservation,
         TimeProvider timeProvider) : IAssistantSession
     {
-        private readonly SemaphoreSlim operationGate = new(1, 1);
-        private readonly Dictionary<Guid, CachedRequest> requests = [];
         private const int MaximumCachedRequests = 100;
-        private bool disposed;
+        private const int MaximumCachedStreamUpdates = 1024;
+        private const int MaximumCachedStreamBytes = 256 * 1024;
+        private readonly SemaphoreSlim operationGate = new(1, 1);
+        private readonly SemaphoreSlim auditGate = new(1, 1);
+        private readonly Dictionary<Guid, CachedRequest> requests = [];
+        private readonly CancellationTokenSource sessionCancellation = new();
+        private int cancelAudited;
+        private int disposed;
 
         public async ValueTask<AssistantResponse> CompleteAsync(
             AssistantRequest request,
             CancellationToken cancellationToken)
         {
-            ValidateRequest(request);
-            await operationGate
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
+            var snapshot = ValidateRequest(request);
+            using var operationCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    sessionCancellation.Token);
             try
             {
-                if (TryGetCached(request, out var cached))
+                await operationGate
+                    .WaitAsync(operationCancellation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                ThrowIfDisposed();
+                throw;
+            }
+
+            try
+            {
+                ThrowIfDisposed();
+                if (TryGetCached(snapshot, out var cached))
                 {
-                    await AppendReplayAsync(cached).ConfigureAwait(false);
-                    return cached.AsResponse(request.RequestId);
+                    var replayAudit = await auditSink
+                        .ReserveAsync(1, cancellationToken)
+                        .ConfigureAwait(false);
+                    await using (replayAudit.ConfigureAwait(false))
+                    {
+                        await AppendReplayAuditAsync(
+                                cached,
+                                replayAudit,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                        cancellationToken.ThrowIfCancellationRequested();
+                        sessionCancellation.Token.ThrowIfCancellationRequested();
+                        return cached.ToResponse(snapshot.RequestId);
+                    }
                 }
 
                 EnsureRequestCapacity();
-                await AppendAsync(
-                    AssistantSessionLifecycleEvent.RequestStarted,
-                    request.RequestId,
-                    AssistantRequestMode.Completion,
-                    null,
-                    null,
-                    CancellationToken.None).ConfigureAwait(false);
-                try
+                var requestAudit = await auditSink
+                    .ReserveAsync(2, cancellationToken)
+                    .ConfigureAwait(false);
+                await using (requestAudit.ConfigureAwait(false))
                 {
-                    var response = await session
-                        .CompleteAsync(request, cancellationToken)
-                        .ConfigureAwait(false);
-                    if (response.RequestId != request.RequestId)
-                    {
-                        throw new InvalidOperationException(
-                            "The assistant provider returned a different request ID.");
-                    }
-
-                    var cache = CachedRequest.Completed(
-                        RequestSnapshot.Create(request),
-                        response);
-                    requests.Add(request.RequestId, cache);
-                    await AppendOutcomeAsync(
-                            response.Status,
-                            response.Usage,
-                            request.RequestId,
-                            AssistantRequestMode.Completion)
-                        .ConfigureAwait(false);
-                    return response;
-                }
-                catch (OperationCanceledException)
-                {
-                    requests.TryAdd(
-                        request.RequestId,
-                        CachedRequest.Cancelled(
-                            RequestSnapshot.Create(request),
-                            request.RequestId,
-                            AssistantRequestMode.Completion));
-                    await AppendAsync(
-                        AssistantSessionLifecycleEvent.RequestCancelled,
-                        request.RequestId,
+                    var started = await AppendRequestAuditAsync(
+                        AssistantSessionLifecycleEvent.RequestStarted,
+                        snapshot.RequestId,
                         AssistantRequestMode.Completion,
-                        AssistantResponseStatus.Cancelled,
                         null,
-                        CancellationToken.None).ConfigureAwait(false);
-                    throw;
+                        null,
+                        requestAudit,
+                        cancellationToken).ConfigureAwait(false);
+                    ObjectDisposedException.ThrowIf(
+                        !started,
+                        this);
+
+                    var providerRequest = snapshot.ToRequest();
+                    try
+                    {
+                        cancellationToken.ThrowIfCancellationRequested();
+                        sessionCancellation.Token.ThrowIfCancellationRequested();
+                        var response = FreezeResponse(await session
+                                .CompleteAsync(providerRequest, operationCancellation.Token)
+                            .ConfigureAwait(false));
+                        if (response.RequestId != snapshot.RequestId)
+                        {
+                            throw new InvalidOperationException(
+                                "The assistant provider returned a different request ID.");
+                        }
+
+                        var completed = CachedRequest.Completed(snapshot, response);
+                        requests.Add(snapshot.RequestId, completed);
+                        await AppendOutcomeAuditAsync(
+                                response.Status,
+                                response.Usage,
+                                snapshot.RequestId,
+                                AssistantRequestMode.Completion,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        ThrowIfDisposed();
+                        return completed.ToResponse(snapshot.RequestId);
+                    }
+                    catch (OperationCanceledException exception)
+                    {
+                        CacheCancellation(
+                            snapshot,
+                            AssistantRequestMode.Completion,
+                            exception);
+                        await AppendRequestAuditAsync(
+                            AssistantSessionLifecycleEvent.RequestCancelled,
+                            snapshot.RequestId,
+                            AssistantRequestMode.Completion,
+                            AssistantResponseStatus.Cancelled,
+                            null,
+                            requestAudit,
+                            CancellationToken.None).ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (Exception exception)
+                    {
+                        CacheFault(snapshot, AssistantRequestMode.Completion, exception);
+                        await AppendRequestAuditAsync(
+                            AssistantSessionLifecycleEvent.RequestFailed,
+                            snapshot.RequestId,
+                            AssistantRequestMode.Completion,
+                            AssistantResponseStatus.Failed,
+                            null,
+                            requestAudit,
+                            CancellationToken.None).ConfigureAwait(false);
+                        throw;
+                    }
                 }
             }
             finally
@@ -131,89 +216,278 @@ public sealed class AssistantRuntimeProvider(
             [System.Runtime.CompilerServices.EnumeratorCancellation]
             CancellationToken cancellationToken)
         {
-            ValidateRequest(request);
-            await operationGate
-                .WaitAsync(cancellationToken)
-                .ConfigureAwait(false);
-            var cacheRecorded = false;
+            var snapshot = ValidateRequest(request);
+            using var operationCancellation =
+                CancellationTokenSource.CreateLinkedTokenSource(
+                    cancellationToken,
+                    sessionCancellation.Token);
             try
             {
-                if (TryGetCached(request, out var cached))
+                await operationGate
+                    .WaitAsync(operationCancellation.Token)
+                    .ConfigureAwait(false);
+            }
+            catch (OperationCanceledException)
+            {
+                ThrowIfDisposed();
+                throw;
+            }
+
+            CachedRequest? replay = null;
+            try
+            {
+                ThrowIfDisposed();
+                if (TryGetCached(snapshot, out var cached))
                 {
-                    await AppendReplayAsync(cached).ConfigureAwait(false);
-                    foreach (var replay in cached.AsStream(request.RequestId))
+                    var replayAudit = await auditSink
+                        .ReserveAsync(1, cancellationToken)
+                        .ConfigureAwait(false);
+                    await using (replayAudit.ConfigureAwait(false))
                     {
-                        cancellationToken.ThrowIfCancellationRequested();
-                        yield return replay;
+                        await AppendReplayAuditAsync(
+                                cached,
+                                replayAudit,
+                                cancellationToken)
+                            .ConfigureAwait(false);
+                        replay = cached;
                     }
-
-                    yield break;
                 }
-
-                EnsureRequestCapacity();
-                await AppendAsync(
-                    AssistantSessionLifecycleEvent.RequestStarted,
-                    request.RequestId,
-                    AssistantRequestMode.Streaming,
-                    null,
-                    null,
-                    CancellationToken.None).ConfigureAwait(false);
-                var updates = new List<AssistantStreamUpdate>();
-                try
+                else
                 {
-                    await foreach (var update in session
-                        .CompleteStreamingAsync(request, cancellationToken)
-                        .ConfigureAwait(false))
+                    EnsureRequestCapacity();
+                    var requestAudit = await auditSink
+                        .ReserveAsync(2, cancellationToken)
+                        .ConfigureAwait(false);
+                    await using (requestAudit.ConfigureAwait(false))
                     {
-                        if (update.RequestId != request.RequestId)
-                        {
-                            throw new InvalidOperationException(
-                                "The assistant provider returned a different request ID.");
-                        }
+                        var started = await AppendRequestAuditAsync(
+                            AssistantSessionLifecycleEvent.RequestStarted,
+                            snapshot.RequestId,
+                            AssistantRequestMode.Streaming,
+                            null,
+                            null,
+                            requestAudit,
+                            cancellationToken).ConfigureAwait(false);
+                        ObjectDisposedException.ThrowIf(
+                            !started,
+                            this);
 
-                        updates.Add(update);
-                        if (update.IsFinal)
+                        var terminal = false;
+                        var updates = new List<AssistantStreamUpdate>();
+                        var updateBytes = 0;
+                        try
                         {
-                            if (update.FinalStatus is null)
+                            var providerRequest = snapshot.ToRequest();
+                            await foreach (var item in ObserveStreamAsync(
+                                providerRequest,
+                                operationCancellation.Token).ConfigureAwait(false))
                             {
-                                throw new InvalidOperationException(
-                                    "The final assistant stream update has no status.");
+                                operationCancellation.Token.ThrowIfCancellationRequested();
+                                if (item.Error is not null)
+                                {
+                                    if (item.Error.SourceException is OperationCanceledException)
+                                    {
+                                        CacheCancellation(
+                                            snapshot,
+                                            AssistantRequestMode.Streaming,
+                                            item.Error.SourceException);
+                                        terminal = true;
+                                        await AppendRequestAuditAsync(
+                                            AssistantSessionLifecycleEvent.RequestCancelled,
+                                            snapshot.RequestId,
+                                            AssistantRequestMode.Streaming,
+                                            AssistantResponseStatus.Cancelled,
+                                            null,
+                                            requestAudit,
+                                            CancellationToken.None).ConfigureAwait(false);
+                                    }
+                                    else
+                                    {
+                                        CacheFault(
+                                            snapshot,
+                                            AssistantRequestMode.Streaming,
+                                            item.Error.SourceException);
+                                        terminal = true;
+                                        await AppendRequestAuditAsync(
+                                            AssistantSessionLifecycleEvent.RequestFailed,
+                                            snapshot.RequestId,
+                                            AssistantRequestMode.Streaming,
+                                            AssistantResponseStatus.Failed,
+                                            null,
+                                            requestAudit,
+                                            CancellationToken.None).ConfigureAwait(false);
+                                    }
+
+                                    item.Error.Throw();
+                                }
+
+                                if (item.Update is null)
+                                {
+                                    var emptyUpdate = new InvalidOperationException(
+                                        "The assistant provider stream returned an empty update.");
+                                    CacheFault(
+                                        snapshot,
+                                        AssistantRequestMode.Streaming,
+                                        emptyUpdate);
+                                    terminal = true;
+                                    await AppendRequestAuditAsync(
+                                        AssistantSessionLifecycleEvent.RequestFailed,
+                                        snapshot.RequestId,
+                                        AssistantRequestMode.Streaming,
+                                        AssistantResponseStatus.Failed,
+                                        null,
+                                        requestAudit,
+                                        CancellationToken.None).ConfigureAwait(false);
+                                    throw emptyUpdate;
+                                }
+
+                                var update = FreezeUpdate(item.Update);
+                                if (update.RequestId != snapshot.RequestId)
+                                {
+                                    var wrongRequestId = new InvalidOperationException(
+                                        "The assistant provider returned a different request ID.");
+                                    CacheFault(
+                                        snapshot,
+                                        AssistantRequestMode.Streaming,
+                                        wrongRequestId);
+                                    terminal = true;
+                                    await AppendRequestAuditAsync(
+                                        AssistantSessionLifecycleEvent.RequestFailed,
+                                        snapshot.RequestId,
+                                        AssistantRequestMode.Streaming,
+                                        AssistantResponseStatus.Failed,
+                                        null,
+                                        requestAudit,
+                                        CancellationToken.None).ConfigureAwait(false);
+                                    throw wrongRequestId;
+                                }
+
+                                var size = StreamUpdateSize(update);
+                                if (updates.Count >= MaximumCachedStreamUpdates
+                                    || size > MaximumCachedStreamBytes - updateBytes)
+                                {
+                                    await session
+                                        .CancelAsync(CancellationToken.None)
+                                        .ConfigureAwait(false);
+                                    var failure = StreamLimitFailure(snapshot.RequestId);
+                                    requests.Add(
+                                        snapshot.RequestId,
+                                        CachedRequest.Completed(
+                                            snapshot,
+                                            new List<AssistantStreamUpdate> { failure }));
+                                    terminal = true;
+                                    await AppendRequestAuditAsync(
+                                        AssistantSessionLifecycleEvent.RequestFailed,
+                                        snapshot.RequestId,
+                                        AssistantRequestMode.Streaming,
+                                        AssistantResponseStatus.Failed,
+                                        null,
+                                        requestAudit,
+                                        CancellationToken.None).ConfigureAwait(false);
+                                    ThrowIfDisposed();
+                                    yield return CloneUpdate(failure);
+                                    yield break;
+                                }
+
+                                updateBytes += size;
+                                updates.Add(update);
+                                if (update.IsFinal)
+                                {
+                                    if (update.FinalStatus is null)
+                                    {
+                                        var missingStatus = new InvalidOperationException(
+                                            "The final assistant stream update has no status.");
+                                        CacheFault(
+                                            snapshot,
+                                            AssistantRequestMode.Streaming,
+                                            missingStatus);
+                                        terminal = true;
+                                        await AppendRequestAuditAsync(
+                                            AssistantSessionLifecycleEvent.RequestFailed,
+                                            snapshot.RequestId,
+                                            AssistantRequestMode.Streaming,
+                                            AssistantResponseStatus.Failed,
+                                            null,
+                                            requestAudit,
+                                            CancellationToken.None).ConfigureAwait(false);
+                                        throw missingStatus;
+                                    }
+
+                                    if (update.Usage is null)
+                                    {
+                                        var missingUsage = new InvalidOperationException(
+                                            "The final assistant stream update has no usage.");
+                                        CacheFault(
+                                            snapshot,
+                                            AssistantRequestMode.Streaming,
+                                            missingUsage);
+                                        terminal = true;
+                                        await AppendRequestAuditAsync(
+                                            AssistantSessionLifecycleEvent.RequestFailed,
+                                            snapshot.RequestId,
+                                            AssistantRequestMode.Streaming,
+                                            AssistantResponseStatus.Failed,
+                                            null,
+                                            requestAudit,
+                                            CancellationToken.None).ConfigureAwait(false);
+                                        throw missingUsage;
+                                    }
+
+                                    var completed = CachedRequest.Completed(snapshot, updates);
+                                    requests.Add(snapshot.RequestId, completed);
+                                    terminal = true;
+                                    await AppendOutcomeAuditAsync(
+                                            update.FinalStatus.Value,
+                                            update.Usage,
+                                            snapshot.RequestId,
+                                            AssistantRequestMode.Streaming,
+                                            requestAudit)
+                                        .ConfigureAwait(false);
+                                    ThrowIfDisposed();
+                                    yield return completed.ToStream(snapshot.RequestId)[^1];
+                                    yield break;
+                                }
+
+                                ThrowIfDisposed();
+                                yield return CloneUpdate(update);
                             }
 
-                            requests.Add(
-                                request.RequestId,
-                                CachedRequest.Completed(
-                                    RequestSnapshot.Create(request),
-                                    updates));
-                            cacheRecorded = true;
-                            await AppendOutcomeAsync(
-                                    update.FinalStatus.Value,
-                                    update.Usage,
-                                    request.RequestId,
-                                    AssistantRequestMode.Streaming)
-                                .ConfigureAwait(false);
-                            yield return update;
-                            yield break;
+                            var missingFinal = new InvalidOperationException(
+                                "The assistant provider stream ended without a final update.");
+                            CacheFault(
+                                snapshot,
+                                AssistantRequestMode.Streaming,
+                                missingFinal);
+                            terminal = true;
+                            await AppendRequestAuditAsync(
+                                AssistantSessionLifecycleEvent.RequestFailed,
+                                snapshot.RequestId,
+                                AssistantRequestMode.Streaming,
+                                AssistantResponseStatus.Failed,
+                                null,
+                                requestAudit,
+                                CancellationToken.None).ConfigureAwait(false);
+                            throw missingFinal;
                         }
-
-                        yield return update;
-                    }
-
-                    throw new InvalidOperationException(
-                        "The assistant provider stream ended without a final update.");
-                }
-                finally
-                {
-                    if (!cacheRecorded)
-                    {
-                        CacheCancellation(request, AssistantRequestMode.Streaming);
-                        await AppendAsync(
-                            AssistantSessionLifecycleEvent.RequestCancelled,
-                            request.RequestId,
-                            AssistantRequestMode.Streaming,
-                            AssistantResponseStatus.Cancelled,
-                            null,
-                            CancellationToken.None).ConfigureAwait(false);
+                        finally
+                        {
+                            if (!terminal)
+                            {
+                                CacheCancellation(
+                                    snapshot,
+                                    AssistantRequestMode.Streaming,
+                                    new OperationCanceledException(
+                                        "The assistant stream was abandoned."));
+                                await AppendRequestAuditAsync(
+                                    AssistantSessionLifecycleEvent.RequestCancelled,
+                                    snapshot.RequestId,
+                                    AssistantRequestMode.Streaming,
+                                    AssistantResponseStatus.Cancelled,
+                                    null,
+                                    requestAudit,
+                                    CancellationToken.None).ConfigureAwait(false);
+                            }
+                        }
                     }
                 }
             }
@@ -221,53 +495,96 @@ public sealed class AssistantRuntimeProvider(
             {
                 operationGate.Release();
             }
+
+            if (replay is null)
+            {
+                yield break;
+            }
+
+            foreach (var update in replay.ToStream(snapshot.RequestId))
+            {
+                operationCancellation.Token.ThrowIfCancellationRequested();
+                yield return update;
+                operationCancellation.Token.ThrowIfCancellationRequested();
+            }
         }
 
         public async ValueTask CancelAsync(CancellationToken cancellationToken)
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
-            await session.CancelAsync(cancellationToken).ConfigureAwait(false);
-            await AppendAsync(
-                AssistantSessionLifecycleEvent.Cancelled,
-                null,
-                null,
-                null,
-                null,
-                CancellationToken.None).ConfigureAwait(false);
-        }
-
-        public async ValueTask DisposeAsync()
-        {
-            if (disposed)
+            cancellationToken.ThrowIfCancellationRequested();
+            ThrowIfDisposed();
+            if (Interlocked.Exchange(ref cancelAudited, 1) != 0)
             {
                 return;
             }
 
-            disposed = true;
+            sessionCancellation.Cancel();
             try
             {
-                await session.DisposeAsync().ConfigureAwait(false);
+                await session.CancelAsync(cancellationToken).ConfigureAwait(false);
             }
             finally
             {
-                await AppendAsync(
-                    AssistantSessionLifecycleEvent.Disposed,
-                    null,
-                    null,
-                    null,
-                    null,
-                    CancellationToken.None).ConfigureAwait(false);
+                await AppendSessionAuditAsync(
+                        AssistantSessionLifecycleEvent.Cancelled,
+                        cancellationToken)
+                    .ConfigureAwait(false);
             }
         }
 
-        private void ValidateRequest(AssistantRequest request)
+        public async ValueTask DisposeAsync()
         {
-            ObjectDisposedException.ThrowIf(disposed, this);
+            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            {
+                return;
+            }
+
+            sessionCancellation.Cancel();
+            try
+            {
+                try
+                {
+                    await session.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                }
+                finally
+                {
+                    await session.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+            finally
+            {
+                try
+                {
+                    await AppendSessionAuditAsync(
+                            AssistantSessionLifecycleEvent.Disposed,
+                            CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+                finally
+                {
+                    await sessionAuditReservation.DisposeAsync().ConfigureAwait(false);
+                    sessionCancellation.Dispose();
+                }
+            }
+        }
+
+        private RequestSnapshot ValidateRequest(AssistantRequest request)
+        {
+            ThrowIfDisposed();
             ArgumentNullException.ThrowIfNull(request);
             if (request.RequestId == Guid.Empty)
             {
                 throw new ArgumentException("A request ID is required.", nameof(request));
             }
+
+            return RequestSnapshot.Create(request);
+        }
+
+        private void ThrowIfDisposed()
+        {
+            ObjectDisposedException.ThrowIf(
+                Volatile.Read(ref disposed) != 0,
+                this);
         }
 
         private void EnsureRequestCapacity()
@@ -279,14 +596,14 @@ public sealed class AssistantRuntimeProvider(
             }
         }
 
-        private bool TryGetCached(AssistantRequest request, out CachedRequest cached)
+        private bool TryGetCached(RequestSnapshot snapshot, out CachedRequest cached)
         {
-            if (!requests.TryGetValue(request.RequestId, out cached!))
+            if (!requests.TryGetValue(snapshot.RequestId, out cached!))
             {
                 return false;
             }
 
-            if (!cached.Snapshot.Matches(request))
+            if (!cached.Snapshot.Matches(snapshot))
             {
                 throw new InvalidOperationException(
                     "The assistant request ID was reused with a different payload.");
@@ -296,33 +613,48 @@ public sealed class AssistantRuntimeProvider(
         }
 
         private void CacheCancellation(
-            AssistantRequest request,
-            AssistantRequestMode mode) =>
+            RequestSnapshot snapshot,
+            AssistantRequestMode mode,
+            Exception exception) =>
             requests.TryAdd(
-                request.RequestId,
+                snapshot.RequestId,
                 CachedRequest.Cancelled(
-                    RequestSnapshot.Create(request),
-                    request.RequestId,
-                    mode));
+                    snapshot,
+                    mode,
+                    ExceptionDispatchInfo.Capture(exception)));
 
-        private ValueTask AppendReplayAsync(CachedRequest cached) =>
-            AppendAsync(
+        private void CacheFault(
+            RequestSnapshot snapshot,
+            AssistantRequestMode mode,
+            Exception exception) =>
+            requests.TryAdd(
+                snapshot.RequestId,
+                CachedRequest.Failed(
+                    snapshot,
+                    mode,
+                    ExceptionDispatchInfo.Capture(exception)));
+
+        private ValueTask<bool> AppendReplayAuditAsync(
+            CachedRequest cached,
+            IAssistantSessionAuditReservation reservation,
+            CancellationToken cancellationToken) =>
+            AppendRequestAuditAsync(
                 AssistantSessionLifecycleEvent.RequestReplayed,
                 cached.RequestId,
                 cached.Mode,
-                cached.IsCancelled
-                    ? AssistantResponseStatus.Cancelled
-                    : cached.Response?.Status ?? cached.FinalUpdate?.FinalStatus,
-                cached.Response?.Usage ?? cached.FinalUpdate?.Usage,
-                CancellationToken.None);
+                cached.Status,
+                cached.Usage,
+                reservation,
+                cancellationToken);
 
-        private async ValueTask AppendOutcomeAsync(
+        private async ValueTask AppendOutcomeAuditAsync(
             AssistantResponseStatus status,
             AssistantUsage? usage,
             Guid requestId,
-            AssistantRequestMode mode)
+            AssistantRequestMode mode,
+            IAssistantSessionAuditReservation reservation)
         {
-            await AppendAsync(
+            await AppendRequestAuditAsync(
                 status switch
                 {
                     AssistantResponseStatus.Completed =>
@@ -335,27 +667,114 @@ public sealed class AssistantRuntimeProvider(
                 mode,
                 status,
                 usage,
+                reservation,
                 CancellationToken.None).ConfigureAwait(false);
         }
 
-        private ValueTask AppendAsync(
+        private async ValueTask<bool> AppendRequestAuditAsync(
             AssistantSessionLifecycleEvent lifecycleEvent,
             Guid? requestId,
             AssistantRequestMode? requestMode,
             AssistantResponseStatus? status,
             AssistantUsage? usage,
-            CancellationToken cancellationToken) =>
-            auditSink.AppendAsync(
-                Audit(
-                    sessionRequest.SessionId,
-                    sessionRequest.Context,
-                    requestId,
-                    lifecycleEvent,
-                    requestMode,
-                    status,
-                    usage,
-                    timeProvider),
-                cancellationToken);
+            IAssistantSessionAuditReservation reservation,
+            CancellationToken cancellationToken)
+        {
+            await auditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref disposed) != 0)
+                {
+                    return false;
+                }
+
+                await reservation.AppendAsync(
+                    Audit(
+                        sessionRequest.SessionId,
+                        sessionRequest.Context,
+                        requestId,
+                        lifecycleEvent,
+                        requestMode,
+                        status,
+                        usage,
+                        timeProvider),
+                    cancellationToken).ConfigureAwait(false);
+                return true;
+            }
+            finally
+            {
+                auditGate.Release();
+            }
+        }
+
+        private async ValueTask AppendSessionAuditAsync(
+            AssistantSessionLifecycleEvent lifecycleEvent,
+            CancellationToken cancellationToken)
+        {
+            await auditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                await sessionAuditReservation.AppendAsync(
+                    Audit(
+                        sessionRequest.SessionId,
+                        sessionRequest.Context,
+                        null,
+                        lifecycleEvent,
+                        timeProvider: timeProvider),
+                    cancellationToken).ConfigureAwait(false);
+            }
+            finally
+            {
+                auditGate.Release();
+            }
+        }
+
+        private async IAsyncEnumerable<ProviderStreamItem> ObserveStreamAsync(
+            AssistantRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            IAsyncEnumerator<AssistantStreamUpdate>? enumerator = null;
+            ExceptionDispatchInfo? error = null;
+            try
+            {
+                enumerator = session
+                    .CompleteStreamingAsync(request, cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
+                while (true)
+                {
+                    bool moved;
+                    try
+                    {
+                        moved = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+
+                    if (!moved)
+                    {
+                        yield break;
+                    }
+
+                    yield return new(enumerator.Current, null);
+                }
+            }
+            finally
+            {
+                if (enumerator is not null)
+                {
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                }
+            }
+
+            if (error is not null)
+            {
+                yield return new(null, error);
+            }
+        }
     }
 
     private static AssistantSessionAuditEntry Audit(
@@ -381,24 +800,32 @@ public sealed class AssistantRuntimeProvider(
             (timeProvider ?? TimeProvider.System).GetUtcNow());
 
     private sealed record RequestSnapshot(
+        Guid RequestId,
         string Content,
         string[] AllowedToolNames,
         AssistantMessage[] History)
     {
         public static RequestSnapshot Create(AssistantRequest request) =>
             new(
+                request.RequestId,
                 request.Content,
                 request.AllowedToolNames.ToArray(),
-                request.History?.ToArray() ?? []);
+                request.History?.Select(message => message with { }).ToArray() ?? []);
 
-        public bool Matches(AssistantRequest request) =>
-            string.Equals(Content, request.Content, StringComparison.Ordinal)
+        public AssistantRequest ToRequest() =>
+            new(
+                RequestId,
+                Content,
+                AllowedToolNames.ToArray(),
+                History.Select(message => message with { }).ToArray());
+
+        public bool Matches(RequestSnapshot other) =>
+            RequestId == other.RequestId
+            && string.Equals(Content, other.Content, StringComparison.Ordinal)
             && AllowedToolNames.SequenceEqual(
-                request.AllowedToolNames,
+                other.AllowedToolNames,
                 StringComparer.Ordinal)
-            && History.SequenceEqual(
-                request.History ?? [],
-                AssistantMessageComparer.Instance);
+            && History.SequenceEqual(other.History, AssistantMessageComparer.Instance);
     }
 
     private sealed class AssistantMessageComparer : IEqualityComparer<AssistantMessage>
@@ -416,103 +843,174 @@ public sealed class AssistantRuntimeProvider(
     }
 
     private sealed record CachedRequest(
-        Guid RequestId,
         RequestSnapshot Snapshot,
         AssistantRequestMode Mode,
         AssistantResponse? Response,
         IReadOnlyList<AssistantStreamUpdate>? StreamUpdates,
-        bool IsCancelled)
+        ExceptionDispatchInfo? Fault)
     {
-        public AssistantStreamUpdate? FinalUpdate =>
-            StreamUpdates?.LastOrDefault(static update => update.IsFinal);
+        public Guid RequestId => Snapshot.RequestId;
+
+        public AssistantResponseStatus? Status =>
+            Fault?.SourceException is OperationCanceledException
+                ? AssistantResponseStatus.Cancelled
+                : Fault is not null
+                    ? AssistantResponseStatus.Failed
+                    : Response?.Status
+                        ?? StreamUpdates?.LastOrDefault(
+                            static update => update.IsFinal)?.FinalStatus;
+
+        public AssistantUsage? Usage =>
+            Response?.Usage
+            ?? StreamUpdates?.LastOrDefault(static update => update.IsFinal)?.Usage;
 
         public static CachedRequest Completed(
             RequestSnapshot snapshot,
             AssistantResponse response) =>
             new(
-                response.RequestId,
                 snapshot,
                 AssistantRequestMode.Completion,
                 response,
                 null,
-                false);
+                null);
 
         public static CachedRequest Completed(
             RequestSnapshot snapshot,
             List<AssistantStreamUpdate> updates) =>
             new(
-                updates[0].RequestId,
                 snapshot,
                 AssistantRequestMode.Streaming,
                 null,
                 updates.ToArray(),
-                false);
+                null);
 
         public static CachedRequest Cancelled(
             RequestSnapshot snapshot,
-            Guid requestId,
-            AssistantRequestMode mode) =>
-            new(requestId, snapshot, mode, null, null, true);
+            AssistantRequestMode mode,
+            ExceptionDispatchInfo fault) =>
+            new(snapshot, mode, null, null, fault);
 
-        public AssistantResponse AsResponse(Guid requestId)
+        public static CachedRequest Failed(
+            RequestSnapshot snapshot,
+            AssistantRequestMode mode,
+            ExceptionDispatchInfo fault) =>
+            new(snapshot, mode, null, null, fault);
+
+        public AssistantResponse ToResponse(Guid requestId)
         {
-            if (IsCancelled)
-            {
-                throw new OperationCanceledException();
-            }
-
+            Fault?.Throw();
             if (Response is not null)
             {
-                return Response;
+                return FreezeResponse(Response with { RequestId = requestId });
             }
 
-            var final = FinalUpdate
+            var final = StreamUpdates?.LastOrDefault(static update => update.IsFinal)
                 ?? throw new InvalidOperationException(
                     "The cached assistant stream has no final update.");
             return new(
                 requestId,
                 final.FinalStatus!.Value,
                 string.Concat(StreamUpdates!.Select(update => update.ContentDelta)),
-                final.ToolCalls,
+                FreezeToolCalls(final.ToolCalls),
                 final.Usage
                     ?? throw new InvalidOperationException(
                         "The final assistant stream update has no usage."),
                 final.Failure);
         }
 
-        public IReadOnlyList<AssistantStreamUpdate> AsStream(Guid requestId)
+        public AssistantStreamUpdate[] ToStream(Guid requestId)
         {
-            if (IsCancelled)
-            {
-                return
-                [
-                    new(
-                        requestId,
-                        null,
-                        [],
-                        true,
-                        AssistantResponseStatus.Cancelled,
-                        null,
-                        null),
-                ];
-            }
-
+            Fault?.Throw();
             if (StreamUpdates is not null)
             {
-                return StreamUpdates;
+                return StreamUpdates
+                    .Select(update => CloneUpdate(update) with { RequestId = requestId })
+                    .ToArray();
             }
 
             return
             [
-                new(
+                CloneUpdate(new(
                     requestId,
                     Response!.Content,
                     Response.ToolCalls,
                     true,
                     Response.Status,
                     Response.Usage,
-                    Response.Failure),
+                    Response.Failure)),
             ];
         }
     }
+
+    private sealed record ProviderStreamItem(
+        AssistantStreamUpdate? Update,
+        ExceptionDispatchInfo? Error);
+
+    private static AssistantResponse FreezeResponse(AssistantResponse response) =>
+        response with
+        {
+            ToolCalls = FreezeToolCalls(response.ToolCalls),
+        };
+
+    private static AssistantStreamUpdate FreezeUpdate(AssistantStreamUpdate update) =>
+        update with
+        {
+            ToolCalls = FreezeToolCalls(update.ToolCalls),
+        };
+
+    private static AssistantStreamUpdate CloneUpdate(AssistantStreamUpdate update) =>
+        FreezeUpdate(update);
+
+    private static ReadOnlyCollection<AssistantToolCall> FreezeToolCalls(
+        IReadOnlyList<AssistantToolCall> toolCalls) =>
+        toolCalls
+            .Select(call => call with
+            {
+                Arguments = new ReadOnlyDictionary<string, JsonElement>(
+                    call.Arguments.ToDictionary(
+                        pair => pair.Key,
+                        pair => pair.Value.Clone(),
+                        StringComparer.Ordinal)),
+            })
+            .ToArray()
+            .AsReadOnly();
+
+    private static int StreamUpdateSize(AssistantStreamUpdate update)
+    {
+        var bytes = Encoding.UTF8.GetByteCount(update.ContentDelta ?? string.Empty);
+        foreach (var call in update.ToolCalls)
+        {
+            bytes = checked(bytes + Encoding.UTF8.GetByteCount(call.ToolName));
+            foreach (var argument in call.Arguments)
+            {
+                bytes = checked(
+                    bytes
+                    + Encoding.UTF8.GetByteCount(argument.Key)
+                    + Encoding.UTF8.GetByteCount(argument.Value.GetRawText()));
+            }
+        }
+
+        return bytes;
+    }
+
+    private static AssistantStreamUpdate StreamLimitFailure(Guid requestId) =>
+        new(
+            requestId,
+            null,
+            [],
+            true,
+            AssistantResponseStatus.Failed,
+            new(
+                "assistant-runtime",
+                "bounded-stream",
+                null,
+                null,
+                TimeSpan.Zero,
+                "provider-stream-limit-exceeded",
+                0,
+                0),
+            new(
+                "provider-stream-limit-exceeded",
+                "The assistant provider stream exceeded the runtime size or update limit.",
+                false));
 }

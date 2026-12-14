@@ -64,6 +64,21 @@ public sealed record AssistantSessionAuditEntry(
 
 public interface IAssistantSessionAuditSink
 {
+    ValueTask<IAssistantSessionAuditReservation> ReserveAsync(
+        int entryCount,
+        CancellationToken cancellationToken);
+
+    ValueTask AppendAsync(
+        AssistantSessionAuditEntry entry,
+        CancellationToken cancellationToken);
+
+    ValueTask<IReadOnlyList<AssistantSessionAuditEntry>> DrainAsync(
+        int maximumEntries,
+        CancellationToken cancellationToken);
+}
+
+public interface IAssistantSessionAuditReservation : IAsyncDisposable
+{
     ValueTask AppendAsync(
         AssistantSessionAuditEntry entry,
         CancellationToken cancellationToken);
