@@ -25,6 +25,18 @@ graph database, model call, sharing authority, or migration. Relational domain
 records remain the intended source of truth; this document's pending decision
 status and open decisions are unchanged.
 
+The local issue #338 preparation slice adds explicit owner-review purposes for
+the Personal Semantic Profile, Life Context, Relationships Map, and Brand
+Studio; enforces validity and retention boundaries on supported reads and
+exports; exposes source metadata only through full owner inspection; and
+records acceptance, rejection, and expiry as separate lifecycle evidence.
+Inference acceptance creates a distinct user-stated assertion that cites the
+hypothesis rather than promoting the inference. The Brand Studio conformance
+skill produces evidence-referenced local drafts only and declares no publish,
+share, network, or channel path. This remains an in-memory contract package:
+it does not add persistence, real data, provider calls, account activation,
+publication, release authority, or a milestone exit.
+
 ## Decision summary
 
 Adopt a **versioned JSON-LD export and projection contract over ordinary

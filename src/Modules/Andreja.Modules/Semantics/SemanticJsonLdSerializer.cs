@@ -167,6 +167,10 @@ public static class SemanticJsonLdSerializer
             writer,
             "and:retracts",
             assertion.Lineage.RetractsAssertionId);
+        WriteLineage(
+            writer,
+            "and:accepts",
+            assertion.Lineage.AcceptsAssertionId);
         if (assertion.Confidence is { } confidence)
         {
             writer.WritePropertyName("and:confidence");

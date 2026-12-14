@@ -10,9 +10,18 @@ public static class SemanticProfileContract
     public const string JsonLdContextVersion = "1.0";
     public const string JsonLdContextIri = "https://andreja.invalid/ns/v1#";
     public const string ProvenanceContextIri = "http://www.w3.org/ns/prov#";
+    public const string TaskManagementPurpose = "task-management";
+    public const string PersonalProfilePurpose = "personal-profile-review";
+    public const string LifeContextPurpose = "life-context-review";
+    public const string RelationshipsPurpose = "relationships-review";
+    public const string BrandDraftPurpose = "brand-draft-review";
 
     public static bool IsAllowedPurpose(string? purpose) =>
-        string.Equals(purpose, "task-management", StringComparison.Ordinal);
+        purpose is TaskManagementPurpose
+            or PersonalProfilePurpose
+            or LifeContextPurpose
+            or RelationshipsPurpose
+            or BrandDraftPurpose;
 
     public static bool IsValidPredicate(string? predicate)
     {
@@ -97,11 +106,14 @@ public readonly record struct SemanticAuditId(Guid Value)
 [JsonConverter(typeof(JsonStringEnumConverter<SemanticDataClass>))]
 public enum SemanticDataClass
 {
-    Profile,
-    Preference,
-    Relationship,
-    Task,
-    Contact,
+    Profile = 0,
+    Preference = 1,
+    Relationship = 2,
+    Task = 3,
+    Contact = 4,
+    LifeContext = 5,
+    Opportunity = 6,
+    BrandDraft = 7,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SemanticValueKind>))]
@@ -184,13 +196,16 @@ public enum AuditDisposition
 [JsonConverter(typeof(JsonStringEnumConverter<AssertionLifecycleAction>))]
 public enum AssertionLifecycleAction
 {
-    Created,
-    Corrected,
-    Superseded,
-    Retracted,
-    Deleted,
-    Exported,
-    AccessDenied,
+    Created = 0,
+    Corrected = 1,
+    Superseded = 2,
+    Retracted = 3,
+    Deleted = 4,
+    Exported = 5,
+    AccessDenied = 6,
+    InferenceAccepted = 7,
+    InferenceRejected = 8,
+    Expired = 9,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AssertionLifecycleState>))]
@@ -259,7 +274,8 @@ public sealed record AssertionEvidence(
 public sealed record AssertionLineage(
     ProfileAssertionId? CorrectsAssertionId,
     ProfileAssertionId? SupersedesAssertionId,
-    ProfileAssertionId? RetractsAssertionId);
+    ProfileAssertionId? RetractsAssertionId,
+    ProfileAssertionId? AcceptsAssertionId = null);
 
 public sealed record SemanticRetentionPolicy(
     ExportDisposition Export,
@@ -332,6 +348,13 @@ public sealed record SemanticEvaluationResult(
     SemanticEvaluationOutcome Outcome,
     SemanticExposureLevel EffectiveExposure,
     ProfileAssertion? Assertion,
+    string Reason);
+
+public sealed record SemanticOwnerInspection(
+    SemanticEvaluationOutcome Outcome,
+    SemanticExposureLevel EffectiveExposure,
+    ProfileAssertion? Assertion,
+    ImmutableArray<ProvenanceSource> Sources,
     string Reason);
 
 public sealed record AssertionChangeRequest(
