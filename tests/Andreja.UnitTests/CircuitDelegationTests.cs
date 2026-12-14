@@ -91,6 +91,7 @@ public sealed class CircuitDelegationTests
     {
         ICircuitDelegationReplayStore[] stores =
         [
+            new DefaultReplayStore(),
             new UnavailableReplayStore(),
             new TimedOutReplayStore(),
         ];
@@ -248,6 +249,16 @@ public sealed class CircuitDelegationTests
             DateTimeOffset expiresAt,
             DateTimeOffset now) =>
             CircuitDelegationReplayClaimResult.Unavailable;
+    }
+
+    private sealed class DefaultReplayStore : ICircuitDelegationReplayStore
+    {
+        public CircuitDelegationReplayClaimResult TryClaim(
+            Guid nonce,
+            DateTimeOffset issuedAt,
+            DateTimeOffset expiresAt,
+            DateTimeOffset now) =>
+            default;
     }
 
     private sealed class TimedOutReplayStore : ICircuitDelegationReplayStore

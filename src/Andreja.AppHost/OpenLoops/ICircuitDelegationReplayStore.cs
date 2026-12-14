@@ -2,9 +2,9 @@ namespace Andreja.AppHost.OpenLoops;
 
 public enum CircuitDelegationReplayClaimResult
 {
+    Unavailable,
     Acquired,
     Replayed,
-    Unavailable,
 }
 
 public interface ICircuitDelegationReplayStore
