@@ -167,6 +167,12 @@ public sealed class ContentSuppressingActivityProcessor : BaseProcessor<Activity
         key.Contains("user.id", StringComparison.OrdinalIgnoreCase) ||
         key.Contains("user_id", StringComparison.OrdinalIgnoreCase) ||
         key.Contains("userid", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("tenant.id", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("tenant_id", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("tenantid", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("principal.id", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("principal_id", StringComparison.OrdinalIgnoreCase) ||
+        key.Contains("principalid", StringComparison.OrdinalIgnoreCase) ||
         key.Contains("enduser", StringComparison.OrdinalIgnoreCase) ||
         key.Contains("recovery", StringComparison.OrdinalIgnoreCase) ||
         key.Contains("secret", StringComparison.OrdinalIgnoreCase) ||

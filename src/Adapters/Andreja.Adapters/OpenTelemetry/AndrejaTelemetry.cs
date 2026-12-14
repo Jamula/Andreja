@@ -43,6 +43,9 @@ public static class AndrejaTelemetry
     public static readonly Counter<long> HostInvocations =
         Meter.CreateCounter<long>("andreja_host_invocations_total");
 
+    public static readonly Counter<long> TenantUsageUnits =
+        Meter.CreateCounter<long>("andreja_product_metered_units_total");
+
     public static readonly Histogram<long> GenAiTokenUsage =
         GenAiMeter.CreateHistogram<long>("gen_ai.client.token.usage", unit: "{token}");
 

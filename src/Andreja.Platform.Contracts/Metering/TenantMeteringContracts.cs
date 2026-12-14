@@ -1,0 +1,85 @@
+using System.Text.Json.Serialization;
+
+namespace Andreja.Platform.Contracts.Metering;
+
+public static class TenantMeteringContract
+{
+    public const string Version = "1.0";
+    public const string ProcessLocalEvidenceClass = "process-local-comparison-only";
+}
+
+public readonly record struct MeteringTenantId(Guid Value);
+
+[JsonConverter(typeof(JsonStringEnumConverter<TenantMeteringDimension>))]
+public enum TenantMeteringDimension
+{
+    ComputeMilliseconds,
+    StorageByteDays,
+    ModelInputTokens,
+    ModelOutputTokens,
+    EgressBytes,
+    QueueOperations,
+    NotificationOperations,
+}
+
+public sealed record TenantUsageReading(
+    MeteringTenantId TenantId,
+    TenantMeteringDimension Dimension,
+    long Units);
+
+public sealed record ProcessLocalTenantUsageSnapshot(
+    string ContractVersion,
+    string EvidenceClass,
+    DateTimeOffset WindowStartedAtUtc,
+    DateTimeOffset CapturedAtUtc,
+    IReadOnlyList<TenantUsageReading> Readings);
+
+public sealed record InvoiceUsageLine(
+    string InvoiceLineReference,
+    TenantMeteringDimension Dimension,
+    DateTimeOffset WindowStartedAtUtc,
+    DateTimeOffset WindowEndedAtUtc,
+    long BilledUnits,
+    decimal Amount,
+    string CurrencyCode);
+
+[JsonConverter(typeof(JsonStringEnumConverter<ProcessLocalMeterInvoiceComparisonOutcome>))]
+public enum ProcessLocalMeterInvoiceComparisonOutcome
+{
+    Matched,
+    ProcessLocalUnitsHigher,
+    InvoiceUnitsHigher,
+    MissingInvoiceLine,
+    InvoiceWithoutMeteredUsage,
+}
+
+public sealed record ProcessLocalMeterInvoiceComparison(
+    string ContractVersion,
+    string EvidenceClass,
+    TenantMeteringDimension Dimension,
+    DateTimeOffset WindowStartedAtUtc,
+    DateTimeOffset WindowEndedAtUtc,
+    long ProcessLocalUnits,
+    long InvoiceUnits,
+    decimal InvoiceAmount,
+    string? CurrencyCode,
+    IReadOnlyList<string> InvoiceLineReferences,
+    ProcessLocalMeterInvoiceComparisonOutcome Outcome);
+
+public interface ITenantUsageMetricSink
+{
+    void RecordUnits(TenantMeteringDimension dimension, long units);
+}
+
+public sealed class NullTenantUsageMetricSink : ITenantUsageMetricSink
+{
+    public static NullTenantUsageMetricSink Instance { get; } = new();
+
+    private NullTenantUsageMetricSink()
+    {
+    }
+
+    public void RecordUnits(TenantMeteringDimension dimension, long units)
+    {
+    }
+}

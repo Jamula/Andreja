@@ -42,6 +42,8 @@ public sealed class OperationsContractTests
         activity.SetTag("http.request.method", "GET");
         activity.SetTag("task", "CANARY-TASK-CONTENT");
         activity.SetTag("user.id", "CANARY-USER");
+        activity.SetTag("tenant.id", "CANARY-TENANT");
+        activity.SetTag("principal_id", "CANARY-PRINCIPAL");
         activity.SetTag("custom.attribute", "CANARY-UNKNOWN");
 
         new ContentSuppressingActivityProcessor().OnEnd(activity);
@@ -49,7 +51,11 @@ public sealed class OperationsContractTests
         Assert.AreEqual("GET", activity.GetTagItem("http.request.method"));
         Assert.IsNull(activity.GetTagItem("task"));
         Assert.IsNull(activity.GetTagItem("user.id"));
+        Assert.IsNull(activity.GetTagItem("tenant.id"));
+        Assert.IsNull(activity.GetTagItem("principal_id"));
         Assert.IsNull(activity.GetTagItem("custom.attribute"));
+        Assert.IsTrue(ContentSuppressingActivityProcessor.IsProhibitedAttributeKey("tenant.id"));
+        Assert.IsTrue(ContentSuppressingActivityProcessor.IsProhibitedAttributeKey("principal_id"));
     }
 
     [TestMethod]
