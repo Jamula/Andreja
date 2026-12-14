@@ -36,6 +36,7 @@ public sealed class InMemorySemanticAssertionLedger
             "purpose-denied",
             "raw-lineage-not-allowed",
             "record-digest-mismatch",
+            "retention-expired",
             "retracted",
             "sensitive-inference-exposure-denied",
             "superseded",
@@ -65,26 +66,58 @@ public sealed class InMemorySemanticAssertionLedger
         SemanticRequestContext context,
         DateTimeOffset occurredAt)
     {
-        var expired = assertions.Values
-            .Where(assertion =>
-                states[assertion.AssertionId] == AssertionLifecycleState.Active
-                && ValidateScope(context, assertion) is null
-                && assertion.Handling.AllowedPurposes.Contains(
-                    context.Purpose,
-                    StringComparer.Ordinal)
-                && IsExpired(assertion, occurredAt))
+        var scopedAssertions = assertions.Values
+            .Where(assertion => ValidateScope(context, assertion) is null)
             .OrderBy(assertion => assertion.AssertionId.Value)
             .ToArray();
-        foreach (var assertion in expired)
+        foreach (var assertion in scopedAssertions.Where(
+            assertion => assertion.Handling.Retention.RetainUntil <= occurredAt))
         {
-            if (states[assertion.AssertionId] != AssertionLifecycleState.Active)
+            if (!assertions.ContainsKey(assertion.AssertionId))
             {
                 continue;
             }
 
+            if (assertion.Handling.Retention.Delete == DeleteDisposition.Tombstone)
+            {
+                tombstones.TryAdd(
+                    assertion.AssertionId,
+                    new(
+                        SemanticProfileContract.Version,
+                        assertion.AssertionId,
+                        assertion.TenantId,
+                        assertion.AppUserId,
+                        assertion.PrincipalId,
+                        assertion.Version,
+                        assertion.RecordDigest,
+                        occurredAt));
+            }
+
+            assertions.Remove(assertion.AssertionId);
+            states[assertion.AssertionId] = AssertionLifecycleState.Deleted;
+            InvalidateDependants(context, assertion.AssertionId, occurredAt);
+            AppendAudit(
+                AuditContext(context, assertion),
+                assertion.AssertionId,
+                assertion.Version,
+                AssertionLifecycleAction.Deleted,
+                SemanticEvaluationOutcome.Allowed,
+                "retention-expired",
+                occurredAt);
+        }
+
+        var expired = assertions.Values
+            .Where(assertion =>
+                states[assertion.AssertionId] == AssertionLifecycleState.Active
+                && ValidateScope(context, assertion) is null
+                && assertion.ValidTo <= occurredAt)
+            .OrderBy(assertion => assertion.AssertionId.Value)
+            .ToArray();
+        foreach (var assertion in expired)
+        {
             states[assertion.AssertionId] = AssertionLifecycleState.Retracted;
             AppendAudit(
-                context,
+                AuditContext(context, assertion),
                 assertion.AssertionId,
                 assertion.Version,
                 AssertionLifecycleAction.Expired,
@@ -143,6 +176,53 @@ public sealed class InMemorySemanticAssertionLedger
         lock (gate)
         {
             return AppendCore(context, assertion, allowLineage: false);
+        }
+    }
+
+    public bool HasApprovedOwnerClaim(
+        SemanticRequestContext context,
+        string claim,
+        string evidenceReference,
+        DateTimeOffset occurredAt)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentException.ThrowIfNullOrWhiteSpace(claim);
+        ArgumentException.ThrowIfNullOrWhiteSpace(evidenceReference);
+        lock (gate)
+        {
+            ExpireDueAssertions(context, occurredAt);
+            return assertions.Values.Any(assertion =>
+                states[assertion.AssertionId] == AssertionLifecycleState.Active
+                && TemporalFailure(assertion, occurredAt) is null
+                && ValidateScope(context, assertion) is null
+                && assertion.Handling.AllowedPurposes.Contains(
+                    context.Purpose,
+                    StringComparer.Ordinal)
+                && assertion.DataClass == SemanticDataClass.BrandDraft
+                && assertion.EpistemicStatus == EpistemicStatus.UserStated
+                && assertion.VerificationState == VerificationState.UserStated
+                && assertion.ReviewState == AssertionReviewState.UserApproved
+                && string.Equals(
+                    assertion.Value.LexicalValue,
+                    claim,
+                    StringComparison.Ordinal)
+                && assertion.Evidence.Any(evidence =>
+                    sources.TryGetValue(evidence.SourceId, out var source)
+                    && source.TenantId == context.TenantId
+                    && source.AppUserId == context.AppUserId
+                    && source.PrincipalId == context.PrincipalId
+                    && string.Equals(
+                        source.Purpose,
+                        context.Purpose,
+                        StringComparison.Ordinal)
+                    && string.Equals(
+                        source.SourceDigest,
+                        evidence.SourceDigest,
+                        StringComparison.Ordinal)
+                    && string.Equals(
+                        source.SourceReference,
+                        evidenceReference,
+                        StringComparison.Ordinal)));
         }
     }
 
@@ -249,9 +329,11 @@ public sealed class InMemorySemanticAssertionLedger
                     acceptedAssertion.Predicate,
                     inference.Predicate,
                     StringComparison.Ordinal)
+                || acceptedAssertion.Value != inference.Value
                 || acceptedAssertion.DataClass != inference.DataClass
                 || acceptedAssertion.DerivedFromAssertionIds.IsDefault
-                || acceptedAssertion.DerivedFromAssertionIds.Contains(request.AssertionId))
+                || acceptedAssertion.DerivedFromAssertionIds.Any(
+                    inputId => DependsOn(inputId, request.AssertionId)))
             {
                 return Denied(
                     SemanticEvaluationOutcome.Invalid,
@@ -520,7 +602,7 @@ public sealed class InMemorySemanticAssertionLedger
                 return new(
                     evaluation.Outcome,
                     evaluation.EffectiveExposure,
-                    evaluation.Assertion,
+                    null,
                     [],
                     evaluation.Reason);
             }
@@ -533,6 +615,10 @@ public sealed class InMemorySemanticAssertionLedger
                     source.TenantId == request.Context.TenantId
                     && source.AppUserId == request.Context.AppUserId
                     && source.PrincipalId == request.Context.PrincipalId
+                    && string.Equals(
+                        source.Purpose,
+                        request.Context.Purpose,
+                        StringComparison.Ordinal)
                     && sourceIds.Contains(source.SourceId))
                 .OrderBy(source => source.SourceId.Value)
                 .ToArray();
@@ -576,6 +662,12 @@ public sealed class InMemorySemanticAssertionLedger
                 .ToHashSet();
             var exportedSources = sources.Values
                 .Where(source => source.TenantId == context.TenantId)
+                .Where(source => source.AppUserId == context.AppUserId)
+                .Where(source => source.PrincipalId == context.PrincipalId)
+                .Where(source => string.Equals(
+                    source.Purpose,
+                    context.Purpose,
+                    StringComparison.Ordinal))
                 .Where(source => sourceIds.Contains(source.SourceId))
                 .OrderBy(source => source.SourceId.Value)
                 .ToArray();
@@ -643,6 +735,7 @@ public sealed class InMemorySemanticAssertionLedger
                     predicate,
                     StringComparison.Ordinal))
                 .Where(assertion => states[assertion.AssertionId] == AssertionLifecycleState.Active)
+                .Where(assertion => TemporalFailure(assertion, occurredAt) is null)
                 .Where(assertion => ValidateScope(context, assertion) is null)
                 .Where(assertion => assertion.Handling.AllowedPurposes.Contains(
                     context.Purpose,
@@ -944,6 +1037,20 @@ public sealed class InMemorySemanticAssertionLedger
         && input.AppUserId == assertion.AppUserId
         && input.PrincipalId == assertion.PrincipalId;
 
+    private bool DependsOn(
+        ProfileAssertionId assertionId,
+        ProfileAssertionId targetId)
+    {
+        if (assertionId == targetId)
+        {
+            return true;
+        }
+
+        return assertions.TryGetValue(assertionId, out var assertion)
+            && assertion.DerivedFromAssertionIds.Any(
+                inputId => DependsOn(inputId, targetId));
+    }
+
     private static bool IsExtensionValid(
         KeyValuePair<string, System.Text.Json.JsonElement> extension) =>
         Uri.TryCreate(extension.Key, UriKind.Absolute, out var extensionIri)
@@ -1098,7 +1205,7 @@ public sealed class InMemorySemanticAssertionLedger
             {
                 states[dependant.AssertionId] = AssertionLifecycleState.Retracted;
                 AppendAudit(
-                    context,
+                    AuditContext(context, dependant),
                     dependant.AssertionId,
                     dependant.Version,
                     AssertionLifecycleAction.Retracted,
@@ -1109,6 +1216,18 @@ public sealed class InMemorySemanticAssertionLedger
             }
         }
     }
+
+    private static SemanticRequestContext AuditContext(
+        SemanticRequestContext context,
+        ProfileAssertion assertion) =>
+        assertion.Handling.AllowedPurposes.Contains(
+            context.Purpose,
+            StringComparer.Ordinal)
+            ? context
+            : context with
+            {
+                Purpose = assertion.Handling.AllowedPurposes[0],
+            };
 
     private static SemanticEvaluationResult Allowed(
         ProfileAssertion assertion,

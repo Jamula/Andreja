@@ -1,8 +1,11 @@
 using Andreja.Modules.Brand;
+using Andreja.Modules.Semantics;
 using Andreja.Modules.Skills;
 using Andreja.Platform.Contracts.Execution;
+using Andreja.Platform.Contracts.Semantics;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
+using System.Collections.Immutable;
 using System.Text.Json;
 
 namespace Andreja.UnitTests;
@@ -10,6 +13,8 @@ namespace Andreja.UnitTests;
 [TestClass]
 public sealed class BrandStudioDraftTests
 {
+    private const string Claim = "Led a local reliability review.";
+    private const string EvidenceReference = "receipt:owner-approved-source";
     private static readonly DateTimeOffset Now =
         new(2026, 8, 24, 18, 0, 0, TimeSpan.Zero);
     private static readonly Guid TenantId =
@@ -24,7 +29,7 @@ public sealed class BrandStudioDraftTests
     [TestMethod]
     public async Task DraftReturnsEvidenceReferenceForOwnerReviewWithoutPublishing()
     {
-        var host = BrandStudioSkill.CreateHost();
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
         var context = Context();
 
         var result = await host.InvokeAsync(
@@ -33,15 +38,16 @@ public sealed class BrandStudioDraftTests
             CancellationToken.None);
 
         Assert.AreEqual(SkillResultStatus.Completed, result.Status);
-        Assert.IsNotNull(result.Output);
-        Assert.AreEqual("draft-only", result.Output.Value.GetProperty("state").GetString());
+        var output = result.Output
+            ?? throw new AssertFailedException("The completed draft must return output.");
+        Assert.AreEqual("draft-only", output.GetProperty("state").GetString());
         Assert.AreEqual(
             "not-available",
-            result.Output.Value.GetProperty("publication").GetString());
-        Assert.IsTrue(result.Output.Value.GetProperty("reviewRequired").GetBoolean());
+            output.GetProperty("publication").GetString());
+        Assert.IsTrue(output.GetProperty("reviewRequired").GetBoolean());
         Assert.AreEqual(
-            "receipt:owner-approved-source",
-            result.Output.Value.GetProperty("evidenceReference").GetString());
+            EvidenceReference,
+            output.GetProperty("evidenceReference").GetString());
         Assert.AreEqual(1, BrandStudioSkill.Manifest.Tools.Count);
         Assert.AreEqual(
             ManifestApplicability.NotApplicable,
@@ -54,7 +60,7 @@ public sealed class BrandStudioDraftTests
     [TestMethod]
     public async Task PublishAndShareOperationsAreUndeclaredAndDenied()
     {
-        var host = BrandStudioSkill.CreateHost();
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
         var context = Context();
         var valid = Invocation(context);
 
@@ -89,7 +95,7 @@ public sealed class BrandStudioDraftTests
     public async Task DraftRejectsMissingOrContentBearingEvidenceReferences(
         string evidenceReference)
     {
-        var host = BrandStudioSkill.CreateHost();
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
         var context = Context();
         var invocation = Invocation(context);
         invocation = invocation with
@@ -113,10 +119,87 @@ public sealed class BrandStudioDraftTests
         Assert.IsNull(result.Output);
     }
 
-    private static SkillExecutionContext Context() =>
-        new(TenantId, AppUserId, PrincipalId, BrandStudioSkill.Purpose, Authorization());
+    [TestMethod]
+    public async Task DraftRejectsUnapprovedEvidenceAndClaimMismatch()
+    {
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
+        var context = Context();
+        var invocation = Invocation(context);
+        invocation = invocation with
+        {
+            Arguments = new Dictionary<string, JsonElement>(
+                invocation.Arguments,
+                StringComparer.Ordinal)
+            {
+                ["evidenceReference"] =
+                    JsonSerializer.SerializeToElement("receipt:fabricated-source"),
+            },
+        };
 
-    private static SkillInvocation Invocation(SkillExecutionContext context) =>
+        var result = await host.InvokeAsync(
+            invocation,
+            context,
+            CancellationToken.None);
+
+        Assert.AreEqual(SkillResultStatus.Invalid, result.Status);
+        Assert.AreEqual("evidence-unapproved", result.Failure?.Code);
+        Assert.IsNull(result.Output);
+    }
+
+    [TestMethod]
+    public async Task DraftRejectsAudienceOverLimitEvenWhenWhitespaceOnly()
+    {
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
+        var context = Context();
+        var invocation = Invocation(context);
+        invocation = invocation with
+        {
+            Arguments = new Dictionary<string, JsonElement>(
+                invocation.Arguments,
+                StringComparer.Ordinal)
+            {
+                ["audience"] = JsonSerializer.SerializeToElement(new string(' ', 201)),
+            },
+        };
+
+        var result = await host.InvokeAsync(
+            invocation,
+            context,
+            CancellationToken.None);
+
+        Assert.AreEqual(SkillResultStatus.Invalid, result.Status);
+        Assert.AreEqual("invalid-draft", result.Failure?.Code);
+        Assert.IsNull(result.Output);
+    }
+
+    [TestMethod]
+    public async Task DraftRequiresSummaryDisclosureBeforeReturningContent()
+    {
+        var host = BrandStudioSkill.CreateHost(CreateEvidenceLedger());
+        var context = Context(DisclosureLevel.Existence);
+
+        var result = await host.InvokeAsync(
+            Invocation(context, DisclosureLevel.Existence),
+            context,
+            CancellationToken.None);
+
+        Assert.AreEqual(SkillResultStatus.Denied, result.Status);
+        Assert.AreEqual("disclosure-insufficient", result.Failure?.Code);
+        Assert.IsNull(result.Output);
+    }
+
+    private static SkillExecutionContext Context(
+        DisclosureLevel maximumDisclosure = DisclosureLevel.Summary) =>
+        new(
+            TenantId,
+            AppUserId,
+            PrincipalId,
+            BrandStudioSkill.Purpose,
+            Authorization(maximumDisclosure));
+
+    private static SkillInvocation Invocation(
+        SkillExecutionContext context,
+        DisclosureLevel requestedDisclosure = DisclosureLevel.Summary) =>
         new(
             BrandStudioSkill.Manifest.SkillId,
             BrandStudioSkill.Manifest.Version,
@@ -127,19 +210,19 @@ public sealed class BrandStudioDraftTests
             context.Purpose,
             BrandStudioSkill.Operation,
             BrandStudioSkill.DataClass,
-            DisclosureLevel.Summary,
+            requestedDisclosure,
             "brand/drafts",
             new Dictionary<string, JsonElement>(StringComparer.Ordinal)
             {
-                ["claim"] = JsonSerializer.SerializeToElement(
-                    "Led a local reliability review."),
+                ["claim"] = JsonSerializer.SerializeToElement(Claim),
                 ["evidenceReference"] =
-                    JsonSerializer.SerializeToElement("receipt:owner-approved-source"),
+                    JsonSerializer.SerializeToElement(EvidenceReference),
                 ["audience"] = JsonSerializer.SerializeToElement("professional"),
             },
             InMemorySkillHost.ComputeManifestDigest(BrandStudioSkill.Manifest));
 
-    private static ExecutionAuthorizationContext Authorization()
+    private static ExecutionAuthorizationContext Authorization(
+        DisclosureLevel maximumDisclosure)
     {
         var grantId = Guid.Parse("01991c58-c7b0-7f5b-8c54-4c68ae976305");
         var consentId = Guid.Parse("01991c58-c7b0-7f5b-8c54-4c68ae976306");
@@ -153,7 +236,7 @@ public sealed class BrandStudioDraftTests
             new HashSet<string>([BrandStudioSkill.Capability], StringComparer.Ordinal),
             new HashSet<string>([BrandStudioSkill.Operation], StringComparer.Ordinal),
             new HashSet<string>([BrandStudioSkill.DataClass], StringComparer.Ordinal),
-            DisclosureLevel.Summary,
+            maximumDisclosure,
             Now.AddMinutes(-5),
             Now.AddMinutes(5),
             false,
@@ -166,7 +249,7 @@ public sealed class BrandStudioDraftTests
             BrandStudioSkill.DataClass,
             PrincipalId,
             BrandStudioSkill.Purpose,
-            DisclosureLevel.Summary,
+            maximumDisclosure,
             new HashSet<string>([BrandStudioSkill.Operation], StringComparer.Ordinal),
             Now.AddMinutes(-5),
             Now.AddMinutes(5),
@@ -181,7 +264,7 @@ public sealed class BrandStudioDraftTests
             PrincipalId,
             new(
                 BrandStudioSkill.Purpose,
-                DisclosureLevel.Summary,
+                maximumDisclosure,
                 new HashSet<string>([BrandStudioSkill.Operation], StringComparer.Ordinal),
                 Now.AddMinutes(-5),
                 Now.AddMinutes(5)),
@@ -191,5 +274,81 @@ public sealed class BrandStudioDraftTests
                 new(ConsentState.Active, AuthorityPrincipalId, Now.AddMinutes(-6)),
             ]);
         return new(policy, grant, consent, Now);
+    }
+
+    private static InMemorySemanticAssertionLedger CreateEvidenceLedger()
+    {
+        var sourceId =
+            new ProvenanceSourceId(Guid.Parse("01991c58-c7b0-7f5b-8c54-4c68ae976308"));
+        var subjectId =
+            new SemanticSubjectId(Guid.Parse("01991c58-c7b0-7f5b-8c54-4c68ae976309"));
+        var assertionId =
+            new ProfileAssertionId(Guid.Parse("01991c58-c7b0-7f5b-8c54-4c68ae976310"));
+        var sourceDigest = new string('a', 64);
+        var context = new SemanticRequestContext(
+            new(TenantId),
+            new(AppUserId),
+            new(PrincipalId),
+            BrandStudioSkill.Purpose);
+        var ledger = new InMemorySemanticAssertionLedger();
+        ledger.AppendSource(
+            context,
+            new(
+                SemanticProfileContract.Version,
+                sourceId,
+                1,
+                context.TenantId,
+                context.AppUserId,
+                context.PrincipalId,
+                "owner-approved-evidence",
+                EvidenceReference,
+                sourceDigest,
+                Now.AddMinutes(-2),
+                context.PrincipalId,
+                context.Purpose,
+                "owner-entry",
+                "1"));
+        var assertion = SemanticRecordDigest.Seal(new(
+            SemanticProfileContract.Version,
+            assertionId,
+            1,
+            context.TenantId,
+            context.AppUserId,
+            context.PrincipalId,
+            context.PrincipalId,
+            subjectId,
+            "and:brandClaim",
+            new(
+                SemanticValueKind.Text,
+                Claim,
+                "http://www.w3.org/2001/XMLSchema#string",
+                "en",
+                null),
+            SemanticDataClass.BrandDraft,
+            EpistemicStatus.UserStated,
+            VerificationState.UserStated,
+            AssertionReviewState.UserApproved,
+            null,
+            [new(sourceId, sourceDigest, "decisive")],
+            [],
+            SemanticHandlingPolicy.PrivateByDefault(
+                SensitivityClass.Personal,
+                [context.Purpose],
+                new(
+                    ExportDisposition.Include,
+                    DeleteDisposition.Tombstone,
+                    AuditDisposition.ContentMinimized,
+                    Now.AddYears(1))),
+            Now.AddMinutes(-1),
+            null,
+            Now.AddMinutes(-1),
+            null,
+            new(null, null, null),
+            string.Empty,
+            ImmutableDictionary<string, JsonElement>.Empty));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(context, assertion).Outcome);
+        return ledger;
     }
 }

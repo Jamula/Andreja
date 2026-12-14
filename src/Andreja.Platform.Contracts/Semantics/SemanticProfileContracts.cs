@@ -106,14 +106,14 @@ public readonly record struct SemanticAuditId(Guid Value)
 [JsonConverter(typeof(JsonStringEnumConverter<SemanticDataClass>))]
 public enum SemanticDataClass
 {
-    Profile,
-    Preference,
-    Relationship,
-    LifeContext,
-    Opportunity,
-    BrandDraft,
-    Task,
-    Contact,
+    Profile = 0,
+    Preference = 1,
+    Relationship = 2,
+    Task = 3,
+    Contact = 4,
+    LifeContext = 5,
+    Opportunity = 6,
+    BrandDraft = 7,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<SemanticValueKind>))]
@@ -196,16 +196,16 @@ public enum AuditDisposition
 [JsonConverter(typeof(JsonStringEnumConverter<AssertionLifecycleAction>))]
 public enum AssertionLifecycleAction
 {
-    Created,
-    Corrected,
-    Superseded,
-    Retracted,
-    InferenceAccepted,
-    InferenceRejected,
-    Expired,
-    Deleted,
-    Exported,
-    AccessDenied,
+    Created = 0,
+    Corrected = 1,
+    Superseded = 2,
+    Retracted = 3,
+    Deleted = 4,
+    Exported = 5,
+    AccessDenied = 6,
+    InferenceAccepted = 7,
+    InferenceRejected = 8,
+    Expired = 9,
 }
 
 [JsonConverter(typeof(JsonStringEnumConverter<AssertionLifecycleState>))]

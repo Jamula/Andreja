@@ -3,6 +3,7 @@ using Andreja.Platform.Contracts.Observability;
 using Andreja.Platform.Contracts.Semantics;
 using Andreja.Platform.Contracts.Sharing;
 using Andreja.Platform.Contracts.Skills;
+using Andreja.Modules.Semantics;
 using System.Text.Json;
 
 namespace Andreja.Modules.Brand;
@@ -78,8 +79,11 @@ public static class BrandStudioSkill
                 [Purpose]),
         ]);
 
-    public static ISkillHost CreateHost(IControlPlaneTelemetry? telemetry = null)
+    public static ISkillHost CreateHost(
+        InMemorySemanticAssertionLedger ledger,
+        IControlPlaneTelemetry? telemetry = null)
     {
+        ArgumentNullException.ThrowIfNull(ledger);
         var host = new Modules.Skills.InMemorySkillHost(
             telemetry ?? NullControlPlaneTelemetry.Instance);
         host.Register(
@@ -98,6 +102,19 @@ public static class BrandStudioSkill
                             new("principal-required", "A principal is required.")));
                     }
 
+                    if (context.EffectiveDisclosure
+                        is not DisclosureLevel.Summary
+                        and not DisclosureLevel.Full)
+                    {
+                        return ValueTask.FromResult(new SkillResult(
+                            SkillResultStatus.Denied,
+                            null,
+                            null,
+                            new(
+                                "disclosure-insufficient",
+                                "Summary disclosure is required for draft content.")));
+                    }
+
                     var claim = invocation.Arguments["claim"].GetString();
                     var evidenceReference =
                         invocation.Arguments["evidenceReference"].GetString();
@@ -112,6 +129,26 @@ public static class BrandStudioSkill
                             null,
                             null,
                             new("invalid-draft", invalidField)));
+                    }
+
+                    var semanticContext = new SemanticRequestContext(
+                        new(context.TenantId),
+                        new(context.AppUserId),
+                        new(context.PrincipalId),
+                        Purpose);
+                    if (!ledger.HasApprovedOwnerClaim(
+                        semanticContext,
+                        claim!,
+                        evidenceReference!,
+                        context.Authorization.EvaluatedAt))
+                    {
+                        return ValueTask.FromResult(new SkillResult(
+                            SkillResultStatus.Invalid,
+                            null,
+                            null,
+                            new(
+                                "evidence-unapproved",
+                                "The claim must exactly match an approved scoped source.")));
                     }
 
                     var output = JsonSerializer.SerializeToElement(new
@@ -147,7 +184,7 @@ public static class BrandStudioSkill
             return "The evidence reference must be a bounded source identifier.";
         }
 
-        return !string.IsNullOrWhiteSpace(audience) && audience.Length > 200
+        return audience is not null && audience.Length > 200
             ? "The audience must contain at most 200 characters."
             : null;
     }

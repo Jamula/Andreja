@@ -81,7 +81,13 @@ public sealed class SemanticAssertionConformanceTests
             lexicalValue: "afternoon");
         Assert.AreEqual(SemanticEvaluationOutcome.Allowed, ledger.Append(Context(), morning).Outcome);
         Assert.AreEqual(SemanticEvaluationOutcome.Allowed, ledger.Append(Context(), afternoon).Outcome);
-        Assert.AreEqual(2, ledger.FindActive(Context(), SubjectId, "and:preferredTime").Count);
+        Assert.AreEqual(
+            2,
+            ledger.FindActiveAt(
+                Context(),
+                SubjectId,
+                "and:preferredTime",
+                RecordedAt.AddMinutes(2)).Count);
 
         var correction = CreateAssertion(
             ProfileAssertionId.New(),
@@ -95,7 +101,11 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(SemanticEvaluationOutcome.Allowed, corrected.Outcome);
         Assert.AreEqual(SemanticEvaluationOutcome.Allowed, retracted.Outcome);
         var active = Assert.ContainsSingle(
-            ledger.FindActive(Context(), SubjectId, "and:preferredTime"));
+            ledger.FindActiveAt(
+                Context(),
+                SubjectId,
+                "and:preferredTime",
+                RecordedAt.AddMinutes(2)));
         Assert.AreEqual("early-morning", active.Value.LexicalValue);
         Assert.IsTrue(ledger.Audit.Any(item => item.Action == AssertionLifecycleAction.Corrected));
         Assert.IsTrue(ledger.Audit.Any(item => item.Action == AssertionLifecycleAction.Superseded));
@@ -129,7 +139,11 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(
             original.AssertionId,
             Assert.ContainsSingle(
-                ledger.FindActive(Context(), SubjectId, original.Predicate)).AssertionId);
+                ledger.FindActiveAt(
+                    Context(),
+                    SubjectId,
+                    original.Predicate,
+                    RecordedAt.AddMinutes(2))).AssertionId);
     }
 
     [TestMethod]
@@ -150,7 +164,11 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(
             correction.AssertionId,
             Assert.ContainsSingle(
-                ledger.FindActive(Context(), SubjectId, original.Predicate)).AssertionId);
+                ledger.FindActiveAt(
+                    Context(),
+                    SubjectId,
+                    original.Predicate,
+                    RecordedAt.AddMinutes(2))).AssertionId);
         Assert.AreEqual(
             1,
             ledger.Audit.Count(entry =>
@@ -190,7 +208,11 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(
             winner.Assertion!.AssertionId,
             Assert.ContainsSingle(
-                ledger.FindActive(Context(), SubjectId, original.Predicate)).AssertionId);
+                ledger.FindActiveAt(
+                    Context(),
+                    SubjectId,
+                    original.Predicate,
+                    RecordedAt.AddMinutes(2))).AssertionId);
     }
 
     [TestMethod]
@@ -243,10 +265,11 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual(
             original.AssertionId,
             Assert.ContainsSingle(
-                crossScopeLedger.FindActive(
+                crossScopeLedger.FindActiveAt(
                     Context(),
                     SubjectId,
-                    original.Predicate)).AssertionId);
+                    original.Predicate,
+                    RecordedAt.AddMinutes(2))).AssertionId);
     }
 
     [TestMethod]
@@ -423,15 +446,29 @@ public sealed class SemanticAssertionConformanceTests
                 future,
                 SemanticUseKind.OwnerRead,
                 RecordedAt)).Outcome);
+        Assert.IsEmpty(futureLedger.FindActiveAt(
+            Context(),
+            SubjectId,
+            future.Predicate,
+            RecordedAt));
+        var validFrom = future.ValidFrom
+            ?? throw new AssertFailedException("The future assertion needs ValidFrom.");
         Assert.AreEqual(
             SemanticEvaluationOutcome.Allowed,
             futureLedger.Evaluate(Use(
                 future,
                 SemanticUseKind.OwnerRead,
-                future.ValidFrom!.Value)).Outcome);
+                validFrom)).Outcome);
+        Assert.ContainsSingle(futureLedger.FindActiveAt(
+            Context(),
+            SubjectId,
+            future.Predicate,
+            validFrom));
 
         var validityLedger = CreateLedger();
         var validity = CreateAssertion(validTo: RecordedAt.AddMinutes(10));
+        var validTo = validity.ValidTo
+            ?? throw new AssertFailedException("The validity assertion needs ValidTo.");
         var dependant = CreateAssertion(
             ProfileAssertionId.New(),
             lexicalValue: "derived",
@@ -451,21 +488,24 @@ public sealed class SemanticAssertionConformanceTests
             validityLedger.Evaluate(Use(
                 validity,
                 SemanticUseKind.OwnerRead,
-                validity.ValidTo!.Value)).Outcome);
+                validTo)).Outcome);
         Assert.AreEqual(
             SemanticEvaluationOutcome.NotFound,
             validityLedger.Evaluate(Use(
                 dependant,
                 SemanticUseKind.OwnerRead,
-                validity.ValidTo.Value)).Outcome);
+                validTo)).Outcome);
         Assert.IsEmpty(validityLedger.Export(
             Context(),
             "tenant-local-1",
-            validity.ValidTo.Value).Assertions);
+            validTo).Assertions);
 
         var retentionLedger = CreateLedger();
         var retention = CreateAssertion(
+            lexicalValue: "PRIVATE-RETENTION-CONTENT",
             handling: CreateHandling(retainUntil: RecordedAt.AddMinutes(10)));
+        var retainUntil = retention.Handling.Retention.RetainUntil
+            ?? throw new AssertFailedException("The retention assertion needs RetainUntil.");
         Assert.AreEqual(
             SemanticEvaluationOutcome.Allowed,
             retentionLedger.Append(Context(), retention).Outcome);
@@ -474,19 +514,65 @@ public sealed class SemanticAssertionConformanceTests
             retentionLedger.Evaluate(Use(
                 retention,
                 SemanticUseKind.OwnerRead,
-                retention.Handling.Retention.RetainUntil!.Value)).Outcome);
-        Assert.IsTrue(retentionLedger.Audit.Any(entry =>
+                retainUntil)).Outcome);
+        var purgeAudit = retentionLedger.Audit.Single(entry =>
             entry.AssertionId == retention.AssertionId
-            && entry.Action == AssertionLifecycleAction.Expired));
+            && entry.Action == AssertionLifecycleAction.Deleted);
+        Assert.AreEqual("retention-expired", purgeAudit.ReasonCode);
         Assert.AreEqual(
-            SemanticEvaluationOutcome.Allowed,
+            SemanticEvaluationOutcome.NotFound,
             retentionLedger.Delete(Change(
                 retention,
-                occurredAt: retention.Handling.Retention.RetainUntil.Value)).Outcome);
-        Assert.ContainsSingle(retentionLedger.Export(
+                occurredAt: retainUntil)).Outcome);
+        var retentionExport = retentionLedger.Export(
             Context(),
             "tenant-local-1",
-            retention.Handling.Retention.RetainUntil.Value.AddMinutes(1)).Tombstones);
+            retainUntil.AddMinutes(1));
+        Assert.ContainsSingle(retentionExport.Tombstones);
+        Assert.DoesNotContain(
+            "PRIVATE-RETENTION-CONTENT",
+            JsonSerializer.Serialize(retentionExport),
+            StringComparison.Ordinal);
+
+        var profilePurpose = SemanticProfileContract.PersonalProfilePurpose;
+        var brandPurpose = SemanticProfileContract.BrandDraftPurpose;
+        var crossPurposeLedger = CreateLedger(profilePurpose);
+        var brandSourceId = new ProvenanceSourceId(Guid.CreateVersion7());
+        crossPurposeLedger.AppendSource(
+            Context(brandPurpose),
+            CreateSource(
+                purpose: brandPurpose,
+                sourceId: brandSourceId));
+        var profileInput = CreateAssertion(
+            validTo: RecordedAt.AddMinutes(10),
+            handling: CreateHandling(purposes: [profilePurpose]));
+        var brandDerived = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "brand proposal",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.5m, "bounded-rule", "1", "Derived for a draft."),
+            handling: CreateHandling(purposes: [brandPurpose]),
+            derivedFrom: [profileInput.AssertionId],
+            sourceId: brandSourceId);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            crossPurposeLedger.Append(Context(profilePurpose), profileInput).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            crossPurposeLedger.Append(Context(brandPurpose), brandDerived).Outcome);
+        Assert.IsEmpty(crossPurposeLedger.Export(
+            Context(brandPurpose),
+            "tenant-local-1",
+            RecordedAt.AddMinutes(10)).Assertions);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.NotFound,
+            crossPurposeLedger.Evaluate(Use(
+                brandDerived,
+                SemanticUseKind.OwnerRead,
+                RecordedAt.AddMinutes(10),
+                context: Context(brandPurpose))).Outcome);
     }
 
     [TestMethod]
@@ -525,10 +611,40 @@ public sealed class SemanticAssertionConformanceTests
         Assert.AreEqual("receipt:local-minimized-reference", source.SourceReference);
         Assert.AreEqual("user-entry", source.Method);
         Assert.IsEmpty(summary.Sources);
+        Assert.IsNull(summary.Assertion);
         Assert.AreEqual(SemanticEvaluationOutcome.Denied, wrongScope.Outcome);
         Assert.IsEmpty(wrongScope.Sources);
         Assert.AreEqual(SemanticEvaluationOutcome.Invalid, modelInspection.Outcome);
         Assert.IsEmpty(modelInspection.Sources);
+    }
+
+    [TestMethod]
+    public void SourceVisibilityIsBoundToTheCurrentPurposeForInspectionAndExport()
+    {
+        var alternatePurpose = SemanticProfileContract.PersonalProfilePurpose;
+        var ledger = CreateLedger();
+        var assertion = CreateAssertion(
+            handling: CreateHandling(purposes: [Purpose, alternatePurpose]));
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), assertion).Outcome);
+
+        var alternateInspection = ledger.InspectOwner(Use(
+            assertion,
+            SemanticUseKind.OwnerRead,
+            RecordedAt,
+            context: Context(alternatePurpose)));
+        var alternateExport = ledger.Export(
+            Context(alternatePurpose),
+            "tenant-local-1",
+            RecordedAt.AddMinutes(1));
+
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            alternateInspection.Outcome);
+        Assert.IsEmpty(alternateInspection.Sources);
+        Assert.ContainsSingle(alternateExport.Assertions);
+        Assert.IsEmpty(alternateExport.Sources);
     }
 
     [TestMethod]
@@ -662,10 +778,25 @@ public sealed class SemanticAssertionConformanceTests
             reviewState: AssertionReviewState.PendingUserReview,
             confidence: new(0.8m, "bounded-rule", "1", "A reviewable hypothesis."));
         var acceptedWithoutLineage = CreateAssertion(ProfileAssertionId.New());
+        var acceptedWithDifferentValue = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "unrelated-value",
+            lineage: new(null, null, null, hypothesis.AssertionId));
+        var intermediate = CreateAssertion(
+            ProfileAssertionId.New(),
+            lexicalValue: "intermediate",
+            epistemicStatus: EpistemicStatus.Inferred,
+            verificationState: VerificationState.Unverified,
+            reviewState: AssertionReviewState.PendingUserReview,
+            confidence: new(0.7m, "bounded-rule", "1", "Derived from the hypothesis."),
+            derivedFrom: [hypothesis.AssertionId]);
         var userAssertion = CreateAssertion(ProfileAssertionId.New());
         Assert.AreEqual(
             SemanticEvaluationOutcome.Allowed,
             ledger.Append(Context(), hypothesis).Outcome);
+        Assert.AreEqual(
+            SemanticEvaluationOutcome.Allowed,
+            ledger.Append(Context(), intermediate).Outcome);
         Assert.AreEqual(
             SemanticEvaluationOutcome.Allowed,
             ledger.Append(Context(), userAssertion).Outcome);
@@ -673,10 +804,21 @@ public sealed class SemanticAssertionConformanceTests
         var invalidAcceptance = ledger.AcceptInference(
             Change(hypothesis),
             acceptedWithoutLineage);
+        var invalidValueAcceptance = ledger.AcceptInference(
+            Change(hypothesis),
+            acceptedWithDifferentValue);
+        var transitiveAcceptance = ledger.AcceptInference(
+            Change(hypothesis),
+            CreateAssertion(
+                ProfileAssertionId.New(),
+                lineage: new(null, null, null, hypothesis.AssertionId),
+                derivedFrom: [intermediate.AssertionId]));
         var invalidRejection = ledger.RejectInference(
             Change(userAssertion));
 
         Assert.AreEqual(SemanticEvaluationOutcome.Invalid, invalidAcceptance.Outcome);
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, invalidValueAcceptance.Outcome);
+        Assert.AreEqual(SemanticEvaluationOutcome.Invalid, transitiveAcceptance.Outcome);
         Assert.AreEqual(
             "invalid-inference-acceptance",
             invalidAcceptance.Reason);
@@ -687,6 +829,16 @@ public sealed class SemanticAssertionConformanceTests
                 hypothesis,
                 SemanticUseKind.OwnerRead,
                 RecordedAt.AddMinutes(2))).Outcome);
+    }
+
+    [TestMethod]
+    public void VersionedEnumValuesPreserveExistingNumericContracts()
+    {
+        Assert.AreEqual(3, (int)SemanticDataClass.Task);
+        Assert.AreEqual(4, (int)SemanticDataClass.Contact);
+        Assert.AreEqual(4, (int)AssertionLifecycleAction.Deleted);
+        Assert.AreEqual(5, (int)AssertionLifecycleAction.Exported);
+        Assert.AreEqual(6, (int)AssertionLifecycleAction.AccessDenied);
     }
 
     [TestMethod]
@@ -983,10 +1135,11 @@ public sealed class SemanticAssertionConformanceTests
 
     private static ProvenanceSource CreateSource(
         string sourceReference = "receipt:local-minimized-reference",
-        string purpose = Purpose) =>
+        string purpose = Purpose,
+        ProvenanceSourceId? sourceId = null) =>
         new(
             SemanticProfileContract.Version,
-            SourceId,
+            sourceId ?? SourceId,
             1,
             TenantId,
             AppUserId,
@@ -1015,7 +1168,8 @@ public sealed class SemanticAssertionConformanceTests
         string extensionValue = "bounded-extension-value",
         DateTimeOffset? validFrom = null,
         DateTimeOffset? validTo = null,
-        SemanticDataClass dataClass = SemanticDataClass.Preference)
+        SemanticDataClass dataClass = SemanticDataClass.Preference,
+        ProvenanceSourceId? sourceId = null)
     {
         using var extension = JsonDocument.Parse(JsonSerializer.Serialize(extensionValue));
         var assertion = new ProfileAssertion(
@@ -1039,7 +1193,7 @@ public sealed class SemanticAssertionConformanceTests
             verificationState,
             reviewState,
             confidence,
-            [new(SourceId, SourceDigest, evidenceRole)],
+            [new(sourceId ?? SourceId, SourceDigest, evidenceRole)],
             [.. derivedFrom ?? []],
             handling ?? CreateHandling(),
             RecordedAt,
