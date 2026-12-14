@@ -645,14 +645,12 @@ public sealed class AssistantRuntimeProvider(
                     is AssistantSessionLifecycleEvent.RequestCompleted
                     or AssistantSessionLifecycleEvent.RequestFailed
                     or AssistantSessionLifecycleEvent.RequestCancelled
-                && activeRequests.TryGetValue(id, out active))
+                && activeRequests.TryGetValue(id, out active)
+                && !active.TryClaimTerminal())
             {
-                if (!active.TryClaimTerminal())
-                {
-                    await active.Completion.WaitAsync(cancellationToken)
-                        .ConfigureAwait(false);
-                    return true;
-                }
+                await active.Completion.WaitAsync(cancellationToken)
+                    .ConfigureAwait(false);
+                return true;
             }
 
             try
