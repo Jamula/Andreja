@@ -38,6 +38,23 @@ public sealed class OpenLoopsTaskApplication(
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<Proposal> ProposeManualSkillAsync(
+        TenantPrincipalContext context,
+        ProposedTaskInput input,
+        string skillId,
+        string sourceReference,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(skillId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceReference);
+        return await ProposeWithSourceAsync(
+            context,
+            input,
+            $"{skillId}:{sourceReference}",
+            "manual-skill",
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<Proposal>> ImportLocalAsync(
         TenantPrincipalContext context,
         LocalOpenLoopsImportRequest request,
