@@ -190,17 +190,74 @@ public sealed class AssistantRuntimeProvider(
                             CancellationToken.None).ConfigureAwait(false);
                         throw;
                     }
-                    catch (Exception exception)
+                    catch (HttpRequestException exception)
                     {
-                        CacheFault(snapshot, AssistantRequestMode.Completion, exception);
-                        await AppendRequestAuditAsync(
-                            AssistantSessionLifecycleEvent.RequestFailed,
-                            snapshot.RequestId,
-                            AssistantRequestMode.Completion,
-                            AssistantResponseStatus.Failed,
-                            null,
-                            requestAudit,
-                            CancellationToken.None).ConfigureAwait(false);
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (IOException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (ArgumentException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (JsonException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (TimeoutException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
+                        throw;
+                    }
+                    catch (System.Diagnostics.UnreachableException exception)
+                    {
+                        await CacheAndAuditFaultAsync(
+                                snapshot,
+                                AssistantRequestMode.Completion,
+                                exception,
+                                requestAudit)
+                            .ConfigureAwait(false);
                         throw;
                     }
                 }
@@ -539,32 +596,134 @@ public sealed class AssistantRuntimeProvider(
                 return;
             }
 
-            sessionCancellation.Cancel();
-            try
+            using (sessionCancellation)
             {
+                sessionCancellation.Cancel();
                 try
                 {
-                    await session.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                    try
+                    {
+                        await session.CancelAsync(CancellationToken.None).ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await session.DisposeAsync().ConfigureAwait(false);
+                    }
                 }
                 finally
                 {
-                    await session.DisposeAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await AppendSessionAuditAsync(
+                                AssistantSessionLifecycleEvent.Disposed,
+                                CancellationToken.None)
+                            .ConfigureAwait(false);
+                    }
+                    finally
+                    {
+                        await sessionAuditReservation.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        private async ValueTask CacheAndAuditFaultAsync(
+            RequestSnapshot snapshot,
+            AssistantRequestMode mode,
+            Exception exception,
+            IAssistantSessionAuditReservation requestAudit)
+        {
+            CacheFault(snapshot, mode, exception);
+            await AppendRequestAuditAsync(
+                    AssistantSessionLifecycleEvent.RequestFailed,
+                    snapshot.RequestId,
+                    mode,
+                    AssistantResponseStatus.Failed,
+                    null,
+                    requestAudit,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+        }
+
+        private async IAsyncEnumerable<ProviderStreamItem> ObserveStreamAsync(
+            AssistantRequest request,
+            [System.Runtime.CompilerServices.EnumeratorCancellation]
+            CancellationToken cancellationToken)
+        {
+            IAsyncEnumerator<AssistantStreamUpdate>? enumerator = null;
+            ExceptionDispatchInfo? error = null;
+            try
+            {
+                enumerator = session
+                    .CompleteStreamingAsync(request, cancellationToken)
+                    .GetAsyncEnumerator(cancellationToken);
+                while (true)
+                {
+                    bool moved;
+                    try
+                    {
+                        moved = await enumerator.MoveNextAsync().ConfigureAwait(false);
+                    }
+                    catch (OperationCanceledException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (HttpRequestException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (IOException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (InvalidOperationException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (ArgumentException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (JsonException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (TimeoutException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+                    catch (System.Diagnostics.UnreachableException exception)
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                        break;
+                    }
+
+                    if (!moved)
+                    {
+                        yield break;
+                    }
+
+                    yield return new(enumerator.Current, null);
                 }
             }
             finally
             {
-                try
+                if (enumerator is not null)
                 {
-                    await AppendSessionAuditAsync(
-                            AssistantSessionLifecycleEvent.Disposed,
-                            CancellationToken.None)
-                        .ConfigureAwait(false);
+                    await enumerator.DisposeAsync().ConfigureAwait(false);
                 }
-                finally
-                {
-                    await sessionAuditReservation.DisposeAsync().ConfigureAwait(false);
-                    sessionCancellation.Dispose();
-                }
+            }
+
+            if (error is not null)
+            {
+                yield return new(null, error);
             }
         }
 
@@ -726,53 +885,6 @@ public sealed class AssistantRuntimeProvider(
             finally
             {
                 auditGate.Release();
-            }
-        }
-
-        private async IAsyncEnumerable<ProviderStreamItem> ObserveStreamAsync(
-            AssistantRequest request,
-            [System.Runtime.CompilerServices.EnumeratorCancellation]
-            CancellationToken cancellationToken)
-        {
-            IAsyncEnumerator<AssistantStreamUpdate>? enumerator = null;
-            ExceptionDispatchInfo? error = null;
-            try
-            {
-                enumerator = session
-                    .CompleteStreamingAsync(request, cancellationToken)
-                    .GetAsyncEnumerator(cancellationToken);
-                while (true)
-                {
-                    bool moved;
-                    try
-                    {
-                        moved = await enumerator.MoveNextAsync().ConfigureAwait(false);
-                    }
-                    catch (Exception exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-
-                    if (!moved)
-                    {
-                        yield break;
-                    }
-
-                    yield return new(enumerator.Current, null);
-                }
-            }
-            finally
-            {
-                if (enumerator is not null)
-                {
-                    await enumerator.DisposeAsync().ConfigureAwait(false);
-                }
-            }
-
-            if (error is not null)
-            {
-                yield return new(null, error);
             }
         }
     }
