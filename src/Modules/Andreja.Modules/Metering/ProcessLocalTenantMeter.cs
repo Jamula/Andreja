@@ -4,12 +4,16 @@ namespace Andreja.Modules.Metering;
 
 public sealed class ProcessLocalTenantMeter
 {
+    [ThreadStatic]
+    private static HashSet<ProcessLocalTenantMeter>? activeRecorders;
+
     private readonly object gate = new();
     private readonly TimeProvider timeProvider;
     private readonly ITenantUsageMetricSink metricSink;
     private readonly Dictionary<(MeteringTenantId TenantId, TenantMeteringDimension Dimension), long>
         totals = [];
     private readonly DateTimeOffset windowStartedAtUtc;
+    private DateTimeOffset lastObservedAtUtc;
 
     public ProcessLocalTenantMeter(
         TimeProvider? timeProvider = null,
@@ -18,8 +22,14 @@ public sealed class ProcessLocalTenantMeter
         this.timeProvider = timeProvider ?? TimeProvider.System;
         this.metricSink = metricSink ?? NullTenantUsageMetricSink.Instance;
         windowStartedAtUtc = this.timeProvider.GetUtcNow();
+        lastObservedAtUtc = windowStartedAtUtc;
     }
 
+    /// <remarks>
+    /// The local reading is committed before aggregate publication. If the sink throws,
+    /// publication is indeterminate but the local reading remains committed; callers
+    /// must not retry the same logical usage event.
+    /// </remarks>
     public void RecordUnits(
         MeteringTenantId tenantId,
         TenantMeteringDimension dimension,
@@ -29,7 +39,7 @@ public sealed class ProcessLocalTenantMeter
         {
             throw new ArgumentException("The metering tenant ID is required.", nameof(tenantId));
         }
-        if (!Enum.IsDefined(dimension))
+        if (!TenantMeteringContract.IsUsableDimension(dimension))
         {
             throw new ArgumentOutOfRangeException(nameof(dimension), dimension, "Unknown metering dimension.");
         }
@@ -37,19 +47,35 @@ public sealed class ProcessLocalTenantMeter
         {
             throw new ArgumentOutOfRangeException(nameof(units), units, "Units must be positive.");
         }
-        if (Monitor.IsEntered(gate))
+        var recorders = activeRecorders ??= [];
+        if (!recorders.Add(this))
         {
             throw new InvalidOperationException(
                 "Reentrant process-local metering is not supported.");
         }
 
-        lock (gate)
+        try
         {
-            var key = (tenantId, dimension);
-            var current = totals.GetValueOrDefault(key);
-            var updated = checked(current + units);
+            lock (gate)
+            {
+                var observedAtUtc = timeProvider.GetUtcNow();
+                if (observedAtUtc < lastObservedAtUtc)
+                {
+                    throw new InvalidOperationException(
+                        "The process clock moved backwards within the metering window.");
+                }
+
+                var key = (tenantId, dimension);
+                var current = totals.GetValueOrDefault(key);
+                totals[key] = checked(current + units);
+                lastObservedAtUtc = observedAtUtc;
+            }
+
             metricSink.RecordUnits(dimension, units);
-            totals[key] = updated;
+        }
+        finally
+        {
+            recorders.Remove(this);
         }
     }
 
@@ -58,11 +84,12 @@ public sealed class ProcessLocalTenantMeter
         lock (gate)
         {
             var capturedAtUtc = timeProvider.GetUtcNow();
-            if (capturedAtUtc < windowStartedAtUtc)
+            if (capturedAtUtc < lastObservedAtUtc)
             {
                 throw new InvalidOperationException(
-                    "The process clock moved before the metering window started.");
+                    "The process clock moved backwards within the metering window.");
             }
+            lastObservedAtUtc = capturedAtUtc;
 
             var readings = totals
                 .OrderBy(pair => pair.Key.TenantId.Value)

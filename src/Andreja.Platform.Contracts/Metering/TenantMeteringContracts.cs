@@ -6,6 +6,9 @@ public static class TenantMeteringContract
 {
     public const string Version = "1.0";
     public const string ProcessLocalEvidenceClass = "process-local-comparison-only";
+
+    public static bool IsUsableDimension(TenantMeteringDimension dimension) =>
+        dimension != TenantMeteringDimension.Invalid && Enum.IsDefined(dimension);
 }
 
 public readonly record struct MeteringTenantId(Guid Value);
@@ -13,13 +16,14 @@ public readonly record struct MeteringTenantId(Guid Value);
 [JsonConverter(typeof(JsonStringEnumConverter<TenantMeteringDimension>))]
 public enum TenantMeteringDimension
 {
-    ComputeMilliseconds,
-    StorageByteDays,
-    ModelInputTokens,
-    ModelOutputTokens,
-    EgressBytes,
-    QueueOperations,
-    NotificationOperations,
+    Invalid = 0,
+    ComputeMilliseconds = 1,
+    StorageByteDays = 2,
+    ModelInputTokens = 3,
+    ModelOutputTokens = 4,
+    EgressBytes = 5,
+    QueueOperations = 6,
+    NotificationOperations = 7,
 }
 
 public sealed record TenantUsageReading(

@@ -6,7 +6,7 @@ public sealed class OpenTelemetryTenantUsageMetricSink : ITenantUsageMetricSink
 {
     public void RecordUnits(TenantMeteringDimension dimension, long units)
     {
-        if (!Enum.IsDefined(dimension))
+        if (!TenantMeteringContract.IsUsableDimension(dimension))
         {
             throw new ArgumentOutOfRangeException(nameof(dimension), dimension, "Unknown metering dimension.");
         }

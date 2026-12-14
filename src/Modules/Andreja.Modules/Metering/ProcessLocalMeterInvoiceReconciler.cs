@@ -131,7 +131,7 @@ public static class ProcessLocalMeterInvoiceReconciler
         {
             ArgumentNullException.ThrowIfNull(reading, nameof(snapshot));
             if (reading.TenantId.Value == Guid.Empty
-                || !Enum.IsDefined(reading.Dimension)
+                || !TenantMeteringContract.IsUsableDimension(reading.Dimension)
                 || reading.Units <= 0
                 || !seenReadings.Add((reading.TenantId, reading.Dimension)))
             {
@@ -147,7 +147,7 @@ public static class ProcessLocalMeterInvoiceReconciler
         InvoiceUsageLine line)
     {
         if (string.IsNullOrWhiteSpace(line.InvoiceLineReference)
-            || !Enum.IsDefined(line.Dimension)
+            || !TenantMeteringContract.IsUsableDimension(line.Dimension)
             || line.WindowStartedAtUtc != snapshot.WindowStartedAtUtc
             || line.WindowEndedAtUtc != snapshot.CapturedAtUtc
             || line.BilledUnits < 0

@@ -118,19 +118,10 @@ public sealed class TenantMeteringContractTests
                 TenantMeteringDimension.ComputeMilliseconds,
                 1));
 
-        var failingMeter = new ProcessLocalTenantMeter(
-            time,
-            new ThrowingTenantUsageMetricSink());
-        Assert.ThrowsExactly<InvalidOperationException>(() =>
-            failingMeter.RecordUnits(
-                SyntheticTenantB,
-                TenantMeteringDimension.QueueOperations,
-                1));
-        Assert.IsEmpty(failingMeter.GetSnapshot().Readings);
     }
 
     [TestMethod]
-    public void ProcessLocalMeterRejectsSynchronousSinkReentrancyBeforeCommittingEitherReading()
+    public void ProcessLocalMeterRejectsSynchronousSinkReentrancyWithoutDuplicatingOuterReading()
     {
         var time = new FixedTimeProvider(SyntheticWindowStart);
         var sink = new ReentrantTenantUsageMetricSink(
@@ -145,7 +136,77 @@ public sealed class TenantMeteringContractTests
                 SyntheticTenantA,
                 TenantMeteringDimension.QueueOperations,
                 1));
-        Assert.IsEmpty(meter.GetSnapshot().Readings);
+        Assert.AreEqual(1L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
+    }
+
+    [TestMethod]
+    public void ProcessLocalMeterPublishesOutsideStateLock()
+    {
+        var time = new FixedTimeProvider(SyntheticWindowStart);
+        var sink = new SnapshotDuringPublicationTenantUsageMetricSink();
+        var meter = new ProcessLocalTenantMeter(time, sink);
+        sink.Attach(meter);
+
+        meter.RecordUnits(
+            SyntheticTenantA,
+            TenantMeteringDimension.ComputeMilliseconds,
+            7);
+
+        var snapshotDuringPublication = sink.SnapshotDuringPublication;
+        Assert.IsNotNull(snapshotDuringPublication);
+        Assert.AreEqual(
+            7L,
+            snapshotDuringPublication.Readings.Sum(reading => reading.Units));
+    }
+
+    [TestMethod]
+    public void ProcessLocalMeterKeepsCommittedReadingWhenSinkPublishesThenThrows()
+    {
+        var time = new FixedTimeProvider(SyntheticWindowStart);
+        var sink = new PublishingThenThrowingTenantUsageMetricSink();
+        var meter = new ProcessLocalTenantMeter(time, sink);
+
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            meter.RecordUnits(
+                SyntheticTenantB,
+                TenantMeteringDimension.StorageByteDays,
+                9));
+
+        Assert.AreEqual(9L, sink.PublishedUnits);
+        Assert.AreEqual(9L, Assert.ContainsSingle(meter.GetSnapshot().Readings).Units);
+    }
+
+    [TestMethod]
+    public void ProcessLocalMeterRejectsClockRegressionsWithinAndBeforeWindow()
+    {
+        var time = new FixedTimeProvider(SyntheticWindowStart);
+        var meter = new ProcessLocalTenantMeter(time);
+        time.Set(SyntheticWindowStart.AddMinutes(10));
+        meter.RecordUnits(
+            SyntheticTenantA,
+            TenantMeteringDimension.ComputeMilliseconds,
+            1);
+
+        time.Set(SyntheticWindowStart.AddMinutes(5));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            meter.RecordUnits(
+                SyntheticTenantA,
+                TenantMeteringDimension.ComputeMilliseconds,
+                1));
+        Assert.ThrowsExactly<InvalidOperationException>(() => meter.GetSnapshot());
+
+        var beforeStartTime = new FixedTimeProvider(SyntheticWindowStart);
+        var beforeStartMeter = new ProcessLocalTenantMeter(beforeStartTime);
+        beforeStartTime.Set(SyntheticWindowStart.AddSeconds(-1));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            beforeStartMeter.RecordUnits(
+                SyntheticTenantA,
+                TenantMeteringDimension.ComputeMilliseconds,
+                1));
+        Assert.ThrowsExactly<InvalidOperationException>(() =>
+            beforeStartMeter.GetSnapshot());
+        beforeStartTime.Set(SyntheticWindowStart);
+        Assert.IsEmpty(beforeStartMeter.GetSnapshot().Readings);
     }
 
     [TestMethod]
@@ -321,6 +382,43 @@ public sealed class TenantMeteringContractTests
                         0,
                         "USD"),
                 ]));
+
+        var missingDimensionSnapshot = JsonSerializer.Deserialize<ProcessLocalTenantUsageSnapshot>(
+            $$"""
+            {
+              "ContractVersion": "{{TenantMeteringContract.Version}}",
+              "EvidenceClass": "{{TenantMeteringContract.ProcessLocalEvidenceClass}}",
+              "WindowStartedAtUtc": "{{SyntheticWindowStart:O}}",
+              "CapturedAtUtc": "{{capturedAt:O}}",
+              "Readings": [
+                {
+                  "TenantId": { "Value": "{{SyntheticTenantA.Value:D}}" },
+                  "Units": 1
+                }
+              ]
+            }
+            """);
+        Assert.IsNotNull(missingDimensionSnapshot);
+        Assert.AreEqual(
+            TenantMeteringDimension.Invalid,
+            missingDimensionSnapshot.Readings[0].Dimension);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            ProcessLocalMeterInvoiceReconciler.Compare(missingDimensionSnapshot, []));
+
+        var missingDimensionInvoice = JsonSerializer.Deserialize<InvoiceUsageLine>(
+            $$"""
+            {
+              "InvoiceLineReference": "synthetic-missing-dimension",
+              "WindowStartedAtUtc": "{{SyntheticWindowStart:O}}",
+              "WindowEndedAtUtc": "{{capturedAt:O}}",
+              "BilledUnits": 1,
+              "Amount": 0.01,
+              "CurrencyCode": "USD"
+            }
+            """);
+        Assert.IsNotNull(missingDimensionInvoice);
+        Assert.ThrowsExactly<ArgumentException>(() =>
+            ProcessLocalMeterInvoiceReconciler.Compare(snapshot, [missingDimensionInvoice]));
     }
 
     private sealed class FixedTimeProvider(DateTimeOffset utcNow) : TimeProvider
@@ -328,12 +426,39 @@ public sealed class TenantMeteringContractTests
         public override DateTimeOffset GetUtcNow() => utcNow;
 
         public void Advance(TimeSpan duration) => utcNow += duration;
+
+        public void Set(DateTimeOffset value) => utcNow = value;
     }
 
-    private sealed class ThrowingTenantUsageMetricSink : ITenantUsageMetricSink
+    private sealed class SnapshotDuringPublicationTenantUsageMetricSink
+        : ITenantUsageMetricSink
     {
-        public void RecordUnits(TenantMeteringDimension dimension, long units) =>
-            throw new InvalidOperationException("Synthetic metric sink failure.");
+        private ProcessLocalTenantMeter? meter;
+
+        public ProcessLocalTenantUsageSnapshot? SnapshotDuringPublication { get; private set; }
+
+        public void Attach(ProcessLocalTenantMeter target) => meter = target;
+
+        public void RecordUnits(TenantMeteringDimension dimension, long units)
+        {
+            SnapshotDuringPublication = Task.Run(
+                () => (meter ?? throw new InvalidOperationException(
+                    "Synthetic sink was not attached.")).GetSnapshot())
+                .WaitAsync(TimeSpan.FromSeconds(5))
+                .GetAwaiter()
+                .GetResult();
+        }
+    }
+
+    private sealed class PublishingThenThrowingTenantUsageMetricSink : ITenantUsageMetricSink
+    {
+        public long PublishedUnits { get; private set; }
+
+        public void RecordUnits(TenantMeteringDimension dimension, long units)
+        {
+            PublishedUnits += units;
+            throw new InvalidOperationException("Synthetic metric sink failure after publication.");
+        }
     }
 
     private sealed class ReentrantTenantUsageMetricSink(
