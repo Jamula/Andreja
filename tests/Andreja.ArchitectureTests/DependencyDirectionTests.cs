@@ -5,6 +5,7 @@ using Andreja.AppHost.OpenLoops;
 using Andreja.Adapters.Identity.AspNetCore;
 using Andreja.Adapters.PostgreSql;
 using Andreja.Modules.Channels;
+using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
 using Andreja.Modules.Semantics;
 using Andreja.Modules.Skills;
@@ -46,6 +47,34 @@ public sealed class DependencyDirectionTests
             typeof(OpenLoopsModule).Assembly.GetReferencedAssemblies());
 
         Assert.IsEmpty(unapprovedReferences);
+    }
+
+    [TestMethod]
+    public void IdentityLinkAndLifecycleContractsRemainProviderNeutral()
+    {
+        var contractTypes = new[]
+        {
+            typeof(IExternalIdentityLinkService),
+            typeof(ExternalIdentityLinkRequest),
+            typeof(VerifiedExternalIdentity),
+            typeof(TenantMembershipLifecyclePolicy),
+        };
+        var exposedTypeNames = contractTypes
+            .SelectMany(type => type.GetMethods()
+                .SelectMany(method => method.GetParameters()
+                    .Select(parameter => parameter.ParameterType.FullName ?? string.Empty)
+                    .Append(method.ReturnType.FullName ?? string.Empty)))
+            .Concat(contractTypes.Select(type => type.FullName ?? string.Empty))
+            .ToArray();
+
+        Assert.IsTrue(contractTypes.All(
+            type => type.Assembly == typeof(OpenLoopsModule).Assembly));
+        Assert.IsFalse(exposedTypeNames.Any(name =>
+            name.Contains("HttpClient", StringComparison.Ordinal)
+            || name.Contains("TokenCredential", StringComparison.Ordinal)
+            || name.Contains("Ciam", StringComparison.OrdinalIgnoreCase)
+            || name.Contains("Azure", StringComparison.Ordinal)
+            || name.Contains("Cloud", StringComparison.OrdinalIgnoreCase)));
     }
 
     [TestMethod]
