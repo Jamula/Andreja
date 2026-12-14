@@ -92,8 +92,16 @@ function exactRevision(value) {
     return typeof value === "string" && /^[0-9a-f]{40}$/u.test(value);
 }
 
-function completeEvidence(value) {
+function exactReleaseDigest(value) {
+    return typeof value === "string" && /^sha256:[0-9a-f]{64}$/u.test(value);
+}
+
+function completeEvidence(value, selectedArchitecture) {
     return value?.status === "complete"
+        && value.synthetic === false
+        && value.eligible === true
+        && value.architecture === selectedArchitecture
+        && exactDeviceScope(value.platforms)
         && typeof value.environment === "string"
         && value.environment.length > 0
         && exactRevision(value.revision)
@@ -120,7 +128,7 @@ export function evaluateArchitectureDecision(input = {}) {
     }
 
     for (const dimension of requiredDecisionEvidence) {
-        if (!completeEvidence(evidence[dimension])) {
+        if (!completeEvidence(evidence[dimension], selectedArchitecture)) {
             blockers.push(`missing exact-revision ${dimension} evidence`);
         }
     }
@@ -149,13 +157,26 @@ export function evaluateArchitectureDecision(input = {}) {
     };
 }
 
-function percentile(values, fraction) {
+function orderedMetricValues(values) {
     requireThat(Array.isArray(values) && values.length > 0, "benchmark metric samples are required");
     const ordered = [...values].sort((left, right) => left - right);
     for (const value of ordered) {
         requireThat(Number.isFinite(value) && value >= 0, "benchmark metric samples must be finite and non-negative");
     }
+    return ordered;
+}
+
+function percentile(values, fraction) {
+    const ordered = orderedMetricValues(values);
     return ordered[Math.ceil(fraction * ordered.length) - 1];
+}
+
+function median(values) {
+    const ordered = orderedMetricValues(values);
+    const middle = Math.floor(ordered.length / 2);
+    return ordered.length % 2 === 1
+        ? ordered[middle]
+        : (ordered[middle - 1] + ordered[middle]) / 2;
 }
 
 export function summarizeBenchmarkSamples(samples) {
@@ -176,10 +197,9 @@ export function summarizeBenchmarkSamples(samples) {
                 && typeof sample.osVersion === "string"
                 && sample.osVersion.length > 0
                 && exactRevision(sample.revision)
-                && typeof sample.releaseDigest === "string"
-                && sample.releaseDigest.length > 0
+                && exactReleaseDigest(sample.releaseDigest)
             ),
-            "device benchmark samples require device, OS, revision, and release digest",
+            "device benchmark samples require device, OS, revision, and a full sha256 release digest",
         );
 
         const key = `${sample.architecture}/${sample.platform}`;
@@ -189,8 +209,25 @@ export function summarizeBenchmarkSamples(samples) {
             synthetic: sample.synthetic,
             sampleCount: 0,
             metrics: {},
+            provenance: sample.synthetic
+                ? null
+                : {
+                    revision: sample.revision,
+                    releaseDigest: sample.releaseDigest,
+                    deviceModel: sample.deviceModel,
+                    osVersion: sample.osVersion,
+                },
         });
         requireThat(metrics.synthetic === sample.synthetic, "do not combine synthetic and device samples");
+        if (!sample.synthetic) {
+            requireThat(
+                metrics.provenance.revision === sample.revision
+                && metrics.provenance.releaseDigest === sample.releaseDigest
+                && metrics.provenance.deviceModel === sample.deviceModel
+                && metrics.provenance.osVersion === sample.osVersion,
+                "do not combine different benchmark provenance in one group",
+            );
+        }
 
         metrics.sampleCount += 1;
         for (const name of requiredBenchmarkMetrics) {
@@ -205,7 +242,7 @@ export function summarizeBenchmarkSamples(samples) {
             const values = summary.metrics[name];
             requireThat(values.length > 0, `no samples for benchmark metric ${name}`);
             summary.metrics[name] = {
-                median: percentile(values, 0.5),
+                median: median(values),
                 p95: percentile(values, 0.95),
                 count: values.length,
             };
@@ -217,14 +254,34 @@ export function summarizeBenchmarkSamples(samples) {
         `${candidate.id}/android`,
     ]);
     const missing = requiredKeys.filter(key => !summaries[key]);
+    const blockers = [];
+    if (missing.length === 0 && Object.values(summaries).every(summary => !summary.synthetic)) {
+        const revisions = new Set(
+            Object.values(summaries).map(summary => summary.provenance.revision),
+        );
+        if (revisions.size !== 1) {
+            blockers.push("all benchmark groups must use one candidate revision");
+        }
+
+        for (const platform of ["ios", "android"]) {
+            const maui = summaries[`maui-blazor-hybrid/${platform}`];
+            const native = summaries[`native-ios-android/${platform}`];
+            if (maui.provenance.deviceModel !== native.provenance.deviceModel
+                || maui.provenance.osVersion !== native.provenance.osVersion) {
+                blockers.push(`${platform} device and OS provenance must match across architectures`);
+            }
+        }
+    }
+    const eligible = missing.length === 0
+        && blockers.length === 0
+        && Object.values(summaries).every(summary => !summary.synthetic);
     return {
-        eligibleForArchitectureComparison: missing.length === 0
-            && Object.values(summaries).every(summary => !summary.synthetic),
-        claimBoundary: missing.length === 0
-            && Object.values(summaries).every(summary => !summary.synthetic)
+        eligibleForArchitectureComparison: eligible,
+        claimBoundary: eligible
             ? "paired benchmark inputs complete; human and review gates still apply"
-            : "synthetic or incomplete benchmark validator only",
+            : "synthetic, incomplete, or incompatible benchmark validator only",
         missing,
+        blockers,
         summaries,
     };
 }
@@ -235,9 +292,13 @@ function validateClient(client) {
         client.hardwareBackedEvidence !== true,
         "the synthetic prototype cannot assert hardware-backed behavior",
     );
+    requireThat(
+        !Object.prototype.hasOwnProperty.call(client, "rawPrfOutput"),
+        "raw prf output must not enter client state",
+    );
     requireThat(client.trustedRelease === true, "untrusted client is not allowed to receive key material");
-    requireThat(client.tampered !== true, "tampered client fails closed before key unwrap");
-    requireThat(client.downgraded !== true, "downgraded client fails closed before key unwrap");
+    requireThat(client.tampered === false, "client tamper evidence must be explicitly false");
+    requireThat(client.downgraded === false, "client downgrade evidence must be explicitly false");
     requireThat(client.keystoreContract === "opaque-device-bound", "an opaque device-keystore contract is required");
 }
 
@@ -251,7 +312,7 @@ function validatePrf(prf) {
         prf.domainSeparation === "andreja/m12/content-kek/wrapper/v1",
         "prf output must be domain-separated for content-key wrapping",
     );
-    requireThat(prf.rawOutputPersisted !== true, "raw prf output must not be persisted");
+    requireThat(prf.rawOutputPersisted === false, "raw prf persistence evidence must be explicitly false");
     requireThat(prf.evidenceKind === "synthetic-contract", "prf behavior is not hardware evidence in this prototype");
 }
 
@@ -264,6 +325,17 @@ function requireActiveDevice(state, deviceId) {
     requireThat(device, `unknown device ${deviceId}`);
     requireThat(device.status === "active", `device ${deviceId} is not active`);
     requireThat(device.wrapEpoch === state.epoch, `device ${deviceId} has a stale wrapping epoch`);
+    requireThat(
+        device.wrapHandle === `opaque-wrap:${state.epoch}:${device.deviceId}`,
+        `device ${deviceId} has a stale wrapping handle`,
+    );
+    return device;
+}
+
+function requireEnrolledActiveDevice(state, deviceId) {
+    const device = state.devices.find(candidate => candidate.deviceId === deviceId);
+    requireThat(device, `unknown device ${deviceId}`);
+    requireThat(device.status === "active", `device ${deviceId} is not active`);
     return device;
 }
 
@@ -271,10 +343,6 @@ function validateDeviceRequest(request) {
     requireThat(typeof request.deviceId === "string" && request.deviceId.length > 0, "deviceId is required");
     validateClient(request.client);
     validatePrf(request.prf);
-    requireThat(
-        !Object.prototype.hasOwnProperty.call(request.client, "rawPrfOutput"),
-        "raw prf output must not enter client state",
-    );
 }
 
 function addDevice(state, request, authorizationSource) {
@@ -321,27 +389,53 @@ export function createSyntheticCustody({ revision, recoveryKitVersion = 1 } = {}
     };
 }
 
-export function enrollDevice(state, request) {
-    requireThat(request.authorization?.kind === "owner-active-device", "active-owner-device authorization is required");
-    const source = requireActiveDevice(state, request.authorization.sourceDeviceId);
-    validateClient(request.authorization.client);
+function validateOwnerKit(state, ownerKit) {
     requireThat(
-        request.authorization.client.revision === source.clientRevision,
-        "owner device authorization requires its enrolled client revision",
-    );
-    return addDevice(state, request, `owner-active-device:${source.deviceId}`);
-}
-
-export function recoverDevice(state, request) {
-    requireThat(
-        request.ownerKit?.version === state.recoveryKitVersion
-        && request.ownerKit.integrityVerified === true,
+        ownerKit?.version === state.recoveryKitVersion
+        && ownerKit.integrityVerified === true,
         "an authenticated version-matched owner Emergency Recovery Kit is required",
     );
     requireThat(
-        request.ownerKit.recoveryFactorVerified === true,
+        ownerKit.recoveryFactorVerified === true,
         "the separate owner-held recovery factor must be verified",
     );
+}
+
+function authorizeOwnerAction(state, authorization) {
+    if (authorization?.kind === "owner-active-device") {
+        const source = requireActiveDevice(state, authorization.sourceDeviceId);
+        validateClient(authorization.client);
+        requireThat(
+            authorization.client.revision === source.clientRevision,
+            "owner device authorization requires its enrolled client revision",
+        );
+        return `owner-active-device:${source.deviceId}`;
+    }
+
+    if (authorization?.kind === "owner-emergency-recovery-kit") {
+        validateOwnerKit(state, authorization.ownerKit);
+        validateClient(authorization.client);
+        requireThat(
+            authorization.client.revision === state.revision,
+            "recovery-kit authorization requires the synthetic candidate revision",
+        );
+        return `owner-emergency-recovery-kit:v${state.recoveryKitVersion}`;
+    }
+
+    throw new Error("verified owner-device or owner-recovery-kit authorization is required");
+}
+
+export function enrollDevice(state, request) {
+    requireThat(
+        request.authorization?.kind === "owner-active-device",
+        "active-owner-device authorization is required for enrollment",
+    );
+    const authorization = authorizeOwnerAction(state, request.authorization);
+    return addDevice(state, request, authorization);
+}
+
+export function recoverDevice(state, request) {
+    validateOwnerKit(state, request.ownerKit);
     requireThat(
         request.identityRecovery?.verified !== true,
         "identity recovery cannot be submitted as content recovery authority",
@@ -367,12 +461,14 @@ export function rotateDeviceKeys(state, { deviceId, client }) {
     return next;
 }
 
-export function revokeDevice(state, { deviceId, reason = "owner-request" }) {
-    const existing = requireActiveDevice(state, deviceId);
+export function revokeDevice(state, { deviceId, reason = "owner-request", authorization }) {
+    const authorizationSource = authorizeOwnerAction(state, authorization);
+    const existing = requireEnrolledActiveDevice(state, deviceId);
     const next = cloneState(state);
     const revoked = next.devices.find(device => device.deviceId === existing.deviceId);
     revoked.status = "revoked";
     revoked.revocationReason = reason;
+    revoked.revocationAuthorization = authorizationSource;
     revoked.limitation = "cooperative/server access stops; copied or offline key material cannot be recalled";
     return next;
 }
@@ -405,6 +501,11 @@ export function evaluateMigration(input = {}) {
     if (!Array.isArray(input.plaintextCopies)
         || input.plaintextCopies.some(copy => copy?.dispositionApproved !== true || !copy?.owner)) {
         blockers.push("every plaintext/database/backup/provider copy needs an approved disposition and owner");
+    }
+    if (input.sourceRecordCount > 0
+        && Array.isArray(input.plaintextCopies)
+        && input.plaintextCopies.length === 0) {
+        blockers.push("a non-empty migration requires a plaintext copy inventory");
     }
     if (input.noPlaintextFallback !== true) {
         blockers.push("cutover must fail closed instead of falling back to plaintext");
@@ -538,6 +639,11 @@ export function createLocalMobileEvidence(revision) {
     const revoked = revokeDevice(rotated, {
         deviceId: "synthetic-owner-a",
         reason: "synthetic-lost-device",
+        authorization: {
+            kind: "owner-active-device",
+            sourceDeviceId: "synthetic-owner-b",
+            client,
+        },
     });
 
     requireThat(

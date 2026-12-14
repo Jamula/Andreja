@@ -62,8 +62,8 @@ function benchmarkSample(architecture, platform, synthetic = true, metrics = [0,
         },
     };
     if (!synthetic) {
-        sample.deviceModel = "recorded-device-model";
-        sample.osVersion = "recorded-os";
+        sample.deviceModel = `recorded-${platform}-device`;
+        sample.osVersion = `recorded-${platform}-os`;
         sample.revision = revision;
         sample.releaseDigest = `sha256:${"a".repeat(64)}`;
     }
@@ -85,6 +85,10 @@ function completeDecisionInput() {
         selectedArchitecture: "maui-blazor-hybrid",
         evidence: Object.fromEntries(dimensions.map(dimension => [dimension, {
             status: "complete",
+            synthetic: false,
+            eligible: true,
+            architecture: "maui-blazor-hybrid",
+            platforms: ["ios", "android"],
             environment: `exact-${dimension}-environment`,
             revision,
             artifact: `artifact-${dimension}`,
@@ -143,6 +147,24 @@ test("architecture decision requires the exact iOS and Android device scope", ()
     assert.ok(result.blockers.some(blocker => blocker.includes("#281")));
 });
 
+test("architecture decision rejects synthetic, ineligible, or wrong-architecture evidence", () => {
+    for (const change of [
+        { synthetic: true },
+        { eligible: false },
+        { architecture: "native-ios-android" },
+        { platforms: ["ios"] },
+    ]) {
+        const input = completeDecisionInput();
+        input.evidence.performance = {
+            ...input.evidence.performance,
+            ...change,
+        };
+        const result = evaluateArchitectureDecision(input);
+        assert.equal(result.eligibleForDecision, false);
+        assert.ok(result.blockers.includes("missing exact-revision performance evidence"));
+    }
+});
+
 test("synthetic paired benchmark smoke is summarized but cannot support an architecture claim", () => {
     const result = summarizeBenchmarkSamples([
         benchmarkSample("maui-blazor-hybrid", "ios"),
@@ -151,9 +173,9 @@ test("synthetic paired benchmark smoke is summarized but cannot support an archi
         benchmarkSample("native-ios-android", "android"),
     ]);
     assert.equal(result.eligibleForArchitectureComparison, false);
-    assert.equal(result.claimBoundary, "synthetic or incomplete benchmark validator only");
+    assert.equal(result.claimBoundary, "synthetic, incomplete, or incompatible benchmark validator only");
     assert.deepEqual(result.missing, []);
-    assert.equal(result.summaries["maui-blazor-hybrid/ios"].metrics.coldStartMs.median, 1);
+    assert.equal(result.summaries["maui-blazor-hybrid/ios"].metrics.coldStartMs.median, 1.5);
     assert.equal(result.summaries["maui-blazor-hybrid/ios"].metrics.coldStartMs.p95, 3);
 });
 
@@ -168,7 +190,7 @@ test("benchmark matrix reports missing architecture-platform pairs and rejects u
     delete invalid.deviceModel;
     assert.throws(
         () => summarizeBenchmarkSamples([invalid]),
-        /device benchmark samples require device, OS, revision, and release digest/u,
+        /full sha256 release digest/u,
     );
 
     const missingMetric = benchmarkSample("maui-blazor-hybrid", "ios");
@@ -176,6 +198,47 @@ test("benchmark matrix reports missing architecture-platform pairs and rejects u
     assert.throws(
         () => summarizeBenchmarkSamples([missingMetric]),
         /missing benchmark metric recoveryMs/u,
+    );
+});
+
+test("complete real benchmark evidence is eligible only with shared compatible provenance", () => {
+    const samples = [
+        benchmarkSample("maui-blazor-hybrid", "ios", false),
+        benchmarkSample("maui-blazor-hybrid", "android", false),
+        benchmarkSample("native-ios-android", "ios", false),
+        benchmarkSample("native-ios-android", "android", false),
+    ];
+    assert.equal(summarizeBenchmarkSamples(samples).eligibleForArchitectureComparison, true);
+
+    const mismatchedDevice = structuredClone(samples);
+    mismatchedDevice[2].deviceModel = "different-ios-device";
+    const result = summarizeBenchmarkSamples(mismatchedDevice);
+    assert.equal(result.eligibleForArchitectureComparison, false);
+    assert.ok(result.blockers.includes("ios device and OS provenance must match across architectures"));
+
+    const mismatchedRevision = structuredClone(samples);
+    mismatchedRevision[1].revision = "f".repeat(40);
+    assert.ok(
+        summarizeBenchmarkSamples(mismatchedRevision).blockers.includes(
+            "all benchmark groups must use one candidate revision",
+        ),
+    );
+});
+
+test("benchmark evidence rejects invalid digests and mixed records within a group", () => {
+    const invalidDigest = benchmarkSample("maui-blazor-hybrid", "ios", false);
+    invalidDigest.releaseDigest = "pending";
+    assert.throws(
+        () => summarizeBenchmarkSamples([invalidDigest]),
+        /full sha256 release digest/u,
+    );
+
+    const first = benchmarkSample("maui-blazor-hybrid", "ios", false);
+    const mixed = benchmarkSample("maui-blazor-hybrid", "ios", false);
+    mixed.revision = "f".repeat(40);
+    assert.throws(
+        () => summarizeBenchmarkSamples([first, mixed]),
+        /different benchmark provenance/u,
     );
 });
 
@@ -223,7 +286,7 @@ test("unsupported prf and persisted raw prf output fail closed", () => {
                 recoveryFactorVerified: true,
             },
         }),
-        /raw prf output must not be persisted/u,
+        /raw prf persistence evidence must be explicitly false/u,
     );
 
     assert.throws(
@@ -350,7 +413,7 @@ test("tampered and downgraded clients fail before key unwrap", () => {
                     ...changes,
                 },
             }),
-            /tampered client|downgraded client|untrusted client/u,
+            /tamper evidence|downgrade evidence|untrusted client/u,
         );
     }
 
@@ -363,6 +426,52 @@ test("tampered and downgraded clients fail before key unwrap", () => {
             },
         }),
         /cannot assert hardware-backed behavior/u,
+    );
+});
+
+test("missing trust flags and raw PRF client state fail closed on unwrap and recovery", () => {
+    const state = recoveredState();
+    for (const field of ["tampered", "downgraded"]) {
+        const incompleteClient = {
+            ...client,
+        };
+        delete incompleteClient[field];
+        assert.throws(
+            () => assertDeviceCanUnwrap(state, {
+                deviceId: "owner-a",
+                client: incompleteClient,
+            }),
+            /must be explicitly false/u,
+        );
+    }
+
+    const incompletePrf = {
+        ...prf,
+    };
+    delete incompletePrf.rawOutputPersisted;
+    assert.throws(
+        () => recoverDevice(createSyntheticCustody({ revision }), {
+            deviceId: "missing-prf-check",
+            client,
+            prf: incompletePrf,
+            ownerKit: {
+                version: 1,
+                integrityVerified: true,
+                recoveryFactorVerified: true,
+            },
+        }),
+        /must be explicitly false/u,
+    );
+
+    assert.throws(
+        () => assertDeviceCanUnwrap(state, {
+            deviceId: "owner-a",
+            client: {
+                ...client,
+                rawPrfOutput: "RAW-PRF-SENTINEL",
+            },
+        }),
+        /raw prf output must not enter client state/u,
     );
 });
 
@@ -398,15 +507,38 @@ test("rotation advances every active wrapping epoch and rejects stale devices", 
         }),
         /stale wrapping epoch/u,
     );
+
+    const replayed = structuredClone(rotated);
+    replayed.devices[0].wrapHandle = `opaque-wrap:0:${replayed.devices[0].deviceId}`;
+    assert.throws(
+        () => assertDeviceCanUnwrap(replayed, {
+            deviceId: "owner-a",
+            client,
+        }),
+        /stale wrapping handle/u,
+    );
 });
 
 test("revocation denies future unwrap and records the non-recall limitation", () => {
     const revoked = revokeDevice(recoveredState(), {
         deviceId: "owner-a",
         reason: "lost-device",
+        authorization: {
+            kind: "owner-emergency-recovery-kit",
+            client,
+            ownerKit: {
+                version: 1,
+                integrityVerified: true,
+                recoveryFactorVerified: true,
+            },
+        },
     });
     assert.equal(revoked.devices[0].status, "revoked");
     assert.match(revoked.devices[0].limitation, /cannot be recalled/u);
+    assert.equal(
+        revoked.devices[0].revocationAuthorization,
+        "owner-emergency-recovery-kit:v1",
+    );
     assert.throws(
         () => assertDeviceCanUnwrap(revoked, {
             deviceId: "owner-a",
@@ -414,6 +546,44 @@ test("revocation denies future unwrap and records the non-recall limitation", ()
         }),
         /is not active/u,
     );
+});
+
+test("revocation requires owner authority and can revoke a stale active target", () => {
+    const state = recoveredState();
+    assert.throws(
+        () => revokeDevice(state, {
+            deviceId: "owner-a",
+            reason: "unauthorized",
+        }),
+        /owner-device or owner-recovery-kit authorization is required/u,
+    );
+
+    const withOwnerB = enrollDevice(state, {
+        deviceId: "owner-b",
+        client,
+        prf,
+        authorization: {
+            kind: "owner-active-device",
+            sourceDeviceId: "owner-a",
+            client,
+        },
+    });
+    const rotated = rotateDeviceKeys(withOwnerB, {
+        deviceId: "owner-a",
+        client,
+    });
+    const staleTarget = structuredClone(rotated);
+    staleTarget.devices[0].wrapEpoch = 0;
+    const revoked = revokeDevice(staleTarget, {
+        deviceId: "owner-a",
+        reason: "lost-stale-device",
+        authorization: {
+            kind: "owner-active-device",
+            sourceDeviceId: "owner-b",
+            client,
+        },
+    });
+    assert.equal(revoked.devices[0].status, "revoked");
 });
 
 test("migration contract requires complete encryption, copy disposition, rollback, and no fallback", () => {
@@ -446,6 +616,20 @@ test("migration contract requires complete encryption, copy disposition, rollbac
     });
     assert.equal(blocked.status, "blocked");
     assert.equal(blocked.blockers.length, 6);
+
+    const missingInventory = evaluateMigration({
+        sourceRecordCount: 1,
+        encryptedRecordCount: 1,
+        plaintextCopies: [],
+        noPlaintextFallback: true,
+        rollbackTested: true,
+        ownerKeyRestoreTested: true,
+        identityRecoveryCannotDecrypt: true,
+    });
+    assert.equal(missingInventory.status, "blocked");
+    assert.ok(
+        missingInventory.blockers.includes("a non-empty migration requires a plaintext copy inventory"),
+    );
 });
 
 test("threat matrix covers platform, custody, tamper, migration, and revocation risks", () => {

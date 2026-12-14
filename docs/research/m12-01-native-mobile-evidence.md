@@ -65,6 +65,8 @@ and observation samples. The required metrics are:
 A complete comparison additionally requires:
 
 - paired iOS and Android records for both candidates;
+- one candidate revision, compatible release/digest metadata within each group,
+  and matching device/OS provenance across architectures for each platform;
 - the same supported-device, build, network, battery, thermal, and fixture
   conditions;
 - cold and warm runs, intermittent/offline behavior, backgrounding, process
@@ -149,7 +151,8 @@ The state transitions covered by tests are:
 1. owner-kit/factor recovery into a verified client;
 2. enrollment of a second device from an active owner device;
 3. rotation of every active opaque wrapper epoch;
-4. cooperative lost-device revocation;
+4. cooperative lost-device revocation after verified active-owner-device or
+   owner Emergency Recovery Kit authorization;
 5. rejection of unknown, revoked, stale, tampered, downgraded, or untrusted
    clients;
 6. rejection of unsupported `prf`, persisted raw output, and identity-only
