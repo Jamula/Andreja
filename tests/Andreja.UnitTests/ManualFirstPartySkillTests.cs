@@ -254,11 +254,10 @@ public sealed class ManualFirstPartySkillTests
                 CancellationToken.None);
             var changedOperation = Invocation(
                 manifest,
-                Arguments("Review only", $"manual-operation-{index}", null))
-                with
-                {
-                    Operation = "execute",
-                };
+                Arguments("Review only", $"manual-operation-{index}", null)) with
+            {
+                Operation = "execute",
+            };
             var operationResult = await fixture.Host.InvokeAsync(
                 changedOperation,
                 SkillContext(),
