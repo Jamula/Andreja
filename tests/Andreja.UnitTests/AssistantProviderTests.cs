@@ -222,7 +222,7 @@ public sealed class AssistantProviderTests
         await started.Task;
         await session.CancelAsync(CancellationToken.None);
         await Assert.ThrowsExactlyAsync<TaskCanceledException>(() => completion);
-        await Assert.ThrowsAsync<OperationCanceledException>(
+        await Assert.ThrowsExactlyAsync<ObjectDisposedException>(
             () => session.CompleteAsync(request, CancellationToken.None).AsTask());
         await session.DisposeAsync();
 
@@ -240,7 +240,7 @@ public sealed class AssistantProviderTests
     public async Task RuntimeCachesProviderFaultAndReplaysItWithoutRedispatch()
     {
         var providerCalls = 0;
-        var expected = new InvalidOperationException("Synthetic provider fault.");
+        var expected = new SyntheticProviderException();
         var sink = new InMemoryAssistantSessionAuditSink();
         var provider = new AssistantRuntimeProvider(
             new DeterministicAssistantProvider(
@@ -256,9 +256,9 @@ public sealed class AssistantProviderTests
             CancellationToken.None);
         var request = Request();
 
-        var first = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+        var first = await Assert.ThrowsExactlyAsync<SyntheticProviderException>(
             () => session.CompleteAsync(request, CancellationToken.None).AsTask());
-        var replay = await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+        var replay = await Assert.ThrowsExactlyAsync<SyntheticProviderException>(
             () => session.CompleteAsync(request, CancellationToken.None).AsTask());
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => session.CompleteAsync(
@@ -334,14 +334,34 @@ public sealed class AssistantProviderTests
     }
 
     [TestMethod]
-    public async Task RuntimeStopsExcessiveStreamUpdateCount()
+    public async Task RuntimeCountsFailureAndUsageMetadataAgainstStreamLimit()
     {
-        var providerCalls = 0;
         var provider = new AssistantRuntimeProvider(
-            new StreamingAssistantProvider((request, token) =>
+            new StreamingAssistantProvider((request, _) =>
             {
-                Interlocked.Increment(ref providerCalls);
-                return ExcessiveUpdatesAsync(request.RequestId, token);
+                var usage = new AssistantUsage(
+                    new string('p', 150_000),
+                    new string('m', 100_000),
+                    1,
+                    1,
+                    TimeSpan.Zero,
+                    new string('r', 100_000),
+                    0,
+                    0);
+                return StreamAsync(
+                [
+                    new(
+                        request.RequestId,
+                        null,
+                        [],
+                        true,
+                        AssistantResponseStatus.Failed,
+                        usage,
+                        new(
+                            "failure",
+                            new string('x', 100_000),
+                            false)),
+                ]);
             }),
             new InMemoryAssistantSessionAuditSink());
         await using var session = await provider.CreateSessionAsync(
@@ -351,11 +371,81 @@ public sealed class AssistantProviderTests
         var updates = await ReadAllAsync(
             session.CompleteStreamingAsync(Request(), CancellationToken.None));
 
+        Assert.HasCount(1, updates);
+        Assert.AreEqual(
+            "provider-stream-limit-exceeded",
+            updates[0].Failure?.Code);
+    }
+
+    [TestMethod]
+    public async Task AuditReservationRejectsOverflowWithoutConsumingCapacity()
+    {
+        var sink = new InMemoryAssistantSessionAuditSink(3);
+        await Assert.ThrowsExactlyAsync<ArgumentOutOfRangeException>(
+            async () => await sink.ReserveAsync(
+                0,
+                CancellationToken.None));
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            async () => await sink.ReserveAsync(
+                int.MaxValue,
+                CancellationToken.None));
+        await using var reservation = await sink.ReserveAsync(
+            3,
+            CancellationToken.None);
+
+        Assert.IsNotNull(reservation);
+    }
+
+    [TestMethod]
+    public async Task RuntimeStopsExcessiveStreamUpdateCount()
+    {
+        var providerCalls = 0;
+        var provider = new AssistantRuntimeProvider(
+            new StreamingAssistantProvider((request, token) =>
+            {
+                Interlocked.Increment(ref providerCalls);
+                if (string.Equals(
+                    request.Content,
+                    "Subsequent request.",
+                    StringComparison.Ordinal))
+                {
+                    return StreamAsync([FinalUpdate(request.RequestId)]);
+                }
+
+                return ExcessiveUpdatesAsync(request.RequestId, token);
+            }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var updates = await ReadAllAsync(
+            session.CompleteStreamingAsync(Request(), CancellationToken.None));
+        var replay = await ReadAllAsync(
+            session.CompleteStreamingAsync(
+                request: new(
+                    updates[0].RequestId,
+                    "Create a task.",
+                    ["open-loops.propose-task"]),
+                cancellationToken: CancellationToken.None));
+
         Assert.AreEqual(1, providerCalls);
-        Assert.HasCount(1025, updates);
+        Assert.HasCount(1024, updates);
         Assert.AreEqual(
             "provider-stream-limit-exceeded",
             updates[^1].Failure?.Code);
+        Assert.AreEqual(
+            JsonSerializer.Serialize(updates),
+            JsonSerializer.Serialize(replay));
+
+        var subsequent = await ReadAllAsync(
+            session.CompleteStreamingAsync(
+                Request() with { Content = "Subsequent request." },
+                CancellationToken.None));
+        Assert.AreEqual(
+            AssistantResponseStatus.Completed,
+            subsequent[^1].FinalStatus);
+        Assert.AreEqual(2, providerCalls);
     }
 
     [TestMethod]
@@ -509,6 +599,169 @@ public sealed class AssistantProviderTests
     }
 
     [TestMethod]
+    public async Task RuntimeFreezesSessionToolDefinitionsBeforeProviderCreation()
+    {
+        var providerCalls = 0;
+        var inputSchema = new List<ToolFieldSchema>
+        {
+            new("title", ToolValueKind.Text, true),
+        };
+        var capabilities = new List<string> { "tasks.propose" };
+        var purposes = new List<string> { "task.capture" };
+        var allowedTools = new List<ToolDefinition>
+        {
+            new(
+                "open-loops.propose-task",
+                "1.0.0",
+                "Propose a task.",
+                "propose",
+                "tasks",
+                DisclosureLevel.Summary,
+                inputSchema,
+                capabilities,
+                purposes),
+        };
+        var sessionRequest = SessionRequest() with { AllowedTools = allowedTools };
+        var provider = new AssistantRuntimeProvider(
+            new DeterministicAssistantProvider(
+                Capabilities(),
+                (request, _) =>
+                {
+                    Interlocked.Increment(ref providerCalls);
+                    return ValueTask.FromResult(Response(request.RequestId));
+                }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var session = await provider.CreateSessionAsync(
+            sessionRequest,
+            CancellationToken.None);
+
+        allowedTools.Clear();
+        inputSchema.Clear();
+        capabilities.Clear();
+        purposes.Clear();
+        var result = await session.CompleteAsync(
+            Request(),
+            CancellationToken.None);
+
+        Assert.AreEqual(AssistantResponseStatus.Completed, result.Status);
+        Assert.AreEqual(1, providerCalls);
+        await Assert.ThrowsExactlyAsync<InvalidOperationException>(
+            () => session.CompleteAsync(
+                Request() with { AllowedToolNames = ["unapproved.tool"] },
+                CancellationToken.None).AsTask());
+        Assert.AreEqual(1, providerCalls);
+    }
+
+    [TestMethod]
+    public async Task RuntimeBoundsCompletionRetentionAndReplaysFailure()
+    {
+        var providerCalls = 0;
+        var provider = new AssistantRuntimeProvider(
+            new DeterministicAssistantProvider(
+                Capabilities(),
+                (request, _) =>
+                {
+                    Interlocked.Increment(ref providerCalls);
+                    return ValueTask.FromResult(Response(request.RequestId) with
+                    {
+                        Content = new string('x', 300_000),
+                    });
+                }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var request = Request();
+
+        var first = await session.CompleteAsync(request, CancellationToken.None);
+        var replay = await session.CompleteAsync(request, CancellationToken.None);
+
+        Assert.AreEqual(
+            "provider-response-limit-exceeded",
+            first.Failure?.Code);
+        Assert.AreEqual(
+            JsonSerializer.Serialize(first),
+            JsonSerializer.Serialize(replay));
+        Assert.AreEqual(1, providerCalls);
+    }
+
+    [TestMethod]
+    public async Task RuntimeReplaysStreamToolCallsAsCompletionWithoutDuplicates()
+    {
+        var providerCalls = 0;
+        var call = new AssistantToolCall(
+            "open-loops.propose-task",
+            new Dictionary<string, JsonElement>(StringComparer.Ordinal)
+            {
+                ["title"] = JsonSerializer.SerializeToElement("Task"),
+            });
+        var provider = new AssistantRuntimeProvider(
+            new StreamingAssistantProvider((request, _) =>
+            {
+                Interlocked.Increment(ref providerCalls);
+                return StreamAsync(
+                [
+                    new(
+                        request.RequestId,
+                        "partial",
+                        [call],
+                        false,
+                        null,
+                        null,
+                        null),
+                    FinalUpdate(request.RequestId),
+                ]);
+            }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var request = Request();
+
+        await ReadAllAsync(
+            session.CompleteStreamingAsync(request, CancellationToken.None));
+        var completion = await session.CompleteAsync(
+            request,
+            CancellationToken.None);
+
+        Assert.AreEqual(1, providerCalls);
+        Assert.HasCount(1, completion.ToolCalls);
+        Assert.AreEqual(
+            "Task",
+            completion.ToolCalls[0].Arguments["title"].GetString());
+
+        var completionCalls = 0;
+        var completionProvider = new AssistantRuntimeProvider(
+            new DeterministicAssistantProvider(
+                Capabilities(),
+                (completionRequest, _) =>
+                {
+                    Interlocked.Increment(ref completionCalls);
+                    return ValueTask.FromResult(
+                        Response(completionRequest.RequestId) with
+                        {
+                            ToolCalls = [call],
+                        });
+                }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var completionSession =
+            await completionProvider.CreateSessionAsync(
+                SessionRequest(),
+                CancellationToken.None);
+        var reverseRequest = Request();
+        await completionSession.CompleteAsync(
+            reverseRequest,
+            CancellationToken.None);
+        var reverseStream = await ReadAllAsync(
+            completionSession.CompleteStreamingAsync(
+                reverseRequest,
+                CancellationToken.None));
+
+        Assert.AreEqual(1, completionCalls);
+        Assert.HasCount(1, reverseStream[^1].ToolCalls);
+    }
+
+    [TestMethod]
     public async Task RuntimeDeepCopiesStreamedToolCallsBeforeExposureAndReplay()
     {
         var sourceArguments = new Dictionary<string, JsonElement>(StringComparer.Ordinal)
@@ -614,16 +867,57 @@ public sealed class AssistantProviderTests
     }
 
     [TestMethod]
+    public async Task RuntimeRecordsCancellationBeforeConcurrentDisposal()
+    {
+        var cancelEntered = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var releaseCancel = new TaskCompletionSource(
+            TaskCreationOptions.RunContinuationsAsynchronously);
+        var sink = new InMemoryAssistantSessionAuditSink();
+        var provider = new AssistantRuntimeProvider(
+            new StreamingAssistantProvider(
+                (request, _) => StreamAsync([FinalUpdate(request.RequestId)]),
+                async cancellationToken =>
+                {
+                    cancelEntered.TrySetResult();
+                    await releaseCancel.Task.WaitAsync(cancellationToken);
+                }),
+            sink);
+        var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+
+        var cancellation = session.CancelAsync(CancellationToken.None).AsTask();
+        await cancelEntered.Task;
+        var disposal = session.DisposeAsync().AsTask();
+        await Task.Yield();
+        Assert.IsFalse(disposal.IsCompleted);
+        releaseCancel.TrySetResult();
+        await cancellation;
+        await disposal;
+
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                AssistantSessionLifecycleEvent.Created,
+                AssistantSessionLifecycleEvent.Cancelled,
+                AssistantSessionLifecycleEvent.Disposed,
+            },
+            sink.Entries.Select(entry => entry.Event).ToArray());
+    }
+
+    [TestMethod]
     public async Task RuntimeDisposalStopsPausedStreamAndQueuedRequest()
     {
         var providerCalls = 0;
+        var sink = new InMemoryAssistantSessionAuditSink();
         var provider = new AssistantRuntimeProvider(
             new StreamingAssistantProvider((request, cancellationToken) =>
             {
                 Interlocked.Increment(ref providerCalls);
                 return PausedStreamAsync(request.RequestId, cancellationToken);
             }),
-            new InMemoryAssistantSessionAuditSink());
+            sink);
         var session = await provider.CreateSessionAsync(
             SessionRequest(),
             CancellationToken.None);
@@ -641,6 +935,15 @@ public sealed class AssistantProviderTests
         await Assert.ThrowsExactlyAsync<OperationCanceledException>(
             () => active.MoveNextAsync().AsTask());
         Assert.AreEqual(1, providerCalls);
+        CollectionAssert.AreEqual(
+            new[]
+            {
+                AssistantSessionLifecycleEvent.Created,
+                AssistantSessionLifecycleEvent.RequestStarted,
+                AssistantSessionLifecycleEvent.RequestCancelled,
+                AssistantSessionLifecycleEvent.Disposed,
+            },
+            sink.Entries.Select(entry => entry.Event).ToArray());
     }
 
     [TestMethod]
@@ -689,13 +992,19 @@ public sealed class AssistantProviderTests
                     return ValueTask.FromResult(Response(request.RequestId));
                 }),
             sink);
+        var sessionRequest = SessionRequest();
         await using var session = await provider.CreateSessionAsync(
-            SessionRequest(),
+            sessionRequest,
             CancellationToken.None);
 
         await Assert.ThrowsExactlyAsync<InvalidOperationException>(
             () => session.CompleteAsync(Request(), CancellationToken.None).AsTask());
-        var exported = await sink.DrainAsync(1, CancellationToken.None);
+        var exported = await sink.DrainAsync(
+            sessionRequest.Context.TenantId,
+            sessionRequest.Context.AppUserId,
+            sessionRequest.Context.PrincipalId,
+            1,
+            CancellationToken.None);
         await session.CompleteAsync(Request(), CancellationToken.None);
 
         Assert.AreEqual(
@@ -744,6 +1053,35 @@ public sealed class AssistantProviderTests
         Assert.AreEqual(
             AssistantSessionLifecycleEvent.RequestFailed,
             sink.Entries[2].Event);
+    }
+
+    [TestMethod]
+    public async Task RuntimeCachesUnlistedStreamInitializationFault()
+    {
+        var expected = new SyntheticProviderException();
+        var providerCalls = 0;
+        var provider = new AssistantRuntimeProvider(
+            new StreamingAssistantProvider((_, _) =>
+            {
+                Interlocked.Increment(ref providerCalls);
+                throw expected;
+            }),
+            new InMemoryAssistantSessionAuditSink());
+        await using var session = await provider.CreateSessionAsync(
+            SessionRequest(),
+            CancellationToken.None);
+        var request = Request();
+
+        var first = await Assert.ThrowsExactlyAsync<SyntheticProviderException>(
+            async () => await ReadAllAsync(
+                session.CompleteStreamingAsync(request, CancellationToken.None)));
+        var replay = await Assert.ThrowsExactlyAsync<SyntheticProviderException>(
+            async () => await ReadAllAsync(
+                session.CompleteStreamingAsync(request, CancellationToken.None)));
+
+        Assert.AreSame(expected, first);
+        Assert.AreSame(expected, replay);
+        Assert.AreEqual(1, providerCalls);
     }
 
     private static AssistantProviderCapabilities Capabilities() =>
@@ -874,7 +1212,8 @@ public sealed class AssistantProviderTests
 
     private sealed class StreamingAssistantProvider(
         Func<AssistantRequest, CancellationToken, IAsyncEnumerable<AssistantStreamUpdate>>
-            streamFactory) : IAssistantProvider
+            streamFactory,
+        Func<CancellationToken, ValueTask>? cancelFactory = null) : IAssistantProvider
     {
         public ValueTask<AssistantProviderCapabilities> GetCapabilitiesAsync(
             CancellationToken cancellationToken)
@@ -888,13 +1227,14 @@ public sealed class AssistantProviderTests
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
-            IAssistantSession session = new Session(streamFactory);
+            IAssistantSession session = new Session(streamFactory, cancelFactory);
             return ValueTask.FromResult(session);
         }
 
         private sealed class Session(
             Func<AssistantRequest, CancellationToken, IAsyncEnumerable<AssistantStreamUpdate>>
-                streamFactory) : IAssistantSession
+                streamFactory,
+            Func<CancellationToken, ValueTask>? cancelFactory) : IAssistantSession
         {
             public ValueTask<AssistantResponse> CompleteAsync(
                 AssistantRequest request,
@@ -909,12 +1249,16 @@ public sealed class AssistantProviderTests
             public ValueTask CancelAsync(CancellationToken cancellationToken)
             {
                 cancellationToken.ThrowIfCancellationRequested();
-                return ValueTask.CompletedTask;
+                return cancelFactory?.Invoke(cancellationToken)
+                    ?? ValueTask.CompletedTask;
             }
 
             public ValueTask DisposeAsync() => ValueTask.CompletedTask;
         }
     }
+
+    private sealed class SyntheticProviderException()
+        : Exception("Synthetic provider fault.");
 
     private static AssistantProviderProfile Profile() =>
         new(

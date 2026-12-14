@@ -73,6 +73,9 @@ public interface IAssistantSessionAuditSink
         CancellationToken cancellationToken);
 
     ValueTask<IReadOnlyList<AssistantSessionAuditEntry>> DrainAsync(
+        Guid tenantId,
+        Guid appUserId,
+        Guid principalId,
         int maximumEntries,
         CancellationToken cancellationToken);
 }

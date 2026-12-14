@@ -37,6 +37,29 @@ public static class OpenLoopsEndpoints
                 options.Value,
                 cancellationToken)));
 
+        group.MapPost("/assistant/audit/drain", async (
+            AssistantAuditDrainRequest request,
+            HttpContext httpContext,
+            IAssistantSessionAuditSink auditSink,
+            CancellationToken cancellationToken) =>
+        {
+            if (request.MaximumEntries is < 1 or > 1000)
+            {
+                return Results.BadRequest(new ApiErrorDto(
+                    "invalid-audit-limit",
+                    "The audit export limit must be between 1 and 1,000 entries."));
+            }
+
+            var context = TaskRequestContext.Require(httpContext);
+            var entries = await auditSink.DrainAsync(
+                context.TenantId.Value,
+                context.AppUserId.Value,
+                context.PrincipalId.Value,
+                request.MaximumEntries,
+                cancellationToken);
+            return Results.Ok(entries.Select(ToDto));
+        }).AddEndpointFilter<AntiforgeryValidationFilter>();
+
         group.MapGet("/tasks", async (
             HttpContext httpContext,
             OpenLoopsTaskApplication application,
@@ -592,6 +615,20 @@ public static class OpenLoopsEndpoints
             ready,
             disclosure);
     }
+
+    private static AssistantAuditEntryDto ToDto(
+        AssistantSessionAuditEntry entry) =>
+        new(
+            entry.AuditId,
+            entry.SessionId,
+            entry.RequestId,
+            entry.Event.ToString(),
+            entry.RequestMode?.ToString(),
+            entry.Status?.ToString(),
+            entry.InputUnits,
+            entry.OutputUnits,
+            entry.ToolCount,
+            entry.OccurredAt);
 
     private static ApiErrorDto? ValidateMutation(long version, string? idempotencyKey) =>
         version < 1 || string.IsNullOrWhiteSpace(idempotencyKey) || idempotencyKey.Length is < 8 or > 128

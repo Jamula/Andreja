@@ -45,7 +45,8 @@ public sealed class InMemoryAssistantSessionAuditSink(
 
         lock (sync)
         {
-            if (entries.Count + reservedEntries + entryCount > capacity)
+            var occupiedEntries = entries.Count + reservedEntries;
+            if (entryCount > capacity - occupiedEntries)
             {
                 throw new InvalidOperationException(
                     "The assistant session audit capacity has been reached.");
@@ -71,6 +72,9 @@ public sealed class InMemoryAssistantSessionAuditSink(
     }
 
     public ValueTask<IReadOnlyList<AssistantSessionAuditEntry>> DrainAsync(
+        Guid tenantId,
+        Guid appUserId,
+        Guid principalId,
         int maximumEntries,
         CancellationToken cancellationToken)
     {
@@ -84,16 +88,23 @@ public sealed class InMemoryAssistantSessionAuditSink(
 
         lock (sync)
         {
-            var count = Math.Min(maximumEntries, entries.Count);
-            var drained = entries.GetRange(0, count).ToArray();
-            if (count > 0)
+            var drained = entries
+                .Where(entry =>
+                    entry.Context.TenantId == tenantId
+                    && entry.Context.AppUserId == appUserId
+                    && entry.Context.PrincipalId == principalId)
+                .Take(maximumEntries)
+                .ToArray();
+            if (drained.Length > 0)
             {
+                var drainedIds = drained.Select(entry => entry.AuditId)
+                    .ToHashSet();
                 foreach (var entry in drained)
                 {
                     entryIds.Remove(entry.AuditId);
                 }
 
-                entries.RemoveRange(0, count);
+                entries.RemoveAll(entry => drainedIds.Contains(entry.AuditId));
             }
 
             IReadOnlyList<AssistantSessionAuditEntry> result = drained;

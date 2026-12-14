@@ -26,6 +26,7 @@ public sealed class AssistantRuntimeProvider(
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
+        var frozenRequest = FreezeSessionRequest(request);
         var auditReservation = await auditSink
             .ReserveAsync(3, cancellationToken)
             .ConfigureAwait(false);
@@ -34,18 +35,18 @@ public sealed class AssistantRuntimeProvider(
         try
         {
             session = await provider
-                .CreateSessionAsync(request, cancellationToken)
+                .CreateSessionAsync(frozenRequest, cancellationToken)
                 .ConfigureAwait(false);
             await auditReservation.AppendAsync(
                 Audit(
                     request.SessionId,
-                    request.Context,
+                    frozenRequest.Context,
                     null,
                     AssistantSessionLifecycleEvent.Created,
                     timeProvider: timeProvider),
                 cancellationToken).ConfigureAwait(false);
             var runtimeSession = new RuntimeSession(
-                request,
+                frozenRequest,
                 session,
                 auditSink,
                 auditReservation,
@@ -81,12 +82,18 @@ public sealed class AssistantRuntimeProvider(
         private const int MaximumCachedRequests = 100;
         private const int MaximumCachedStreamUpdates = 1024;
         private const int MaximumCachedStreamBytes = 256 * 1024;
+        private const int MaximumCachedCompletionBytes = 256 * 1024;
         private readonly SemaphoreSlim operationGate = new(1, 1);
         private readonly SemaphoreSlim auditGate = new(1, 1);
         private readonly Dictionary<Guid, CachedRequest> requests = [];
+        private readonly System.Collections.Concurrent.ConcurrentDictionary<
+            Guid,
+            ActiveRequest> activeRequests = new();
         private readonly CancellationTokenSource sessionCancellation = new();
         private int cancelAudited;
+        private int closing;
         private int disposed;
+        private int disposeStarted;
 
         public async ValueTask<AssistantResponse> CompleteAsync(
             AssistantRequest request,
@@ -136,12 +143,9 @@ public sealed class AssistantRuntimeProvider(
                     .ConfigureAwait(false);
                 await using (requestAudit.ConfigureAwait(false))
                 {
-                    var started = await AppendRequestAuditAsync(
-                        AssistantSessionLifecycleEvent.RequestStarted,
-                        snapshot.RequestId,
+                    var started = await BeginRequestAsync(
+                        snapshot,
                         AssistantRequestMode.Completion,
-                        null,
-                        null,
                         requestAudit,
                         cancellationToken).ConfigureAwait(false);
                     ObjectDisposedException.ThrowIf(
@@ -160,6 +164,11 @@ public sealed class AssistantRuntimeProvider(
                         {
                             throw new InvalidOperationException(
                                 "The assistant provider returned a different request ID.");
+                        }
+
+                        if (AssistantResponseSize(response) > MaximumCachedCompletionBytes)
+                        {
+                            response = CompletionLimitFailure(snapshot.RequestId);
                         }
 
                         var completed = CachedRequest.Completed(snapshot, response);
@@ -190,67 +199,7 @@ public sealed class AssistantRuntimeProvider(
                             CancellationToken.None).ConfigureAwait(false);
                         throw;
                     }
-                    catch (HttpRequestException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (IOException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (InvalidOperationException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (ArgumentException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (JsonException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (TimeoutException exception)
-                    {
-                        await CacheAndAuditFaultAsync(
-                                snapshot,
-                                AssistantRequestMode.Completion,
-                                exception,
-                                requestAudit)
-                            .ConfigureAwait(false);
-                        throw;
-                    }
-                    catch (System.Diagnostics.UnreachableException exception)
+                    catch (Exception exception) when (IsNonFatalProviderException(exception))
                     {
                         await CacheAndAuditFaultAsync(
                                 snapshot,
@@ -317,12 +266,9 @@ public sealed class AssistantRuntimeProvider(
                         .ConfigureAwait(false);
                     await using (requestAudit.ConfigureAwait(false))
                     {
-                        var started = await AppendRequestAuditAsync(
-                            AssistantSessionLifecycleEvent.RequestStarted,
-                            snapshot.RequestId,
+                        var started = await BeginRequestAsync(
+                            snapshot,
                             AssistantRequestMode.Streaming,
-                            null,
-                            null,
                             requestAudit,
                             cancellationToken).ConfigureAwait(false);
                         ObjectDisposedException.ThrowIf(
@@ -332,6 +278,8 @@ public sealed class AssistantRuntimeProvider(
                         var terminal = false;
                         var updates = new List<AssistantStreamUpdate>();
                         var updateBytes = 0;
+                        var streamLimitFailure = StreamLimitFailure(snapshot.RequestId);
+                        var reservedTerminalBytes = StreamUpdateSize(streamLimitFailure);
                         try
                         {
                             var providerRequest = snapshot.ToRequest();
@@ -420,18 +368,23 @@ public sealed class AssistantRuntimeProvider(
                                 }
 
                                 var size = StreamUpdateSize(update);
-                                if (updates.Count >= MaximumCachedStreamUpdates
-                                    || size > MaximumCachedStreamBytes - updateBytes)
+                                if (updates.Count >= MaximumCachedStreamUpdates - 1
+                                    || size
+                                        > MaximumCachedStreamBytes
+                                            - updateBytes
+                                            - reservedTerminalBytes)
                                 {
-                                    await session
-                                        .CancelAsync(CancellationToken.None)
-                                        .ConfigureAwait(false);
-                                    var failure = StreamLimitFailure(snapshot.RequestId);
+                                    operationCancellation.Cancel();
+                                    var terminalUpdates = new List<AssistantStreamUpdate>(
+                                        updates)
+                                    {
+                                        streamLimitFailure,
+                                    };
                                     requests.Add(
                                         snapshot.RequestId,
                                         CachedRequest.Completed(
                                             snapshot,
-                                            new List<AssistantStreamUpdate> { failure }));
+                                            terminalUpdates));
                                     terminal = true;
                                     await AppendRequestAuditAsync(
                                         AssistantSessionLifecycleEvent.RequestFailed,
@@ -442,7 +395,7 @@ public sealed class AssistantRuntimeProvider(
                                         requestAudit,
                                         CancellationToken.None).ConfigureAwait(false);
                                     ThrowIfDisposed();
-                                    yield return CloneUpdate(failure);
+                                    yield return CloneUpdate(streamLimitFailure);
                                     yield break;
                                 }
 
@@ -575,30 +528,40 @@ public sealed class AssistantRuntimeProvider(
                 return;
             }
 
+            Volatile.Write(ref closing, 1);
             sessionCancellation.Cancel();
-            try
-            {
-                await session.CancelAsync(cancellationToken).ConfigureAwait(false);
-            }
-            finally
-            {
-                await AppendSessionAuditAsync(
-                        AssistantSessionLifecycleEvent.Cancelled,
-                        cancellationToken)
-                    .ConfigureAwait(false);
-            }
+            await AppendSessionAuditAsync(
+                    AssistantSessionLifecycleEvent.Cancelled,
+                    CancellationToken.None)
+                .ConfigureAwait(false);
+            await session.CancelAsync(cancellationToken).ConfigureAwait(false);
         }
 
         public async ValueTask DisposeAsync()
         {
-            if (Interlocked.Exchange(ref disposed, 1) != 0)
+            if (Interlocked.Exchange(ref disposeStarted, 1) != 0)
             {
                 return;
             }
 
             using (sessionCancellation)
             {
+                Volatile.Write(ref closing, 1);
                 sessionCancellation.Cancel();
+                foreach (var active in activeRequests.Values)
+                {
+                    await AppendRequestAuditAsync(
+                            AssistantSessionLifecycleEvent.RequestCancelled,
+                            active.Snapshot.RequestId,
+                            active.Mode,
+                            AssistantResponseStatus.Cancelled,
+                            null,
+                            active.Reservation,
+                            CancellationToken.None)
+                        .ConfigureAwait(false);
+                }
+
+                Volatile.Write(ref disposed, 1);
                 try
                 {
                     try
@@ -622,6 +585,117 @@ public sealed class AssistantRuntimeProvider(
                     finally
                     {
                         await sessionAuditReservation.DisposeAsync().ConfigureAwait(false);
+                    }
+                }
+            }
+        }
+
+        private async ValueTask<bool> BeginRequestAsync(
+            RequestSnapshot snapshot,
+            AssistantRequestMode mode,
+            IAssistantSessionAuditReservation reservation,
+            CancellationToken cancellationToken)
+        {
+            await auditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+            try
+            {
+                if (Volatile.Read(ref closing) != 0
+                    || Volatile.Read(ref disposed) != 0)
+                {
+                    return false;
+                }
+
+                await reservation.AppendAsync(
+                    Audit(
+                        sessionRequest.SessionId,
+                        sessionRequest.Context,
+                        snapshot.RequestId,
+                        AssistantSessionLifecycleEvent.RequestStarted,
+                        mode,
+                        timeProvider: timeProvider),
+                    cancellationToken).ConfigureAwait(false);
+                if (!activeRequests.TryAdd(
+                        snapshot.RequestId,
+                        new(snapshot, mode, reservation)))
+                {
+                    throw new InvalidOperationException(
+                        "The assistant request is already active.");
+                }
+
+                return true;
+            }
+            finally
+            {
+                auditGate.Release();
+            }
+        }
+
+        private async ValueTask<bool> AppendRequestAuditAsync(
+            AssistantSessionLifecycleEvent lifecycleEvent,
+            Guid? requestId,
+            AssistantRequestMode? requestMode,
+            AssistantResponseStatus? status,
+            AssistantUsage? usage,
+            IAssistantSessionAuditReservation reservation,
+            CancellationToken cancellationToken)
+        {
+            ActiveRequest? active = null;
+            if (requestId is { } id
+                && lifecycleEvent
+                    is AssistantSessionLifecycleEvent.RequestCompleted
+                    or AssistantSessionLifecycleEvent.RequestFailed
+                    or AssistantSessionLifecycleEvent.RequestCancelled
+                && activeRequests.TryGetValue(id, out active))
+            {
+                if (!active.TryClaimTerminal())
+                {
+                    await active.Completion.WaitAsync(cancellationToken)
+                        .ConfigureAwait(false);
+                    return true;
+                }
+            }
+
+            try
+            {
+                await auditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
+                try
+                {
+                    if (Volatile.Read(ref disposed) != 0
+                        || (Volatile.Read(ref closing) != 0
+                            && lifecycleEvent
+                                is AssistantSessionLifecycleEvent.RequestStarted
+                                or AssistantSessionLifecycleEvent.RequestReplayed))
+                    {
+                        return false;
+                    }
+
+                    await reservation.AppendAsync(
+                        Audit(
+                            sessionRequest.SessionId,
+                            sessionRequest.Context,
+                            requestId,
+                            lifecycleEvent,
+                            requestMode,
+                            status,
+                            usage,
+                            timeProvider),
+                        cancellationToken).ConfigureAwait(false);
+                    return true;
+                }
+                finally
+                {
+                    auditGate.Release();
+                }
+            }
+            finally
+            {
+                if (active is not null)
+                {
+                    activeRequests.TryRemove(active.Snapshot.RequestId, out _);
+                    active.Complete();
+                    if (Volatile.Read(ref closing) != 0)
+                    {
+                        await active.Reservation.DisposeAsync().ConfigureAwait(false);
                     }
                 }
             }
@@ -654,52 +728,25 @@ public sealed class AssistantRuntimeProvider(
             ExceptionDispatchInfo? error = null;
             try
             {
-                enumerator = session
-                    .CompleteStreamingAsync(request, cancellationToken)
-                    .GetAsyncEnumerator(cancellationToken);
-                while (true)
+                try
+                {
+                    enumerator = session
+                        .CompleteStreamingAsync(request, cancellationToken)
+                        .GetAsyncEnumerator(cancellationToken);
+                }
+                catch (Exception exception) when (IsNonFatalProviderException(exception))
+                {
+                    error = ExceptionDispatchInfo.Capture(exception);
+                }
+
+                while (error is null && enumerator is not null)
                 {
                     bool moved;
                     try
                     {
                         moved = await enumerator.MoveNextAsync().ConfigureAwait(false);
                     }
-                    catch (OperationCanceledException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (HttpRequestException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (IOException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (InvalidOperationException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (ArgumentException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (JsonException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (TimeoutException exception)
-                    {
-                        error = ExceptionDispatchInfo.Capture(exception);
-                        break;
-                    }
-                    catch (System.Diagnostics.UnreachableException exception)
+                    catch (Exception exception) when (IsNonFatalProviderException(exception))
                     {
                         error = ExceptionDispatchInfo.Capture(exception);
                         break;
@@ -710,14 +757,37 @@ public sealed class AssistantRuntimeProvider(
                         yield break;
                     }
 
-                    yield return new(enumerator.Current, null);
+                    var current = enumerator.Current;
+                    if (current.IsFinal)
+                    {
+                        try
+                        {
+                            await enumerator.DisposeAsync().ConfigureAwait(false);
+                            enumerator = null;
+                        }
+                        catch (Exception exception) when (
+                            IsNonFatalProviderException(exception))
+                        {
+                            error = ExceptionDispatchInfo.Capture(exception);
+                            break;
+                        }
+                    }
+
+                    yield return new(current, null);
                 }
             }
             finally
             {
                 if (enumerator is not null)
                 {
-                    await enumerator.DisposeAsync().ConfigureAwait(false);
+                    try
+                    {
+                        await enumerator.DisposeAsync().ConfigureAwait(false);
+                    }
+                    catch (Exception exception) when (IsNonFatalProviderException(exception))
+                    {
+                        error = ExceptionDispatchInfo.Capture(exception);
+                    }
                 }
             }
 
@@ -742,7 +812,8 @@ public sealed class AssistantRuntimeProvider(
         private void ThrowIfDisposed()
         {
             ObjectDisposedException.ThrowIf(
-                Volatile.Read(ref disposed) != 0,
+                Volatile.Read(ref closing) != 0
+                    || Volatile.Read(ref disposed) != 0,
                 this);
         }
 
@@ -830,42 +901,6 @@ public sealed class AssistantRuntimeProvider(
                 CancellationToken.None).ConfigureAwait(false);
         }
 
-        private async ValueTask<bool> AppendRequestAuditAsync(
-            AssistantSessionLifecycleEvent lifecycleEvent,
-            Guid? requestId,
-            AssistantRequestMode? requestMode,
-            AssistantResponseStatus? status,
-            AssistantUsage? usage,
-            IAssistantSessionAuditReservation reservation,
-            CancellationToken cancellationToken)
-        {
-            await auditGate.WaitAsync(cancellationToken).ConfigureAwait(false);
-            try
-            {
-                if (Volatile.Read(ref disposed) != 0)
-                {
-                    return false;
-                }
-
-                await reservation.AppendAsync(
-                    Audit(
-                        sessionRequest.SessionId,
-                        sessionRequest.Context,
-                        requestId,
-                        lifecycleEvent,
-                        requestMode,
-                        status,
-                        usage,
-                        timeProvider),
-                    cancellationToken).ConfigureAwait(false);
-                return true;
-            }
-            finally
-            {
-                auditGate.Release();
-            }
-        }
-
         private async ValueTask AppendSessionAuditAsync(
             AssistantSessionLifecycleEvent lifecycleEvent,
             CancellationToken cancellationToken)
@@ -910,6 +945,37 @@ public sealed class AssistantRuntimeProvider(
             usage?.OutputUnits,
             usage?.ToolCount,
             (timeProvider ?? TimeProvider.System).GetUtcNow());
+
+    private static bool IsNonFatalProviderException(Exception exception) =>
+        exception is not (
+            OutOfMemoryException
+            or StackOverflowException
+            or AccessViolationException
+            or AppDomainUnloadedException
+            or BadImageFormatException
+            or CannotUnloadAppDomainException);
+
+    private static AssistantSessionRequest FreezeSessionRequest(
+        AssistantSessionRequest request) =>
+        request with
+        {
+            AllowedTools = request.AllowedTools
+                .Select(tool => tool with
+                {
+                    InputSchema = tool.InputSchema
+                        .Select(field => field with { })
+                        .ToArray()
+                        .AsReadOnly(),
+                    RequiredCapabilities = tool.RequiredCapabilities
+                        .ToArray()
+                        .AsReadOnly(),
+                    AllowedPurposes = tool.AllowedPurposes
+                        .ToArray()
+                        .AsReadOnly(),
+                })
+                .ToArray()
+                .AsReadOnly(),
+        };
 
     private sealed record RequestSnapshot(
         Guid RequestId,
@@ -1019,11 +1085,17 @@ public sealed class AssistantRuntimeProvider(
             var final = StreamUpdates?.LastOrDefault(static update => update.IsFinal)
                 ?? throw new InvalidOperationException(
                     "The cached assistant stream has no final update.");
+            var toolCalls = final.ToolCalls.Count > 0
+                ? final.ToolCalls
+                : StreamUpdates!
+                    .Where(static update => !update.IsFinal)
+                    .SelectMany(static update => update.ToolCalls)
+                    .ToArray();
             return new(
                 requestId,
                 final.FinalStatus!.Value,
                 string.Concat(StreamUpdates!.Select(update => update.ContentDelta)),
-                FreezeToolCalls(final.ToolCalls),
+                FreezeToolCalls(toolCalls),
                 final.Usage
                     ?? throw new InvalidOperationException(
                         "The final assistant stream update has no usage."),
@@ -1057,6 +1129,29 @@ public sealed class AssistantRuntimeProvider(
     private sealed record ProviderStreamItem(
         AssistantStreamUpdate? Update,
         ExceptionDispatchInfo? Error);
+
+    private sealed class ActiveRequest(
+        RequestSnapshot snapshot,
+        AssistantRequestMode mode,
+        IAssistantSessionAuditReservation reservation)
+    {
+        private readonly TaskCompletionSource completion =
+            new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int terminalClaimed;
+
+        public RequestSnapshot Snapshot { get; } = snapshot;
+
+        public AssistantRequestMode Mode { get; } = mode;
+
+        public IAssistantSessionAuditReservation Reservation { get; } = reservation;
+
+        public Task Completion => completion.Task;
+
+        public bool TryClaimTerminal() =>
+            Interlocked.Exchange(ref terminalClaimed, 1) == 0;
+
+        public void Complete() => completion.TrySetResult();
+    }
 
     private static AssistantResponse FreezeResponse(AssistantResponse response) =>
         response with
@@ -1102,8 +1197,55 @@ public sealed class AssistantRuntimeProvider(
             }
         }
 
+        if (update.Failure is { } failure)
+        {
+            bytes = checked(
+                bytes
+                + Encoding.UTF8.GetByteCount(failure.Code)
+                + Encoding.UTF8.GetByteCount(failure.Message));
+        }
+
+        if (update.Usage is { } usage)
+        {
+            bytes = checked(
+                bytes
+                + Encoding.UTF8.GetByteCount(usage.Provider)
+                + Encoding.UTF8.GetByteCount(usage.Model)
+                + Encoding.UTF8.GetByteCount(usage.ResultClass));
+        }
+
         return bytes;
     }
+
+    private static int AssistantResponseSize(AssistantResponse response) =>
+        StreamUpdateSize(new(
+            response.RequestId,
+            response.Content,
+            response.ToolCalls,
+            true,
+            response.Status,
+            response.Usage,
+            response.Failure));
+
+    private static AssistantResponse CompletionLimitFailure(Guid requestId) =>
+        new(
+            requestId,
+            AssistantResponseStatus.Failed,
+            null,
+            [],
+            new(
+                "assistant-runtime",
+                "bounded-completion",
+                null,
+                null,
+                TimeSpan.Zero,
+                "provider-response-limit-exceeded",
+                0,
+                0),
+            new(
+                "provider-response-limit-exceeded",
+                "The assistant provider response exceeded the runtime retention limit.",
+                false));
 
     private static AssistantStreamUpdate StreamLimitFailure(Guid requestId) =>
         new(

@@ -168,6 +168,24 @@ public sealed record AssistantProviderDto(
     bool Ready,
     string Disclosure);
 
+public sealed record AssistantAuditDrainRequest
+{
+    [Range(1, 1000)]
+    public int MaximumEntries { get; init; } = 1000;
+}
+
+public sealed record AssistantAuditEntryDto(
+    Guid AuditId,
+    Guid SessionId,
+    Guid? RequestId,
+    string Event,
+    string? RequestMode,
+    string? Status,
+    long? InputUnits,
+    long? OutputUnits,
+    int? ToolCount,
+    DateTimeOffset OccurredAt);
+
 public sealed record ProposalOutcomeDto(
     string Outcome,
     TaskDto? Task,
