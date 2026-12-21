@@ -347,6 +347,29 @@ public sealed class IdentityDomainTests
         Assert.ThrowsExactly<InvalidOperationException>(() => tenant.Resume());
     }
 
+    [TestMethod]
+    public void PrincipalRequiresIdsAndTrimsDisplayName()
+    {
+        var tenant = TenantId.New();
+        var user = AppUserId.New();
+        var principal = PrincipalId.New();
+
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new Principal(new PrincipalId(Guid.Empty), tenant, user, "Owner"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new Principal(principal, new TenantId(Guid.Empty), user, "Owner"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new Principal(principal, tenant, new AppUserId(Guid.Empty), "Owner"));
+        Assert.ThrowsExactly<ArgumentException>(
+            () => new Principal(principal, tenant, user, " "));
+
+        var created = new Principal(principal, tenant, user, "  Owner  ");
+        Assert.AreEqual(principal, created.Id);
+        Assert.AreEqual(tenant, created.TenantId);
+        Assert.AreEqual(user, created.AppUserId);
+        Assert.AreEqual("Owner", created.DisplayName);
+    }
+
     private static ExternalIdentityLinkRequest CreateLinkRequest(DateTimeOffset authenticatedAt) =>
         new(
             new Uri("https://issuer.example"),
