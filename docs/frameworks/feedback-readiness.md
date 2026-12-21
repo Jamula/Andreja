@@ -29,9 +29,11 @@ with completed evidence. It implements the operator handoff in the existing
 6. [Readiness execution checklist](feedback-readiness-checklist.md): binary
    pre-authorization, acceptance, scenario/runbook and final-decision records.
 
-Website integration belongs to [#93](https://github.com/Jamula/Andreja/issues/93);
-identity/PostgreSQL evidence belongs to the existing delivery owners, and
-operations evidence tooling to Operations lead. This slice changes none of them.
+Website integration was tracked by closed [#93](https://github.com/Jamula/Andreja/issues/93),
+which did not approve publication; open [#158](https://github.com/Jamula/Andreja/issues/158)
+still owns that gate. Identity/PostgreSQL evidence belongs to the existing
+delivery owners, and operations evidence tooling to Operations lead. This slice
+changes none of them.
 
 ## Decision provenance and precedence
 
@@ -218,7 +220,8 @@ In #158 maintain execution records, not a competing backlog:
 Known blockers already belong to #155 (counsel/proof/retention/disposition),
 #156 (reviews/control/isolation/private-route proof), #157 (priced vendor/
 residency/sender/cap/exit evidence), #158 (capacity, metrics, authorization,
-tests, drills, risks and launch) and #93 (website/help integration). Searching
+tests, drills, risks and launch). Closed #93 recorded website/help integration
+and did not approve publication. Searching
 open and closed feedback/decision issues found no need for a duplicate gate.
 An actually new actionable decision is proposed to the coordinator with
 scope, owner, safe development path and required runtime input; do not open

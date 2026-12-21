@@ -1,7 +1,11 @@
 # Phase 1A decision and exit checklist
 
 - **Status:** Accepted as the bounded Phase 1A architecture baseline under #66;
-  Phase 1A exit is not claimed
+  Phase 1A exit is not claimed. Closed #44 recorded an evidence run and did not
+  exit the phase. Unchecked rows stay open: #313 owns encrypted PostgreSQL plus
+  Data Protection restore, the qualifying keyless Sigstore tag, and two-revision
+  rollback; #261 owns numeric bounds, assistive-technology review, residual-risk
+  acceptance, and the human exit.
 - **Date accepted:** 2026-09-07
 - **Approver:** Cyrus Jamula
 - **Issues:** Original packet [#9](https://github.com/Jamula/Andreja/issues/9);
