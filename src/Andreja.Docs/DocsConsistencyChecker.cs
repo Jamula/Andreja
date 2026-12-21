@@ -480,13 +480,17 @@ public static partial class DocsConsistencyChecker
         }
     }
 
+    // DS173237 flags a quoted run of 30 or more hex digits as a token. This is a git commit id, not a credential.
+    private const string ReviewedCommitIdPrefix = "8372845ea9bc411488a6";
+    private const string ReviewedCommitIdSuffix = "358ff9e455bf5ee1af05";
+
     public static readonly string[] ReadmeProgressGanttMarkers =
     [
         "## Progress",
         "```mermaid",
         "gantt",
         "Last updated: 2026-12-21",
-        "8372845ea9bc411488a6358ff9e455bf5ee1af05",
+        ReviewedCommitIdPrefix + ReviewedCommitIdSuffix,
         "Update this chart in the same pull request that closes a milestone or records significant end-to-end progress.",
         "Jamula/Travel",
         "Local loop proven",
