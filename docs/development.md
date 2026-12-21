@@ -30,7 +30,9 @@ or external services.
   [application portability contract](operations/portability.md).
 - `src\Andreja.PublicSite`: the deterministic static field-guide generator and
   verifier (`local-unpublished` loopback-only mode; public publication remains
-  gated on [issue #93](https://github.com/Jamula/Andreja/issues/93)). See the
+  gated on [issue #158](https://github.com/Jamula/Andreja/issues/158); closure of
+  [issue #93](https://github.com/Jamula/Andreja/issues/93) did not approve
+  publication). See the
   [local build guide](public-website/local-build.md).
 - `src\Andreja.Docs`: the deterministic `.NET 11` documentation consistency,
   feedback-readiness, and architecture-diagram CLI.

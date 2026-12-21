@@ -13,6 +13,41 @@ The proposed company mission, commitments, and operating culture are in
 ratification and takes effect only if Cyrus approves it through the proposed
 [ADR 0006 ratification instrument](docs/adr/0006-charter-ratification.md).
 
+## Progress
+
+Last updated: 2026-12-21. Reviewed commit: `8372845ea9bc411488a6358ff9e455bf5ee1af05`.
+
+This chart is the execution view. It is not a plan amendment, a phase exit, or
+permission to start a later milestone. Update this chart in the same pull
+request that closes a milestone or records significant end-to-end progress.
+Contract-only merges, dependency bumps, and a closed issue that did not exit a
+phase do not count. Do not mark a bar done because an issue closed. When the
+chart changes, update the required phrases in
+`DocsConsistencyChecker.CheckReadmeProgressGantt`. Run the checkpoint skill at
+`.github/skills/checkpoint/SKILL.md` before closing a milestone.
+
+Trip planning, including itineraries, reservations, travel documents, family
+trip collaboration, and trip loyalty, is owned by
+[Jamula/Travel](https://github.com/Jamula/Travel). Andreja keeps tasks and links
+only. A link is not sharing authorization. D1 remains open.
+
+```mermaid
+gantt
+    title Andreja execution chart. Not a phase exit.
+    dateFormat YYYY-MM-DD
+    axisFormat %m/%d
+
+    section Done
+    Local loop proven                         :done, loop, 2026-12-21, 1d
+
+    section Next in Andreja
+    Daily driver gaps only                    :driver, 2026-12-22, 5d
+    D1 still open before any sharing          :crit, d1, 2026-12-22, 3d
+
+    section Not this repository
+    Trip planning owned by Jamula/Travel      :milestone, travel, 2026-12-22, 0d
+```
+
 ## Why Andreja exists and core principles
 
 Andreja started as a personal system for Customer Zero (original author Cyrus
@@ -72,7 +107,7 @@ Five architectural boundaries govern the codebase:
 | [`src/Adapters/Andreja.Adapters`](src/Adapters/Andreja.Adapters) | Outer adapters for PostgreSQL/EF Core, ASP.NET Core Identity (`BootstrapTokenVerifier`, `SensitiveBuffer`), OpenAI-compatible BYOK, and OpenTelemetry. |
 | [`src/Andreja.AppHost`](src/Andreja.AppHost) | Modular monolith composition root, authenticated HTTP API, health probes, and responsive Blazor Open Loops UI. |
 | [`src/Andreja.Portability.Cli`](src/Andreja.Portability.Cli) | Local operator-only CLI for encrypted application export and dry-run/approved import (never exposed as an HTTP endpoint). |
-| [`src/Andreja.PublicSite`](src/Andreja.PublicSite) | Deterministic product-data-free static field-guide generator with local search, noindex preview, blocked publication gate, security fixture, SPDX SBOM and unsigned provenance (`local-unpublished` loopback-only mode; public publication remains gated on [issue #93](https://github.com/Jamula/Andreja/issues/93)). |
+| [`src/Andreja.PublicSite`](src/Andreja.PublicSite) | Deterministic product-data-free static field-guide generator with local search, noindex preview, blocked publication gate, security fixture, SPDX SBOM and unsigned provenance (`local-unpublished` loopback-only mode; public publication remains gated on [issue #158](https://github.com/Jamula/Andreja/issues/158); closure of [issue #93](https://github.com/Jamula/Andreja/issues/93) did not approve publication). |
 | [`src/Andreja.Docs`](src/Andreja.Docs) | Deterministic `.NET 11` documentation consistency, feedback-readiness, and architecture-diagram CLI. |
 | [`tests/`](tests) | Five `.NET` `MSTest.Sdk` suites ([`Andreja.UnitTests`](tests/Andreja.UnitTests), [`Andreja.ArchitectureTests`](tests/Andreja.ArchitectureTests), [`Andreja.PublicSiteTests`](tests/Andreja.PublicSiteTests), and [`Andreja.DocsTests`](tests/Andreja.DocsTests) in [`Andreja.slnx`](Andreja.slnx), plus separately compiled [`Andreja.PostgreSqlIntegrationTests`](tests/Andreja.PostgreSqlIntegrationTests)). |
 | [`deploy/`](deploy), [`scripts/`](scripts) | Digest-pinned Compose overrides, OpenTelemetry collector config, backup-gated migration scripts, OCI supply-chain verification, local public-site preview, and browser/offline evidence scripts. |
