@@ -520,7 +520,7 @@ evidence. A local/paper scenario cannot substitute for that evidence.
 | 10. Authorized lifecycle transitions, ownership, delivery and verification | Lifecycle and status audit; queue recovery; delivery reconciliation | Planned locally; exact transition contract remains gated by #155/#156 |
 | 11. Minimal transactional email, accessibility, suppression, retention and cost | Delivery reconciliation; bounce/complaint recovery; email accessibility; cost stop | Planned locally; live sender, recipient and provider evidence remains unauthorized |
 | 12. Thresholded aggregate metrics without identifiers or joins | Observability and aggregate metrics | Planned locally; privacy thresholds and exact-release evidence remain for #155/#158 |
-| 13. Canonical accessible help/status/DSR/consent content | No platform content test; Support lead/#93 and #158 own the reviewed help evidence | Outside this platform package; blocked until version, accessibility, ownership and stale-link evidence is supplied |
+| 13. Canonical accessible help/status/DSR/consent content | No platform content test; Support lead and open #158 own the reviewed help evidence. Closed #93 did not approve it. | Outside this platform package; blocked until version, accessibility, ownership and stale-link evidence is supplied |
 | 14. Reviewed, exercised runbooks and blocking owners for unresolved failures | Teardown/cancellation; quarantine and incident evidence | Plan only; exact-release drills and residual-failure ownership remain for #158 |
 
 Before any live exercise, Quality lead must replace this planned crosswalk with
