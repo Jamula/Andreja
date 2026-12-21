@@ -252,6 +252,43 @@ public sealed class OpenLoopsVerticalSliceTests
     }
 
     [TestMethod]
+    public async Task LocalImportPreflightsEveryItemBeforeCreatingAnyProposal()
+    {
+        var proposalStore = new CountingProposalStore();
+        var parser = new FixedImportParser(
+        [
+            new(
+                "Valid first item",
+                "Short notes",
+                null,
+                ["import"],
+                null,
+                "test-import",
+                "local:test:1"),
+            new(
+                "Invalid later item",
+                new string('\u7814', 1500),
+                null,
+                ["import"],
+                null,
+                "test-import",
+                "local:test:2"),
+        ]);
+        var application = new OpenLoopsTaskApplication(
+            new InMemoryOpenLoopsTaskStore(),
+            proposalStore,
+            new MutableTimeProvider(Now),
+            importParser: parser);
+
+        await Assert.ThrowsExactlyAsync<InvalidDataException>(() =>
+            application.ImportLocalAsync(
+                NewContext(),
+                new("batch.ics", "text/calendar", ReadOnlyMemory<byte>.Empty)));
+
+        Assert.AreEqual(0, proposalStore.CreateCalls);
+    }
+
+    [TestMethod]
     public async Task ManualTaskPreservesSupportedTagsAndMaximumNotes()
     {
         var fixture = CreateFixture();
@@ -1318,6 +1355,58 @@ public sealed class OpenLoopsVerticalSliceTests
         }
     }
 
+    [TestMethod]
+    public async Task LocalImportRejectsEmptyAndOversizedPayloadsBeforeSending()
+    {
+        using var scope = CreateTypedClient();
+        var client = scope.Client;
+        var content = new byte[] { 1, 2, 3 };
+
+        foreach (var call in new Func<Task>[]
+        {
+            () => client.ImportLocalAsync(" ", "text/plain", content),
+            () => client.ImportLocalAsync("notes.txt", " ", content),
+            () => client.ImportLocalAsync("notes.txt", "text/plain", ReadOnlyMemory<byte>.Empty),
+            () => client.ImportLocalAsync("notes.txt", "text/plain", new byte[(1024 * 1024) + 1]),
+        })
+        {
+            var exception = await Assert.ThrowsExactlyAsync<OpenLoopsApiException>(call);
+            Assert.AreEqual("invalid-import", exception.Code);
+        }
+    }
+
+    [TestMethod]
+    public async Task LocalImportSendsTheFileNameAndRetriesAfterARejectedToken()
+    {
+        var handler = new RecordingHandler();
+        using var scope = CreateTypedClient(handler);
+        var client = scope.Client;
+
+        var nestedName = Path.Combine("..", "notes.txt");
+        var imported = await client.ImportLocalAsync(nestedName, "text/plain", "hello-import"u8.ToArray());
+
+        Assert.AreEqual("Imported.", imported.Message);
+        Assert.HasCount(1, imported.Proposals);
+        Assert.AreEqual($"{OpenLoopsApi.RoutePrefix}/imports/local", handler.Requests[1].Path);
+        Assert.Contains("notes.txt", handler.Requests[1].Body!, StringComparison.Ordinal);
+        Assert.Contains("text/plain", handler.Requests[1].Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            ".." + Path.DirectorySeparatorChar,
+            handler.Requests[1].Body!,
+            StringComparison.Ordinal);
+
+        handler.FailNextImport = true;
+        var rejected = await Assert.ThrowsExactlyAsync<OpenLoopsApiException>(
+            () => client.ImportLocalAsync("notes.txt", "text/plain", "hello-import"u8.ToArray()));
+        Assert.AreEqual("import-rejected", rejected.Code);
+
+        handler.EmptyImportResponse = true;
+        var empty = await Assert.ThrowsExactlyAsync<OpenLoopsApiException>(
+            () => client.ImportLocalAsync("notes.txt", "text/plain", "hello-import"u8.ToArray()));
+        Assert.AreEqual("invalid-response", empty.Code);
+        Assert.AreEqual(OpenLoopsApi.AntiforgeryRoute, handler.Requests[^2].Path);
+    }
+
     private static Fixture CreateFixture(
         IRecurringTaskScheduler? recurrenceScheduler = null)
     {
@@ -1338,6 +1427,46 @@ public sealed class OpenLoopsVerticalSliceTests
 
     private static TenantPrincipalContext NewContext() =>
         new(TenantId.New(), AppUserId.New(), PrincipalId.New(), OpenLoopsPolicy.Purpose);
+
+    private static TypedClientScope CreateTypedClient(RecordingHandler? handler = null)
+    {
+        var context = NewContext();
+        var principal = Principal(
+            (ClaimTypes.NameIdentifier, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.TenantId, context.TenantId.Value.ToString("D")),
+            (AndrejaClaimTypes.AppUserId, context.AppUserId.Value.ToString("D")),
+            (AndrejaClaimTypes.PrincipalId, context.PrincipalId.Value.ToString("D")));
+        handler ??= new RecordingHandler();
+        var httpClient = new HttpClient(handler)
+        {
+            BaseAddress = new Uri("https://andreja.test"),
+        };
+        return new TypedClientScope(
+            httpClient,
+            new OpenLoopsApiClient(
+                httpClient,
+                new FixedAuthenticationStateProvider(principal),
+                new CircuitDelegationTokenService(
+                    new EphemeralDataProtectionProvider(),
+                    new MutableTimeProvider(Now))),
+            handler);
+    }
+
+    private sealed class TypedClientScope(
+        HttpClient httpClient,
+        OpenLoopsApiClient client,
+        RecordingHandler handler) : IDisposable
+    {
+        public OpenLoopsApiClient Client { get; } = client;
+
+        public RecordingHandler Handler { get; } = handler;
+
+        public void Dispose()
+        {
+            Client.Dispose();
+            httpClient.Dispose();
+        }
+    }
 
     private static DeterministicAssistantProvider CreateProvider(AssistantResponseStatus status) =>
         new DeterministicAssistantProvider(
@@ -1463,6 +1592,20 @@ public sealed class OpenLoopsVerticalSliceTests
                 new ProposalTransitionResult(ProposalTransitionOutcome.Conflict, null));
         }
 
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+
         public Task<ProposalConfirmationResult> ConfirmAsync(
             TenantPrincipalContext context,
             Guid proposalId,
@@ -1477,6 +1620,57 @@ public sealed class OpenLoopsVerticalSliceTests
                     ProposalTransitionOutcome.Conflict,
                     null,
                     null));
+        }
+    }
+
+    private sealed class CountingProposalStore : IProposalStore
+    {
+        public int CreateCalls { get; private set; }
+
+        public ValueTask<bool> TryCreateAsync(
+            Proposal proposal,
+            CancellationToken cancellationToken)
+        {
+            CreateCalls++;
+            return ValueTask.FromResult(true);
+        }
+
+        public ValueTask<Proposal?> GetAsync(
+            Guid tenantId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult<Proposal?>(null);
+
+        public ValueTask<ProposalTransitionResult> TryTransitionAsync(
+            ProposalTransitionRequest request,
+            CancellationToken cancellationToken) =>
+            throw new NotSupportedException();
+
+        public ValueTask PurgeTaskContentAsync(
+            Guid tenantId,
+            Guid actorId,
+            string resourceReference,
+            CancellationToken cancellationToken) =>
+            ValueTask.CompletedTask;
+
+        public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+            Guid tenantId,
+            Guid actorId,
+            Guid proposalId,
+            CancellationToken cancellationToken) =>
+            ValueTask.FromResult(false);
+    }
+
+    private sealed class FixedImportParser(
+        IReadOnlyList<LocalOpenLoopsImportItem> items)
+        : ILocalOpenLoopsImportParser
+    {
+        public ValueTask<IReadOnlyList<LocalOpenLoopsImportItem>> ParseAsync(
+            LocalOpenLoopsImportRequest request,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            return ValueTask.FromResult(items);
         }
     }
 
@@ -1529,6 +1723,10 @@ public sealed class OpenLoopsVerticalSliceTests
         public string? ErrorBody { get; init; }
 
         public string? StreamBody { get; init; }
+
+        public bool FailNextImport { get; set; }
+
+        public bool EmptyImportResponse { get; set; }
 
         public bool StallStream { get; init; }
 
@@ -1610,6 +1808,31 @@ public sealed class OpenLoopsVerticalSliceTests
                     OpenLoopsPolicy.ProposeCapability,
                     true,
                     "Review required."));
+            if (request.RequestUri.AbsolutePath.EndsWith("/imports/local", StringComparison.Ordinal))
+            {
+                if (FailNextImport)
+                {
+                    FailNextImport = false;
+                    return new HttpResponseMessage(HttpStatusCode.BadRequest)
+                    {
+                        Content = new StringContent(
+                            """{"code":"import-rejected","message":"Rejected."}""",
+                            System.Text.Encoding.UTF8,
+                            "application/json"),
+                    };
+                }
+
+                if (EmptyImportResponse)
+                {
+                    return new HttpResponseMessage(HttpStatusCode.OK)
+                    {
+                        Content = new StringContent("null", System.Text.Encoding.UTF8, "application/json"),
+                    };
+                }
+
+                return Json(HttpStatusCode.OK, new LocalImportResponse([proposal], "Imported."));
+            }
+
             return Json(HttpStatusCode.OK, new AssistantTaskResponse(proposal, "Review.", null));
         }
 

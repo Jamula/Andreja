@@ -139,4 +139,6 @@ support artifacts. See the
   cookies, or runtime secrets; [ADR 0008](docs/adr/0008-public-website-artifact-boundary.md)
   is accepted for the static artifact boundary only while public website hosting
   and publication remain gated on
-  [issue #93](https://github.com/Jamula/Andreja/issues/93).
+  [issue #158](https://github.com/Jamula/Andreja/issues/158). Closure of
+  [issue #93](https://github.com/Jamula/Andreja/issues/93) did not approve
+  publication.

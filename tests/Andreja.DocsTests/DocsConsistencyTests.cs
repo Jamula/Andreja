@@ -787,6 +787,62 @@ public sealed class DocsConsistencyTests
     }
 
     [TestMethod]
+    public void CheckReadmeProgressGanttAcceptsMarkersInsideProgressSection()
+    {
+        DocsConsistencyChecker.CheckReadmeProgressGantt(ValidProgressReadme());
+    }
+
+    [TestMethod]
+    public void CheckReadmeProgressGanttRejectsMissingMarker()
+    {
+        var readme = ValidProgressReadme().Replace(
+            "Local loop proven",
+            "Local loop claimed",
+            StringComparison.Ordinal);
+        var error = Assert.ThrowsExactly<InvalidDataException>(() =>
+            DocsConsistencyChecker.CheckReadmeProgressGantt(readme));
+        Assert.Contains("Missing: Local loop proven", error.Message, StringComparison.Ordinal);
+    }
+
+    [TestMethod]
+    public void CheckReadmeProgressGanttRejectsScatteredMarkersWithoutSectionGantt()
+    {
+        var scattered = ValidProgressReadme()
+            .Replace("## Progress", "Progress notes", StringComparison.Ordinal)
+            .Replace("```mermaid", "mermaid words", StringComparison.Ordinal);
+        var missingSection = Assert.ThrowsExactly<InvalidDataException>(() =>
+            DocsConsistencyChecker.CheckReadmeProgressGantt(scattered));
+        Assert.Contains("## Progress section is missing", missingSection.Message, StringComparison.Ordinal);
+
+        var proseChart = ValidProgressReadme().Replace("```mermaid", "mermaid words", StringComparison.Ordinal);
+        var missingFence = Assert.ThrowsExactly<InvalidDataException>(() =>
+            DocsConsistencyChecker.CheckReadmeProgressGantt(proseChart));
+        Assert.Contains("fenced mermaid gantt block", missingFence.Message, StringComparison.Ordinal);
+    }
+
+    private static string ValidProgressReadme()
+    {
+        var readme = "Markers outside the Progress section must not satisfy the gate.\n## Progress\n";
+        foreach (var marker in DocsConsistencyChecker.ReadmeProgressGanttMarkers)
+        {
+            if (marker is "## Progress" or "```mermaid" or "gantt")
+            {
+                continue;
+            }
+
+            readme += marker + "\n";
+        }
+
+        return readme +
+            "```mermaid\n" +
+            "gantt\n" +
+            "    title Andreja execution chart\n" +
+            "```\n" +
+            "## Next\n" +
+            "A later section does not count.\n";
+    }
+
+    [TestMethod]
     public void CliCheckConsistencyCurrentRepositoryExitsZeroAndPrintsAllChecks()
     {
         using var stdout = new StringWriter();

@@ -25,11 +25,67 @@ public sealed record AssistantProviderCapabilities(
     string Model,
     AssistantCapability Capabilities);
 
+public enum AssistantRequestMode
+{
+    Completion,
+    Streaming,
+}
+
+public enum AssistantSessionLifecycleEvent
+{
+    Created,
+    RequestStarted,
+    RequestCompleted,
+    RequestFailed,
+    RequestCancelled,
+    RequestReplayed,
+    Cancelled,
+    Disposed,
+}
+
 public sealed record AssistantExecutionContext(
     Guid TenantId,
     Guid AppUserId,
     Guid PrincipalId,
     string Purpose);
+
+public sealed record AssistantSessionAuditEntry(
+    Guid AuditId,
+    Guid SessionId,
+    AssistantExecutionContext Context,
+    Guid? RequestId,
+    AssistantSessionLifecycleEvent Event,
+    AssistantRequestMode? RequestMode,
+    AssistantResponseStatus? Status,
+    long? InputUnits,
+    long? OutputUnits,
+    int? ToolCount,
+    DateTimeOffset OccurredAt);
+
+public interface IAssistantSessionAuditSink
+{
+    ValueTask<IAssistantSessionAuditReservation> ReserveAsync(
+        int entryCount,
+        CancellationToken cancellationToken);
+
+    ValueTask AppendAsync(
+        AssistantSessionAuditEntry entry,
+        CancellationToken cancellationToken);
+
+    ValueTask<IReadOnlyList<AssistantSessionAuditEntry>> DrainAsync(
+        Guid tenantId,
+        Guid appUserId,
+        Guid principalId,
+        int maximumEntries,
+        CancellationToken cancellationToken);
+}
+
+public interface IAssistantSessionAuditReservation : IAsyncDisposable
+{
+    ValueTask AppendAsync(
+        AssistantSessionAuditEntry entry,
+        CancellationToken cancellationToken);
+}
 
 public sealed record AssistantSessionRequest(
     Guid SessionId,

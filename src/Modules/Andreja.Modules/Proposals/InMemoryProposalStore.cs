@@ -8,7 +8,7 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
 {
     private readonly object gate = new();
     private readonly Dictionary<Guid, Proposal> proposals = [];
-    private readonly Dictionary<(Guid ProposalId, string Key), TransitionReceipt> receipts = [];
+    private readonly Dictionary<(Guid TenantId, Guid ActorId, string Key), TransitionReceipt> receipts = [];
     private readonly HashSet<Guid> auditEntryIds = [];
     private readonly List<ProposalAuditEntry> auditEntries = [];
 
@@ -45,7 +45,12 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         lock (gate)
         {
             proposals.TryGetValue(proposalId, out var proposal);
-            return ValueTask.FromResult(proposal?.TenantId == tenantId ? proposal : null);
+            return ValueTask.FromResult(
+                proposal is not null
+                && proposal.TenantId == tenantId
+                && !ProposalRedaction.IsRedacted(proposal)
+                    ? proposal
+                    : null);
         }
     }
 
@@ -64,7 +69,10 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
                     null));
             }
 
-            var receiptKey = (request.ProposalId, request.IdempotencyKey);
+            var receiptKey = (
+                request.TenantId,
+                request.ActorId,
+                request.IdempotencyKey);
             if (receipts.TryGetValue(receiptKey, out var receipt))
             {
                 var exactRetry = IsSameIntent(receipt.Request, request);
@@ -73,7 +81,7 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
                     return ValueTask.FromResult(
                         new ProposalTransitionResult(
                             ProposalTransitionOutcome.Conflict,
-                            receipt.Result.Proposal));
+                            null));
                 }
 
                 return ValueTask.FromResult(
@@ -141,6 +149,101 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         }
     }
 
+    public ValueTask PurgeTaskContentAsync(
+        Guid tenantId,
+        Guid actorId,
+        string resourceReference,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        ArgumentException.ThrowIfNullOrWhiteSpace(resourceReference);
+        lock (gate)
+        {
+            var matchingProposals = proposals.Values
+                .Where(proposal =>
+                    proposal.TenantId == tenantId
+                    && proposal.ActorId == actorId
+                    && proposal.State == ProposalState.Confirmed
+                    && string.Equals(
+                        proposal.Operation.Operation,
+                        "open-loops.create-task",
+                        StringComparison.Ordinal)
+                    && string.Equals(
+                        proposal.Operation.ResourceReference,
+                        resourceReference,
+                        StringComparison.Ordinal))
+                .ToArray();
+            var proposalIds = matchingProposals
+                .Select(proposal => proposal.ProposalId)
+                .ToHashSet();
+            var redacted = matchingProposals.ToDictionary(
+                proposal => proposal.ProposalId,
+                ProposalRedaction.Apply);
+            foreach (var proposal in redacted)
+            {
+                proposals[proposal.Key] = proposal.Value;
+            }
+
+            var matchingReceipts = receipts
+                .Where(pair => proposalIds.Contains(pair.Value.Result.Proposal?.ProposalId
+                    ?? pair.Value.Request.ProposalId))
+                .ToArray();
+            foreach (var receipt in matchingReceipts)
+            {
+                var result = receipt.Value.Result;
+                if (result.Proposal is not null
+                    && redacted.TryGetValue(result.Proposal.ProposalId, out var replacement))
+                {
+                    receipts[receipt.Key] = receipt.Value with
+                    {
+                        Result = result with { Proposal = replacement },
+                    };
+                }
+            }
+        }
+
+        return ValueTask.CompletedTask;
+    }
+
+    public ValueTask<bool> PurgeUnconfirmedManualProposalAsync(
+        Guid tenantId,
+        Guid actorId,
+        Guid proposalId,
+        CancellationToken cancellationToken)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        lock (gate)
+        {
+            if (!proposals.TryGetValue(proposalId, out var proposal)
+                || proposal.TenantId != tenantId
+                || proposal.ActorId != actorId
+                || proposal.State == ProposalState.Confirmed
+                || !string.Equals(
+                    proposal.Source.Kind,
+                    "manual-skill",
+                    StringComparison.Ordinal)
+                || ProposalRedaction.IsRedacted(proposal))
+            {
+                return ValueTask.FromResult(false);
+            }
+
+            var redacted = ProposalRedaction.CancelAndApply(proposal);
+            proposals[proposalId] = redacted;
+            foreach (var receipt in receipts
+                         .Where(pair => pair.Value.Request.ProposalId == proposalId)
+                         .ToArray())
+            {
+                var result = receipt.Value.Result;
+                receipts[receipt.Key] = receipt.Value with
+                {
+                    Result = result with { Proposal = redacted },
+                };
+            }
+
+            return ValueTask.FromResult(true);
+        }
+    }
+
     public ValueTask AppendAsync(
         ProposalAuditEntry entry,
         CancellationToken cancellationToken)
@@ -185,7 +288,8 @@ public sealed class InMemoryProposalStore : IProposalStore, IProposalAuditSink
         ProposalTransitionRequest request,
         ProposalTransitionResult result)
     {
-        receipts[(request.ProposalId, request.IdempotencyKey)] = new(request, result);
+        receipts[(request.TenantId, request.ActorId, request.IdempotencyKey)] =
+            new(request, result);
         return result;
     }
 

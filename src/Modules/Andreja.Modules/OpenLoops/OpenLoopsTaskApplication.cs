@@ -1,4 +1,5 @@
 using Andreja.Modules.Identity;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Observability;
 using Andreja.Platform.Contracts.OpenLoops;
 using Andreja.Platform.Contracts.Proposals;
@@ -16,6 +17,8 @@ public sealed class OpenLoopsTaskApplication(
     ILocalOpenLoopsImportParser? importParser = null,
     IRecurringTaskScheduler? recurrenceScheduler = null)
 {
+    internal const int MaximumProposalCanonicalLength = 8192;
+
     private readonly IControlPlaneTelemetry telemetry =
         telemetry ?? NullControlPlaneTelemetry.Instance;
     private const long CanonicalTimestampResolutionTicks = TimeSpan.TicksPerMicrosecond;
@@ -38,6 +41,24 @@ public sealed class OpenLoopsTaskApplication(
             cancellationToken).ConfigureAwait(false);
     }
 
+    public async Task<Proposal> ProposeManualSkillAsync(
+        TenantPrincipalContext context,
+        ProposedTaskInput input,
+        string skillId,
+        string sourceReference,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(skillId);
+        ArgumentException.ThrowIfNullOrWhiteSpace(sourceReference);
+        var normalizedSkillId = skillId.Trim();
+        return await ProposeWithSourceAsync(
+            context,
+            input,
+            $"{normalizedSkillId}:{Guid.CreateVersion7():D}",
+            "manual-skill",
+            cancellationToken).ConfigureAwait(false);
+    }
+
     public async Task<IReadOnlyList<Proposal>> ImportLocalAsync(
         TenantPrincipalContext context,
         LocalOpenLoopsImportRequest request,
@@ -53,21 +74,41 @@ public sealed class OpenLoopsTaskApplication(
         var items = await importParser.ParseAsync(
             request,
             cancellationToken).ConfigureAwait(false);
-        var proposals = new List<Proposal>(items.Count);
-        foreach (var item in items)
+        var prepared = new List<Proposal>(items.Count);
+        try
         {
-            proposals.Add(await ProposeWithSourceAsync(
-                context,
-                new(
-                    item.Title,
-                    item.Details,
-                    item.DueAt,
-                    item.Tags,
-                    item.RecurrenceRule),
-                item.SourceReference,
-                item.SourceKind,
-                cancellationToken,
-                item.Recurrence).ConfigureAwait(false));
+            foreach (var item in items)
+            {
+                prepared.Add(BuildProposal(
+                    context,
+                    new(
+                        item.Title,
+                        item.Details,
+                        item.DueAt,
+                        item.Tags,
+                        item.RecurrenceRule),
+                    item.SourceReference,
+                    item.SourceKind,
+                    cancellationToken,
+                    item.Recurrence));
+            }
+        }
+        catch (ArgumentException exception)
+        {
+            throw new InvalidDataException(
+                "The local import contains an item that cannot be persisted.",
+                exception);
+        }
+
+        var proposals = new List<Proposal>(prepared.Count);
+        foreach (var proposal in prepared)
+        {
+            using var span = telemetry.StartOperation(
+                "andreja.proposal.create",
+                "open_loops");
+            proposals.Add(await PersistProposalAsync(
+                proposal,
+                cancellationToken).ConfigureAwait(false));
         }
 
         return proposals;
@@ -81,11 +122,31 @@ public sealed class OpenLoopsTaskApplication(
         CancellationToken cancellationToken,
         RecurringTaskSchedule? recurrence = null)
     {
+        using var span = telemetry.StartOperation("andreja.proposal.create", "open_loops");
+        var proposal = BuildProposal(
+            context,
+            input,
+            sourceReference,
+            sourceKind,
+            cancellationToken,
+            recurrence);
+        return await PersistProposalAsync(
+            proposal,
+            cancellationToken).ConfigureAwait(false);
+    }
+
+    private Proposal BuildProposal(
+        TenantPrincipalContext context,
+        ProposedTaskInput input,
+        string sourceReference,
+        string sourceKind,
+        CancellationToken cancellationToken,
+        RecurringTaskSchedule? recurrence = null)
+    {
         OpenLoopsPolicy.Require(context);
         ArgumentNullException.ThrowIfNull(input);
         ArgumentException.ThrowIfNullOrWhiteSpace(sourceReference);
 
-        using var span = telemetry.StartOperation("andreja.proposal.create", "open_loops");
         var now = CanonicalizeTimestamp(timeProvider.GetUtcNow());
         DateTimeOffset? dueAt = input.DueAt is DateTimeOffset suppliedDueAt
             ? CanonicalizeTimestamp(suppliedDueAt)
@@ -124,7 +185,14 @@ public sealed class OpenLoopsTaskApplication(
             task.RecurrenceRule,
             task.Recurrence);
         var canonical = JsonSerializer.Serialize(payload, CanonicalJson);
-        var proposal = new Proposal(
+        if (canonical.Length > MaximumProposalCanonicalLength)
+        {
+            throw new ArgumentException(
+                "The canonical proposal payload exceeds the supported persistence limit.",
+                nameof(input));
+        }
+
+        return new Proposal(
             Guid.CreateVersion7(),
             1,
             context.TenantId.Value,
@@ -140,11 +208,16 @@ public sealed class OpenLoopsTaskApplication(
             now,
             now.AddMinutes(10),
             ProposalState.Pending);
+    }
 
+    private async Task<Proposal> PersistProposalAsync(
+        Proposal proposal,
+        CancellationToken cancellationToken)
+    {
         if (!await proposalStore.TryCreateAsync(proposal, cancellationToken).ConfigureAwait(false))
         {
             telemetry.RecordProposalEvent("proposal_create_failed", "conflict");
-            throw new InvalidOperationException("The proposal could not be created.");
+            throw new ProposalPersistenceException("The proposal could not be created.");
         }
 
         telemetry.RecordProposalEvent("proposal_created", "pending");
@@ -204,6 +277,13 @@ public sealed class OpenLoopsTaskApplication(
                 ProposalTransitionOutcome.Applied
                 or ProposalTransitionOutcome.IdempotentReplay)
             || transition.Proposal is null)
+        {
+            RecordConfirmationTelemetry(transition.Outcome);
+            return new(transition.Outcome, null, transition.Proposal);
+        }
+
+        if (transition.Outcome == ProposalTransitionOutcome.IdempotentReplay
+            && ProposalRedaction.IsRedacted(transition.Proposal))
         {
             RecordConfirmationTelemetry(transition.Outcome);
             return new(transition.Outcome, null, transition.Proposal);
@@ -482,7 +562,7 @@ public sealed class OpenLoopsTaskApplication(
             cancellationToken);
     }
 
-    public Task<TaskMutationResult> DeleteAsync(
+    public async Task<TaskMutationResult> DeleteAsync(
         TenantPrincipalContext context,
         Guid taskId,
         long expectedVersion,
@@ -491,13 +571,37 @@ public sealed class OpenLoopsTaskApplication(
     {
         OpenLoopsPolicy.Require(context);
         ValidateIdempotencyKey(idempotencyKey);
-        return taskStore.DeleteAsync(
+        var result = await taskStore.DeleteAsync(
             context,
             taskId,
             expectedVersion,
             idempotencyKey,
             timeProvider.GetUtcNow(),
-            cancellationToken);
+            cancellationToken).ConfigureAwait(false);
+        if (result.Outcome is TaskMutationOutcome.Applied
+            or TaskMutationOutcome.IdempotentReplay)
+        {
+            await proposalStore.PurgeTaskContentAsync(
+                context.TenantId.Value,
+                context.PrincipalId.Value,
+                $"tasks/{taskId:D}",
+                CancellationToken.None).ConfigureAwait(false);
+        }
+
+        return result;
+    }
+
+    public async Task<bool> DeleteManualProposalAsync(
+        TenantPrincipalContext context,
+        Guid proposalId,
+        CancellationToken cancellationToken = default)
+    {
+        OpenLoopsPolicy.Require(context);
+        return await proposalStore.PurgeUnconfirmedManualProposalAsync(
+            context.TenantId.Value,
+            context.PrincipalId.Value,
+            proposalId,
+            cancellationToken).ConfigureAwait(false);
     }
 
     public async Task<TaskExport> ExportAsync(

@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Andreja.Api.Contracts.OpenLoops;
@@ -146,6 +147,13 @@ public sealed record TaskProposalDto(
     DateTimeOffset ExpiresAt,
     ProposalPolicyDto Policy);
 
+public sealed record ManualSkillProposalRequest(
+    IReadOnlyDictionary<string, JsonElement> Arguments);
+
+public sealed record ManualSkillProposalResponse(
+    TaskProposalDto Proposal,
+    JsonElement Review);
+
 public sealed record AssistantTaskResponse(
     TaskProposalDto? Proposal,
     string? Message,
@@ -167,6 +175,24 @@ public sealed record AssistantProviderDto(
     string Selection,
     bool Ready,
     string Disclosure);
+
+public sealed record AssistantAuditDrainRequest
+{
+    [Range(1, 1000)]
+    public int MaximumEntries { get; init; } = 1000;
+}
+
+public sealed record AssistantAuditEntryDto(
+    Guid AuditId,
+    Guid SessionId,
+    Guid? RequestId,
+    string Event,
+    string? RequestMode,
+    string? Status,
+    long? InputUnits,
+    long? OutputUnits,
+    int? ToolCount,
+    DateTimeOffset OccurredAt);
 
 public sealed record ProposalOutcomeDto(
     string Outcome,

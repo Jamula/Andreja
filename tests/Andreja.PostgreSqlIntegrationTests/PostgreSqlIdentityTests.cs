@@ -3,6 +3,7 @@ using Andreja.Adapters.Identity.AspNetCore;
 using Andreja.Adapters.OpenLoops;
 using Andreja.Modules.Identity;
 using Andreja.Modules.OpenLoops;
+using Andreja.Modules.Proposals;
 using Andreja.Platform.Contracts.Proposals;
 using Andreja.Platform.Contracts.OpenLoops;
 using Microsoft.AspNetCore.DataProtection;
@@ -13,10 +14,12 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Options;
 using Microsoft.AspNetCore.WebUtilities;
 using Npgsql;
 using System.Buffers.Binary;
+using System.Data.Common;
 using System.Formats.Cbor;
 using System.Security.Cryptography;
 using System.Text;
@@ -1229,6 +1232,36 @@ public sealed class PostgreSqlIdentityTests
                 proposal.Operation.CanonicalPayload,
                 persisted.Operation.CanonicalPayload);
             Assert.AreEqual(proposal.Operation.PayloadDigest, persisted.Operation.PayloadDigest);
+            var discarded = await application.ProposeManualSkillAsync(
+                context,
+                new("Discard pending manual item", "Sensitive pending notes.", null),
+                "finance-administration",
+                "manual-pending-item");
+            Assert.IsTrue(await application.DeleteManualProposalAsync(
+                context,
+                discarded.ProposalId));
+            Assert.IsNull(await application.GetProposalAsync(
+                context,
+                discarded.ProposalId));
+            var staleDiscardConfirmation = await application.ConfirmAsync(
+                context,
+                discarded.ProposalId,
+                discarded.Version,
+                "confirm-discarded-manual-pg");
+            Assert.AreEqual(
+                ProposalTransitionOutcome.Conflict,
+                staleDiscardConfirmation.Outcome);
+            Assert.AreEqual(
+                ProposalState.Cancelled,
+                staleDiscardConfirmation.Proposal?.State);
+            Assert.AreEqual(
+                discarded.Version + 1,
+                staleDiscardConfirmation.Proposal?.Version);
+            Assert.IsTrue(ProposalRedaction.IsRedacted(
+                staleDiscardConfirmation.Proposal
+                ?? throw new InvalidOperationException(
+                    "Expected a cancelled proposal tombstone.")));
+            Assert.IsNull(staleDiscardConfirmation.Task);
             applied = await application.ConfirmAsync(
                 context,
                 proposal.ProposalId,
@@ -1258,6 +1291,220 @@ public sealed class PostgreSqlIdentityTests
         Assert.AreEqual(0, persistedTask.CreatedAt.Ticks % TimeSpan.TicksPerMicrosecond);
         Assert.AreEqual(TimeSpan.Zero, persistedTask.DueAt?.Offset);
         Assert.AreEqual(0, persistedTask.DueAt?.Ticks % TimeSpan.TicksPerMicrosecond);
+
+        var deleted = await restarted.DeleteAsync(
+            context,
+            persistedTask.Id,
+            persistedTask.Version,
+            "precision-delete");
+        Assert.AreEqual(TaskMutationOutcome.Applied, deleted.Outcome);
+        Assert.IsNull(await restarted.GetProposalAsync(context, proposal.ProposalId));
+        var deletionReplay = await restarted.ConfirmAsync(
+            context,
+            proposal.ProposalId,
+            proposal.Version,
+            "precision-confirmation");
+        Assert.AreEqual(
+            ProposalTransitionOutcome.IdempotentReplay,
+            deletionReplay.Outcome);
+        Assert.IsNull(deletionReplay.Task);
+        if (deletionReplay.Proposal is not { } deletionTombstone)
+        {
+            Assert.Fail("Expected a redacted proposal tombstone.");
+            return;
+        }
+        Assert.IsTrue(ProposalRedaction.IsRedacted(deletionTombstone));
+        var conflictingKeyReuse = await restarted.ConfirmAsync(
+            context,
+            Guid.CreateVersion7(),
+            1,
+            "precision-confirmation");
+        Assert.AreEqual(
+            ProposalTransitionOutcome.Conflict,
+            conflictingKeyReuse.Outcome);
+        Assert.IsNull(conflictingKeyReuse.Task);
+        Assert.IsNull(conflictingKeyReuse.Proposal);
+    }
+
+    [TestMethod]
+    public async Task ProposalCreationTranslatesDatabaseFailuresAndPreservesDuplicateConflict()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-CREATE-FAILURE");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+        foreach (var checkpoint in new[]
+                 {
+                     ProposalCreationCheckpoint.BeforeActorBindingRead,
+                     ProposalCreationCheckpoint.BeforeWrite,
+                 })
+        {
+            await using var failingServices = CreateProposalServiceProvider(
+                creationFaultInjector: new ThrowDbAtCreationCheckpoint(checkpoint));
+            await using var scope = failingServices.CreateAsyncScope();
+            scope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+
+            await Assert.ThrowsExactlyAsync<ProposalPersistenceException>(() =>
+                application.ProposeAsync(
+                    context,
+                    new($"Failure at {checkpoint}", "Synthetic failure.", null),
+                    $"assistant:{checkpoint}"));
+        }
+
+        await using var normalServices = CreateProposalServiceProvider();
+        await using var normalScope = normalServices.CreateAsyncScope();
+        normalScope.ServiceProvider
+            .GetRequiredService<ScopedTenantPrincipalContext>()
+            .Set(context);
+        var normalApplication =
+            normalScope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+        var proposal = await normalApplication.ProposeAsync(
+            context,
+            new("Duplicate proposal", null, null),
+            "assistant:duplicate-proposal");
+        var store = normalScope.ServiceProvider.GetRequiredService<IProposalStore>();
+
+        Assert.IsFalse(await store.TryCreateAsync(proposal, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task TaskDeletionAndProposalRedactionCommitAtomically()
+    {
+        var identity = await SeedTenantAsync("PROPOSAL-DELETE-ATOMIC");
+        var context = identity.Context with { Purpose = OpenLoopsPolicy.Purpose };
+
+        async Task<(
+            Proposal Proposal,
+            OpenLoopTask Task,
+            string ConfirmationKey,
+            Guid LegacyProposalId)>
+            CreateConfirmedAsync(string label)
+        {
+            await using var services = CreateProposalServiceProvider();
+            await using var scope = services.CreateAsyncScope();
+            scope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            var application =
+                scope.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var proposal = await application.ProposeAsync(
+                context,
+                new(label, "Sensitive notes.", null),
+                $"assistant:{label}");
+            var confirmationKey = $"confirm-{label}";
+            var confirmed = await application.ConfirmAsync(
+                context,
+                proposal.ProposalId,
+                proposal.Version,
+                confirmationKey);
+            var task = Assert.IsInstanceOfType<OpenLoopTask>(confirmed.Task);
+            var legacyId = Guid.CreateVersion7();
+            var legacyCanonical = """{"title":"Migrated proposal"}""";
+            var legacy = ProposalRecord.FromDomain(
+                new Proposal(
+                    legacyId,
+                    1,
+                    context.TenantId.Value,
+                    context.PrincipalId.Value,
+                    OpenLoopsPolicy.Purpose,
+                    new("assistant", $"assistant:legacy:{label}", context.PrincipalId.Value),
+                    new(
+                        "create-task",
+                        $"open-loop-task:{label}",
+                        legacyCanonical,
+                        Convert.ToHexString(
+                            SHA256.HashData(Encoding.UTF8.GetBytes(legacyCanonical)))),
+                    new("{}", legacyCanonical),
+                    DateTimeOffset.UtcNow,
+                    DateTimeOffset.UtcNow.AddMinutes(10),
+                    ProposalState.Pending),
+                context.AppUserId);
+            legacy.Confirm(task.Id);
+            var database =
+                scope.ServiceProvider.GetRequiredService<AndrejaIdentityDbContext>();
+            database.Proposals.Add(legacy);
+            await database.SaveChangesAsync();
+            return (proposal, task, confirmationKey, legacyId);
+        }
+
+        var beforeCommit = await CreateConfirmedAsync("before-commit");
+        var afterCommit = await CreateConfirmedAsync("after-commit");
+        foreach (var (target, checkpoint) in new[]
+                 {
+                     (beforeCommit, OpenLoopsTaskDeletionCheckpoint.BeforeCommit),
+                     (afterCommit, OpenLoopsTaskDeletionCheckpoint.AfterCommit),
+                 })
+        {
+            await using var failingServices = CreateProposalServiceProvider(
+                deletionFaultInjector: new ThrowAtDeletionCheckpoint(checkpoint));
+            await using var failingScope = failingServices.CreateAsyncScope();
+            failingScope.ServiceProvider
+                .GetRequiredService<ScopedTenantPrincipalContext>()
+                .Set(context);
+            await Assert.ThrowsExactlyAsync<SimulatedProcessCrashException>(() =>
+                failingScope.ServiceProvider
+                    .GetRequiredService<OpenLoopsTaskApplication>()
+                    .DeleteAsync(
+                        context,
+                        target.Task.Id,
+                        target.Task.Version,
+                        $"delete-{target.Task.Id:D}"));
+
+            await using var verification = CreateScope(context);
+            var verificationApplication =
+                verification.ServiceProvider.GetRequiredService<OpenLoopsTaskApplication>();
+            var persisted = await verificationApplication.GetProposalAsync(
+                context,
+                target.Proposal.ProposalId);
+            var persistedLegacy = await verification.ServiceProvider
+                .GetRequiredService<AndrejaIdentityDbContext>()
+                .Proposals
+                .SingleAsync(candidate => candidate.Id == target.LegacyProposalId);
+            if (checkpoint == OpenLoopsTaskDeletionCheckpoint.BeforeCommit)
+            {
+                Assert.IsNotNull(persisted);
+                Assert.IsFalse(ProposalRedaction.IsRedacted(persisted));
+                Assert.AreEqual(target.Task.Id, persistedLegacy.ActiveTaskId);
+                Assert.AreEqual(
+                    """{"title":"Migrated proposal"}""",
+                    persistedLegacy.CanonicalPayload);
+                Assert.IsFalse(
+                    ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
+                Assert.Contains(
+                    target.Task.Id,
+                    (await verificationApplication.ListAsync(context))
+                    .Select(task => task.Id));
+            }
+            else
+            {
+                Assert.IsNull(persisted);
+                Assert.IsNull(persistedLegacy.ActiveTaskId);
+                Assert.AreEqual(
+                    """{"title":"Migrated proposal"}""",
+                    persistedLegacy.CanonicalPayload);
+                Assert.IsFalse(
+                    ProposalRedaction.IsRedacted(persistedLegacy.ToDomain()));
+                Assert.DoesNotContain(
+                    target.Task.Id,
+                    (await verificationApplication.ListAsync(context))
+                    .Select(task => task.Id));
+                var replay = await verificationApplication.ConfirmAsync(
+                    context,
+                    target.Proposal.ProposalId,
+                    target.Proposal.Version,
+                    target.ConfirmationKey);
+                Assert.AreEqual(
+                    ProposalTransitionOutcome.IdempotentReplay,
+                    replay.Outcome);
+                Assert.IsNull(replay.Task);
+                Assert.IsTrue(ProposalRedaction.IsRedacted(
+                    replay.Proposal
+                    ?? throw new InvalidOperationException(
+                        "Expected a redacted proposal tombstone.")));
+            }
+        }
     }
 
     [TestMethod]
@@ -2099,7 +2346,9 @@ public sealed class PostgreSqlIdentityTests
 
     private ServiceProvider CreateProposalServiceProvider(
         IProposalConfirmationFaultInjector? faultInjector = null,
-        TimeProvider? timeProvider = null)
+        TimeProvider? timeProvider = null,
+        IProposalCreationFaultInjector? creationFaultInjector = null,
+        IOpenLoopsTaskDeletionFaultInjector? deletionFaultInjector = null)
     {
         var collection = new ServiceCollection();
         collection.AddLogging();
@@ -2109,12 +2358,20 @@ public sealed class PostgreSqlIdentityTests
         collection.AddAndrejaOpenLoopsPostgreSql();
         collection.AddSingleton<IRecurringTaskScheduler, IcalRecurringTaskScheduler>();
         collection.AddScoped<OpenLoopsTaskApplication>();
-        if (faultInjector is not null)
+        if (faultInjector is not null || creationFaultInjector is not null)
         {
             collection.AddScoped<PostgreSqlProposalStore>(provider => new(
                 provider.GetRequiredService<AndrejaIdentityDbContext>(),
                 provider.GetRequiredService<ITenantPrincipalContextAccessor>(),
-                faultInjector));
+                faultInjector,
+                creationFaultInjector));
+        }
+        if (deletionFaultInjector is not null)
+        {
+            collection.Replace(ServiceDescriptor.Scoped<IOpenLoopsTaskStore>(provider => new PostgreSqlOpenLoopsTaskStore(
+                provider.GetRequiredService<AndrejaIdentityDbContext>(),
+                provider.GetRequiredService<ITenantPrincipalContextAccessor>(),
+                deletionFaultInjector)));
         }
 
         return collection.BuildServiceProvider(
@@ -2137,6 +2394,43 @@ public sealed class PostgreSqlIdentityTests
     {
         public ValueTask OnCheckpointAsync(
             ProposalConfirmationCheckpoint checkpoint,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkpoint == target)
+            {
+                throw new SimulatedProcessCrashException();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class ThrowDbAtCreationCheckpoint(ProposalCreationCheckpoint target)
+        : IProposalCreationFaultInjector
+    {
+        public ValueTask OnCheckpointAsync(
+            ProposalCreationCheckpoint checkpoint,
+            CancellationToken cancellationToken)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            if (checkpoint == target)
+            {
+                throw new SimulatedDbException();
+            }
+
+            return ValueTask.CompletedTask;
+        }
+    }
+
+    private sealed class SimulatedDbException : DbException;
+
+    private sealed class ThrowAtDeletionCheckpoint(
+        OpenLoopsTaskDeletionCheckpoint target)
+        : IOpenLoopsTaskDeletionFaultInjector
+    {
+        public ValueTask OnCheckpointAsync(
+            OpenLoopsTaskDeletionCheckpoint checkpoint,
             CancellationToken cancellationToken)
         {
             cancellationToken.ThrowIfCancellationRequested();
