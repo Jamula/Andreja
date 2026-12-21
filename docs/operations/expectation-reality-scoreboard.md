@@ -2,7 +2,7 @@
 
 - **Status:** Proposed status record. Not a plan amendment, not an acceptance
   record, and not a phase exit.
-- **Reviewed commit:** `175b17b74bdb4a92936ab09ba4efffef81cb0f9c`
+- **Reviewed commit:** `b92232616b9da4781ed1c1f24315df47d6e1bc`
 - **Reviewed at:** 2026-12-21
 - **Issue:** [#372](https://github.com/Jamula/Andreja/issues/372)
 
@@ -12,14 +12,16 @@ Phase 0 envelope. That remains an ADR 0000 re-ratification, not a status note.
 Proposed ADRs, including ADR 0006, ADR 0007, ADR 0011, and ADR 0012, are not
 accepted here.
 
-An earlier draft named `71470cfcdffcc489ee89a76b6b7f6ed88a47346b`. `main` then
-merged only the OpenTelemetry exporter bump in
-[#384](https://github.com/Jamula/Andreja/pull/384). This refresh names that new
+An earlier draft named `71470cfcdffcc489ee89a76b6b7f6ed88a47346b`, then
+`175b17b74bdb4a92936ab09ba4efffef81cb0f9c`. `main` has since merged only
+package bumps: the OpenTelemetry exporter bump in
+[#384](https://github.com/Jamula/Andreja/pull/384) and the MimeKit bump in
+[#382](https://github.com/Jamula/Andreja/pull/382). This refresh names the new
 base. Exit-checklist, plan, and README bytes did not change between those
 commits. Fail review if the reviewed commit above is not the pull-request
 base. Refresh this scoreboard in the same pull request that changes an exit
-row, a milestone owner, or a current architecture claim. A closed issue, a merged pull request,
-or a green test run does not pass a gate.
+row, a milestone owner, or a current architecture claim. A closed issue, a
+merged pull request, or a green test run does not pass a gate.
 
 The README progress chart merged in
 [#388](https://github.com/Jamula/Andreja/pull/388) is a separate execution view.
@@ -53,12 +55,13 @@ loop, so this note does not call the loop re-proved.
 It is a tracker, not exit evidence. Open dependency pull requests
 [#328](https://github.com/Jamula/Andreja/pull/328),
 [#329](https://github.com/Jamula/Andreja/pull/329),
-[#330](https://github.com/Jamula/Andreja/pull/330),
-[#382](https://github.com/Jamula/Andreja/pull/382), and
+[#330](https://github.com/Jamula/Andreja/pull/330), and
 [#383](https://github.com/Jamula/Andreja/pull/383) are not product progress.
-[#384](https://github.com/Jamula/Andreja/pull/384) merged on the reviewed commit
-as an OpenTelemetry exporter package bump. That bump does not change an exit
-row and is not product progress.
+[#382](https://github.com/Jamula/Andreja/pull/382) merged on the reviewed commit
+as a MimeKit package bump.
+[#384](https://github.com/Jamula/Andreja/pull/384) merged earlier as an
+OpenTelemetry exporter package bump. Neither bump changes an exit row, and
+neither is product progress.
 [#331](https://github.com/Jamula/Andreja/pull/331) and
 [#332](https://github.com/Jamula/Andreja/pull/332) are closed. Reconciliation
 before a release candidate stays with
