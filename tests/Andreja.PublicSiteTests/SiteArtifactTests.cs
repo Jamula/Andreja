@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Andreja.PublicSite;
@@ -316,6 +317,61 @@ public sealed class SiteArtifactTests
             Assert.IsFalse(text.Contains("src=\"http", StringComparison.OrdinalIgnoreCase), html);
             Assert.IsFalse(text.Contains("href=\"http", StringComparison.OrdinalIgnoreCase), html);
         }
+    }
+
+    [TestMethod]
+    public void CommandLineCoversUsageVerificationAndRejectedBuild()
+    {
+        var usage = RunCli();
+        Assert.AreEqual(2, usage.ExitCode);
+        StringAssert.Contains(usage.Error, "Usage:");
+
+        var missing = RunCli("verify", Path.Join(scratch, "missing"));
+        Assert.AreEqual(1, missing.ExitCode);
+        StringAssert.Contains(missing.Error, "Site rejected:");
+
+        var badDate = RunCli("build", source, config, Path.Join(scratch, "cli-bad"), "not-a-date");
+        Assert.AreEqual(1, badDate.ExitCode);
+        StringAssert.Contains(badDate.Error, "Site rejected:");
+
+        var cliOutput = Path.Join(scratch, "cli-site");
+        var built = RunCli("build", source, config, cliOutput, "2026-12-06");
+        Assert.AreEqual(0, built.ExitCode, built.Error);
+        StringAssert.Contains(built.Output, "Unpublished local artifact built");
+
+        var clockDated = RunCli("build", source, config, Path.Join(scratch, "cli-now"));
+        Assert.AreEqual(0, clockDated.ExitCode, clockDated.Error);
+
+        var verified = RunCli("verify", cliOutput);
+        Assert.AreEqual(0, verified.ExitCode, verified.Error);
+        StringAssert.Contains(verified.Output, "publication remains prohibited");
+
+        var gate = RunCli("check-publication-gate", cliOutput);
+        Assert.AreEqual(0, gate.ExitCode, gate.Error);
+        StringAssert.Contains(gate.Output, "BLOCKED");
+    }
+
+    private (int ExitCode, string Output, string Error) RunCli(params string[] args)
+    {
+        var exe = Path.Combine(AppContext.BaseDirectory, "Andreja.PublicSite.exe");
+        var start = new ProcessStartInfo(exe)
+        {
+            WorkingDirectory = root,
+            RedirectStandardOutput = true,
+            RedirectStandardError = true,
+            UseShellExecute = false,
+        };
+        foreach (var arg in args)
+        {
+            start.ArgumentList.Add(arg);
+        }
+
+        using var process = Process.Start(start)
+            ?? throw new InvalidOperationException("Public site CLI did not start.");
+        var stdout = process.StandardOutput.ReadToEndAsync();
+        var stderr = process.StandardError.ReadToEndAsync();
+        Assert.IsTrue(process.WaitForExit(30_000), "Public site CLI timed out.");
+        return (process.ExitCode, stdout.GetAwaiter().GetResult(), stderr.GetAwaiter().GetResult());
     }
 
     private void Build() => SiteArtifact.Build(source, config, output, root, ReviewDate);
