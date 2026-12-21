@@ -501,16 +501,83 @@ public static partial class DocsConsistencyChecker
     public static void CheckReadmeProgressGantt(string readmeText)
     {
         ArgumentNullException.ThrowIfNull(readmeText);
-        var normalized = RepositoryPaths.NormalizeWhitespace(RepositoryPaths.NormalizeLf(readmeText));
+        var lines = RepositoryPaths.SplitLines(RepositoryPaths.NormalizeLf(readmeText));
+        var section = ExtractProgressSection(lines);
+        RequireMermaidGanttBlock(section);
+        var collapsed = RepositoryPaths.NormalizeWhitespace(string.Join('\n', section));
         foreach (var marker in ReadmeProgressGanttMarkers)
         {
-            if (!normalized.Contains(marker, StringComparison.Ordinal))
+            if (marker is "## Progress" or "```mermaid" or "gantt")
+            {
+                continue;
+            }
+
+            if (!collapsed.Contains(marker, StringComparison.Ordinal))
             {
                 throw new InvalidDataException(
                     "README.md progress chart is stale or incomplete. Update the chart and DocsConsistencyChecker.ReadmeProgressGanttMarkers together. Missing: " +
                     marker);
             }
         }
+    }
+
+    private static string[] ExtractProgressSection(string[] lines)
+    {
+        var start = -1;
+        for (var i = 0; i < lines.Length; i++)
+        {
+            if (string.Equals(lines[i].Trim(), "## Progress", StringComparison.Ordinal))
+            {
+                start = i;
+                break;
+            }
+        }
+
+        if (start < 0)
+        {
+            throw new InvalidDataException(
+                "README.md progress chart is stale or incomplete. The ## Progress section is missing.");
+        }
+
+        var end = lines.Length;
+        for (var i = start + 1; i < lines.Length; i++)
+        {
+            if (lines[i].TrimStart().StartsWith("## ", StringComparison.Ordinal))
+            {
+                end = i;
+                break;
+            }
+        }
+
+        return lines[start..end];
+    }
+
+    private static void RequireMermaidGanttBlock(string[] section)
+    {
+        for (var i = 0; i < section.Length; i++)
+        {
+            if (!string.Equals(section[i].Trim(), "```mermaid", StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            for (var j = i + 1; j < section.Length; j++)
+            {
+                var line = section[j].Trim();
+                if (string.Equals(line, "```", StringComparison.Ordinal))
+                {
+                    break;
+                }
+
+                if (string.Equals(line, "gantt", StringComparison.Ordinal))
+                {
+                    return;
+                }
+            }
+        }
+
+        throw new InvalidDataException(
+            "README.md progress chart is stale or incomplete. The ## Progress section must contain a fenced mermaid gantt block.");
     }
 
     public static void CheckReadmeAtomicityContent(string readmeText, string adrStatus)

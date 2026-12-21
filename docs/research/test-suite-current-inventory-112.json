@@ -10,18 +10,18 @@
     "Andreja.DocsTests": {
       "path": "tests/Andreja.DocsTests/Andreja.DocsTests.csproj",
       "Debug": {
-        "discovered": 70,
-        "trx_total": 70,
-        "executed": 70,
-        "passed": 70,
+        "discovered": 73,
+        "trx_total": 73,
+        "executed": 73,
+        "passed": 73,
         "failed": 0,
         "skipped": 0
       },
       "Release": {
-        "discovered": 70,
-        "trx_total": 70,
-        "executed": 70,
-        "passed": 70,
+        "discovered": 73,
+        "trx_total": 73,
+        "executed": 73,
+        "passed": 73,
         "failed": 0,
         "skipped": 0
       }
