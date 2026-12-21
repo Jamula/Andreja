@@ -108,6 +108,8 @@ public static partial class DocsConsistencyChecker
             CheckPhase1AAdrHashes(repositoryRoot, output);
             CheckSkillCatalog(repositoryRoot, output);
             CheckConnectorCatalog(repositoryRoot, output);
+            CheckReadmeProgressGantt(RepositoryPaths.ReadLfText(repositoryRoot, "README.md"));
+            output.WriteLine("OK: README progress chart names the current execution markers.");
             output.WriteLine("All documentation consistency checks passed.");
             return 0;
         }
@@ -475,6 +477,35 @@ public static partial class DocsConsistencyChecker
         {
             throw new InvalidDataException(
                 "When ADR 0006 is Accepted, .github/pull_request_template.md must use the 'charter-impact-state: required' marker, state that the Charter impact section is required, and make its checklist gate unconditionally required.");
+        }
+    }
+
+    public static readonly string[] ReadmeProgressGanttMarkers =
+    [
+        "## Progress",
+        "```mermaid",
+        "gantt",
+        "Last updated: 2026-12-21",
+        "8372845ea9bc411488a6358ff9e455bf5ee1af05",
+        "Update this chart in the same pull request that closes a milestone or records significant end-to-end progress.",
+        "Jamula/Travel",
+        "Local loop proven",
+        "Andreja keeps tasks and links only",
+        ".github/skills/checkpoint/SKILL.md",
+    ];
+
+    public static void CheckReadmeProgressGantt(string readmeText)
+    {
+        ArgumentNullException.ThrowIfNull(readmeText);
+        var normalized = RepositoryPaths.NormalizeWhitespace(RepositoryPaths.NormalizeLf(readmeText));
+        foreach (var marker in ReadmeProgressGanttMarkers)
+        {
+            if (!normalized.Contains(marker, StringComparison.Ordinal))
+            {
+                throw new InvalidDataException(
+                    "README.md progress chart is stale or incomplete. Update the chart and DocsConsistencyChecker.ReadmeProgressGanttMarkers together. Missing: " +
+                    marker);
+            }
         }
     }
 
