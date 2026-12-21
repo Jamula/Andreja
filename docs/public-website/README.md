@@ -18,9 +18,11 @@ sponsorship, or any connection to the authenticated application.
 - [ADR 0008](../adr/0008-public-website-artifact-boundary.md) — accepted
   product-data-free static artifact boundary only
 - [Local prototype](prototype/README.md)
-- [Unpublished local build and authoring guide](local-build.md) — issue #93
-  implementation slice; not production-generator selection or publication
-  authority
+- [Unpublished local build and authoring guide](local-build.md) — closed
+  issue #93 implementation slice; not production-generator selection or
+  publication authority. Publication remains gated on
+  [issue #158](https://github.com/Jamula/Andreja/issues/158); closure of #93
+  did not approve publication.
 - [Accessibility evidence and manual-review gate](accessibility-evidence.md)
 - [Product-data/privacy boundary review](privacy-review.md)
 
@@ -61,8 +63,9 @@ product-data path. Open it locally as described in the prototype README. Do not
 publish it: its wording is deliberately labeled as planning content and its
 routes, contacts, legal text, and claims are incomplete.
 
-Issue #93 now also supplies an independently buildable local static field guide
-in `src\Andreja.PublicSite`, with isolated artifact tests. Its configuration
+Closed issue #93 supplied an independently buildable local static field guide
+in `src\Andreja.PublicSite`, with isolated artifact tests. That closure did not
+approve publication; open issue #158 still owns the publication gate. Its configuration
 rejects every publication mode and emits an explicitly blocked ordered
 publication gate, strict noindex/security controls, a private `security.txt`
 review fixture, static search, exact source/artifact hashes, an SPDX 2.3

@@ -1,12 +1,14 @@
-# Unpublished local field guide (issue #93)
+# Unpublished local field guide
 
 This implementation is a private local evaluation slice, **not public-site
 activation** or production-generator approval. ADR 0008 accepts only the
 product-data-free static artifact boundary; the current .NET generator is not
 selected for production. It creates ordinary HTML, CSS, JavaScript, metadata
 and integrity records independently of AppHost, identity, PostgreSQL and every
-product-data plane. No cloud resources or paid tools are used. Issue #93 remains
-open for the broader acceptance gates.
+product-data plane. No cloud resources or paid tools are used. Closed
+[issue #93](https://github.com/Jamula/Andreja/issues/93) did not approve
+publication. Public publication remains gated on open
+[issue #158](https://github.com/Jamula/Andreja/issues/158).
 
 ## Build, verify and review
 
@@ -136,8 +138,10 @@ publication.
 
 Existing decision coverage was checked across open **and closed** issues:
 
-- [#93](https://github.com/Jamula/Andreja/issues/93): publication, hosting/budget,
-  claims, accessibility, release, security contact and other site acceptance.
+- Closed [#93](https://github.com/Jamula/Andreja/issues/93) did not approve
+  publication, hosting/budget, claims, accessibility, release, security contact,
+  or other site acceptance. Open
+  [#158](https://github.com/Jamula/Andreja/issues/158) still owns that gate.
 - [#3](https://github.com/Jamula/Andreja/issues/3) and
   [#6](https://github.com/Jamula/Andreja/issues/6): charter/public wording and
   licensing, name/domain/trademark authority.

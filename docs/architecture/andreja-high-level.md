@@ -5,18 +5,24 @@
 Use the [editable Excalidraw source](andreja-high-level.excalidraw) for changes.
 The [PNG export](andreja-high-level.png) is available for viewers that do not
 render SVG. This view summarizes the ratified [platform plan](../plan.md) and
-accepted [ADRs 0001–0005](../adr/0001-phase-1a-modular-boundaries.md). ADR 0008
-remains Proposed. Acceptance of the Phase 1A architecture does not claim milestone
-exit, release, or production readiness. The canonical [privacy baseline](../privacy.md) and
+accepted [ADRs 0001–0005](../adr/0001-phase-1a-modular-boundaries.md) as recorded
+in the historical snapshot below. ADR 0008 was Proposed in that snapshot.
+Acceptance of the Phase 1A architecture does not claim milestone
+exit, release, or production readiness. Later artifact-boundary acceptance of
+ADR 0008 is recorded in that ADR and is not re-decided here. The canonical [privacy baseline](../privacy.md) and
 [threat model](../threat-model.md) classify the data, threats, mitigations,
 evidence gaps, residual risks, and stop conditions behind these flows.
 
 ## Scope and notation
 
-This is an evidence view of verified `origin/main` at commit `be8877c` on
-2026-08-28.
-"Current" means implementation or operational evidence is present in that
-snapshot; it is not a production-readiness or availability claim.
+This is a historical evidence view of `origin/main` at commit `be8877c` on
+2026-08-28. It is not an evidence view of current `origin/main`.
+"Current" in the notation and sections below means implementation or
+operational evidence present in that August snapshot; it is not a present-day,
+production-readiness, or availability claim. A later review that calls this
+document current must name the commit it checked. On 2026-12-21 the header was
+checked against `71470cfcdffcc489ee89a76b6b7f6ed88a47346b` and found stale;
+that check did not re-verify the diagram, flows, or component claims below.
 
 | Notation | Meaning |
 |---|---|
