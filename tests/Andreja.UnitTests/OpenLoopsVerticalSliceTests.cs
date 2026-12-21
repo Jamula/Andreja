@@ -1382,14 +1382,18 @@ public sealed class OpenLoopsVerticalSliceTests
         using var scope = CreateTypedClient(handler);
         var client = scope.Client;
 
-        var imported = await client.ImportLocalAsync(@"..\notes.txt", "text/plain", "hello-import"u8.ToArray());
+        var nestedName = Path.Combine("..", "notes.txt");
+        var imported = await client.ImportLocalAsync(nestedName, "text/plain", "hello-import"u8.ToArray());
 
         Assert.AreEqual("Imported.", imported.Message);
         Assert.HasCount(1, imported.Proposals);
         Assert.AreEqual($"{OpenLoopsApi.RoutePrefix}/imports/local", handler.Requests[1].Path);
         Assert.Contains("notes.txt", handler.Requests[1].Body!, StringComparison.Ordinal);
         Assert.Contains("text/plain", handler.Requests[1].Body!, StringComparison.Ordinal);
-        Assert.DoesNotContain(@"..\", handler.Requests[1].Body!, StringComparison.Ordinal);
+        Assert.DoesNotContain(
+            ".." + Path.DirectorySeparatorChar,
+            handler.Requests[1].Body!,
+            StringComparison.Ordinal);
 
         handler.FailNextImport = true;
         var rejected = await Assert.ThrowsExactlyAsync<OpenLoopsApiException>(

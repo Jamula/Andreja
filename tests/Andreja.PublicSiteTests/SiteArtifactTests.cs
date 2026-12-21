@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
 using Andreja.PublicSite;
@@ -322,6 +323,27 @@ public sealed class SiteArtifactTests
     [TestMethod]
     public void CommandLineCoversUsageVerificationAndRejectedBuild()
     {
+        var asOf = DateOnly.FromDateTime(DateTime.UtcNow);
+        var expires = asOf.AddDays(90);
+        var asOfText = asOf.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var expiresText = expires.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+        MutateContent(json =>
+        {
+            foreach (var page in json["pages"]!.AsArray())
+            {
+                page!["reviewed"] = asOfText;
+                page["expires"] = expiresText;
+            }
+        });
+        MutateGate(json =>
+        {
+            foreach (var gate in json["gates"]!.AsArray())
+            {
+                gate!["reviewed"] = asOfText;
+                gate["expires"] = expiresText;
+            }
+        });
+
         var usage = RunCli();
         Assert.AreEqual(2, usage.ExitCode);
         StringAssert.Contains(usage.Error, "Usage:");
@@ -335,7 +357,7 @@ public sealed class SiteArtifactTests
         StringAssert.Contains(badDate.Error, "Site rejected:");
 
         var cliOutput = Path.Join(scratch, "cli-site");
-        var built = RunCli("build", source, config, cliOutput, "2026-12-06");
+        var built = RunCli("build", source, config, cliOutput, asOfText);
         Assert.AreEqual(0, built.ExitCode, built.Error);
         StringAssert.Contains(built.Output, "Unpublished local artifact built");
 
@@ -353,7 +375,10 @@ public sealed class SiteArtifactTests
 
     private (int ExitCode, string Output, string Error) RunCli(params string[] args)
     {
-        var exe = Path.Combine(AppContext.BaseDirectory, "Andreja.PublicSite.exe");
+        var exeName = OperatingSystem.IsWindows()
+            ? "Andreja.PublicSite.exe"
+            : "Andreja.PublicSite";
+        var exe = Path.Combine(AppContext.BaseDirectory, exeName);
         var start = new ProcessStartInfo(exe)
         {
             WorkingDirectory = root,
