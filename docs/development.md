@@ -58,6 +58,30 @@ boundary, as required by ADR 0001.
 SDK analyzers, nullable reference types, warnings-as-errors, package versions,
 and deterministic compilation are configured centrally.
 
+### Playwright UI tests
+
+The Playwright suite starts its own Debug/Development app on loopback with an
+in-memory store and the development-only sign-in helper. It exercises keyboard
+navigation, responsive layouts, and proposal confirmation at phone, tablet,
+and desktop widths. It does not replace the real passkey, recovery, or human
+assistive-technology evidence.
+
+```powershell
+npm ci
+npx playwright install chromium
+npm run test:ui
+```
+
+Port 5187 must be free. The runner refuses to reuse an existing server. To use
+an installed Chromium-compatible browser instead of downloading one, set
+`PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH` to its executable before the last command.
+Only synthetic test data is used; local keys are written under ignored
+`artifacts/playwright-keys`.
+
+The optional Aspire standalone dashboard receives the existing content-suppressed
+OTLP signals only with the dashboard Compose override; it is not an Aspire
+distributed AppHost. See the [self-host operations runbook](operations/self-hosting.md).
+
 The pinned .NET 11 SDK selects Microsoft Testing Platform mode through
 `global.json`. All five .NET test projects (`Andreja.UnitTests`,
 `Andreja.ArchitectureTests`, `Andreja.PublicSiteTests`, and `Andreja.DocsTests`
