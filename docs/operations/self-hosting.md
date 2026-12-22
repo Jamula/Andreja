@@ -821,6 +821,22 @@ SLO/RPO/RTO/retention/spend values are versioned in
 they remain pending Cyrus's explicit approval and must not be treated as policy
 merely because the evidence runner enforces zero external-model units.
 
+The optional Aspire standalone dashboard can visualize the collector's
+content-suppressed traces, metrics, and logs. Start it with the dashboard profile
+**and** the collector override, together with the normal environment and secret
+configuration described above:
+
+```powershell
+docker compose -f compose.yaml -f deploy\compose.dashboard.yaml --profile dashboard up -d
+docker compose -f compose.yaml -f deploy\compose.dashboard.yaml --profile dashboard logs aspire-dashboard
+```
+
+Open `http://127.0.0.1:18888` (or the configured `ASPIRE_DASHBOARD_PORT`) and
+use the browser-token link from the dashboard logs. Treat the token as a secret.
+The dashboard is loopback-only, and its OTLP endpoint is internal to the backend
+network. The base Compose configuration alone does not forward signals to it.
+This is the standalone dashboard, not Aspire AppHost orchestration.
+
 The checked-in Compose helper image inventory also includes the optional dashboard
 digest `mcr.microsoft.com/dotnet/aspire-dashboard:13.6.5@sha256:e2b7cf9a4ead932de46c6fa2a289c7d6159cfcf06a51aa65f38253a8fae75407`;
 the evidence fixture does not enable that profile or make the dashboard a

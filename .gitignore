@@ -38,6 +38,8 @@ ScaffoldingReadMe.txt
 
 # Node.js development tooling
 node_modules/
+playwright-report/
+test-results/
 
 # dotenv environment variables file
 .env
